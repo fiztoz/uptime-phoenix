@@ -1686,12 +1686,12 @@ proxy-only subnet with network isolation; never allow an entire client/workload
 network merely because it uses RFC1918 addresses. The direct, pinned-TLS probe
 server always uses the socket peer and ignores forwarding headers.
 
-Echo 4.16.3 fixes **GHSA-246p-cpwv-v3jq** (`GO-2026-6872`) and **GHSA-99jh-6h7p-pp36** (`GO-2026-6875`) upstream:
+Echo 4.16.3 (and later, including the current 4.16.6) fixes **GHSA-246p-cpwv-v3jq** (`GO-2026-6872`) and **GHSA-99jh-6h7p-pp36** (`GO-2026-6875`) upstream:
 an unset `IPExtractor` uses the socket peer, and the proxy middleware derives
 `X-Real-IP` itself. Phoenix keeps the explicit extractors above as the primary
-control. Until `vuln.go.dev` records the `v4.16.3` fix (`Fixed in: N/A` as of
-2026-11-05), `osv-scanner.toml` carries dated exceptions expiring **2026-12-05**.
-Behavioral regressions (which also fail on a downgrade) and a constructor
+control. `vuln.go.dev` recorded the v4.16.3 fix on 2026-11-24, so the dated
+`osv-scanner.toml` exceptions for those advisories were removed. Behavioral
+regressions (which also fail on a downgrade) and a constructor
 inventory guard their scope; see [the testing guide](TESTING.md#echo-v4-client-ip-security).
 No reverse-proxy middleware is installed by the production application.
 
@@ -2339,7 +2339,7 @@ module phoenix
 go 1.23
 
 require (
-    github.com/labstack/echo/v4 v4.16.3       // HTTP framework
+    github.com/labstack/echo/v4 v4.16.6       // HTTP framework
     github.com/coder/websocket v1.8.13         // WebSocket
     github.com/uptrace/bun v1.2.11             // SQL query builder (MariaDB + SQLite)
     github.com/go-sql-driver/mysql v1.9.0      // MariaDB driver

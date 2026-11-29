@@ -117,21 +117,16 @@ you still own the local gate for work-in-progress and offline verification.
 
 ### Echo v4 client-IP security
 
-Echo 4.16.3 fixes [GHSA-246p-cpwv-v3jq](https://github.com/labstack/echo/security/advisories/GHSA-246p-cpwv-v3jq)
+Echo 4.16.3 (and later, including the current 4.16.6) fixes [GHSA-246p-cpwv-v3jq](https://github.com/labstack/echo/security/advisories/GHSA-246p-cpwv-v3jq)
 (CVE-2026-118653, `GO-2026-6872`) and [GHSA-99jh-6h7p-pp36](https://github.com/labstack/echo/security/advisories/GHSA-99jh-6h7p-pp36)
 (CVE-2026-118651, `GO-2026-6875`): an unset `IPExtractor` now uses the socket peer, and the proxy
 middleware always derives `X-Real-IP` itself. Phoenix still configures an explicit
 extractor on both constructors, so these fixes are a second layer, not the
-primary control. Because `vuln.go.dev` published `GO-2026-6872` and `GO-2026-6875`
-on 2026-11-05 with `Fixed in: N/A` and no symbol list for `github.com/labstack/echo/v4`,
-`osv-scanner.toml` carries dated exceptions (until **2026-12-05**) that both
-`osv-scanner` and `scripts/govulncheck_gate.py` enforce (`govulncheck_gate.py`
-suppresses only unfixed symbol findings covered by an unexpired `osv-scanner.toml`
-entry **and** in the exact module/version that `govulncheck-scope.toml` verified,
-`github.com/labstack/echo/v4@v4.16.3`; it fails closed on any fixable, unlisted,
-older-version or other-module finding). Bumping Echo means re-verifying and
-updating `govulncheck-scope.toml`. CI's ordinary backend
-tests execute these regressions before the scanner steps:
+primary control. `vuln.go.dev` recorded the v4.16.3 fix for those advisories on
+2026-11-24, so the #225 exceptions were removed from `osv-scanner.toml` and
+`govulncheck-scope.toml`. `scripts/govulncheck_gate.py` still fails closed on
+any fixable, unlisted, older-version or other-module finding. CI's ordinary
+backend tests execute these regressions before the scanner steps:
 
 ```bash
 go test -race -count=1 ./internal/adapters/http ./internal/adapters/probe ./internal/bootstrap \
