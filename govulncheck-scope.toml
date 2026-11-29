@@ -4,14 +4,6 @@
 # symbol finding ONLY when the finding's module and resolved version match a
 # [[Scope]] entry for the same id. Any other module or version (including a
 # downgrade to an older affected release) fails closed.
-
-# Echo 4.16.3 fixes both advisories upstream; vuln.go.dev has not recorded it.
-[[Scope]]
-id = "GO-2026-6872"
-module = "github.com/labstack/echo/v4"
-versions = ["v4.16.3"]
-
-[[Scope]]
-id = "GO-2026-6875"
-module = "github.com/labstack/echo/v4"
-versions = ["v4.16.3"]
+#
+# No scoped govulncheck exceptions currently. The #225 Echo GO-2026-6872 and
+# GO-2026-6875 entries were removed after vuln.go.dev recorded the v4.16.3 fix.

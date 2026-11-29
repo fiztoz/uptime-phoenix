@@ -13,6 +13,13 @@ at the bottom.
 
 ### Security
 
+- **Echo 4.16.6.** Bumped `github.com/labstack/echo/v4` from 4.16.3 to 4.16.6.
+  `vuln.go.dev` recorded the 4.16.3 fix for `GO-2026-6872` and `GO-2026-6875`
+  on 2026-11-24, so the #225 osv-scanner and govulncheck-scope exceptions for
+  those advisories are removed. 4.16.4–4.16.6 also fix later advisories
+  (open redirect, proxy `X-Forwarded-Proto`, Static/Proxy rewrite) that
+  production does not reach. The `GO-2026-5932` ignore is unchanged.
+
 - **osv-scanner exception for picomatch GHSA-fc5q-39xc-vjpf (#273).** Added a
   dated ignore for picomatch 4.0.7, which has no fixed release (owner Hanafee,
   `ignoreUntil = 2026-12-18`: valid through 2026-12-17, CI fails again from
