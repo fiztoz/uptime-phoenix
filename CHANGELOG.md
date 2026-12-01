@@ -13,6 +13,12 @@ at the bottom.
 
 ### Security
 
+- **cross-spawn 7.1.2.** Raised the transitive eslint dependency in
+  `web/bun.lock` from 7.0.6 to 7.1.2, which fixes `GHSA-ghv9-86vm-4v8m`
+  (`CVE-2026-137199`, Windows command injection when spawning batch files
+  outside `node_modules/.bin`). Other platforms are not affected. eslint
+  already allowed `^7.0.6`, so no package.json override was needed.
+
 - **Echo 4.16.6.** Bumped `github.com/labstack/echo/v4` from 4.16.3 to 4.16.6.
   `vuln.go.dev` recorded the 4.16.3 fix for `GO-2026-6872` and `GO-2026-6875`
   on 2026-11-24, so the #225 osv-scanner and govulncheck-scope exceptions for
