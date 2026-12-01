@@ -111,6 +111,8 @@ Confirm the value:
 
 ```bash
 docker compose exec mariadb mariadb -u root -p -e "SHOW VARIABLES LIKE 'innodb_buffer_pool_size';"
+# or, for the split file:
+docker compose -f docker-compose.split.yml exec mariadb mariadb -u root -p -e "SHOW VARIABLES LIKE 'innodb_buffer_pool_size';"
 ```
 
 ### Helm (in-release MariaDB)

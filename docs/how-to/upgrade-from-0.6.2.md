@@ -174,6 +174,11 @@ The repository `docker-compose.yml` and `docker-compose.split.yml` files have a
 `build:` key and no `image:` key, so `docker compose pull` will not fetch the
 published GHCR image. Add an override that sets the image (and clears `build`
 so `up` does not rebuild). See also [Docker images from GHCR](../guides/docker-ghcr.md).
+
+> [!NOTE]
+> That guide is still written around the 0.3.5 tags. Use the 0.6.4 override
+> snippets below for this upgrade, not the image pins in the guide.
+
 Keep the existing MariaDB volume (`mariadb_data`).
 
 `compose.v0.6.4.yaml` (all-in-one):
@@ -189,7 +194,7 @@ services:
 ```bash
 docker compose -f docker-compose.yml -f compose.v0.6.4.yaml pull uptime-phoenix
 docker compose -f docker-compose.yml -f compose.v0.6.4.yaml up -d uptime-phoenix
-docker compose logs --tail=100 uptime-phoenix
+docker compose -f docker-compose.yml -f compose.v0.6.4.yaml logs --tail=100 uptime-phoenix
 ```
 
 `compose.v0.6.4.split.yaml`:
@@ -313,17 +318,44 @@ If the new process fails to become ready, or you need to go back to v0.6.2:
 > [!WARNING]
 > Restore the pre-upgrade dump **before** starting v0.6.2. The downgrade guard
 > that refuses to start when the schema is newer than the binary (`database
-> schema is newer than this binary`, issue
-> [#255](https://github.com/fiztoz/uptime-phoenix/issues/255), first shipped in
+> schema is newer than this binary`, PR
+> [#255](https://github.com/fiztoz/uptime-phoenix/pull/255), first shipped in
 > `v0.6.4-rc.1`) is **not** in v0.6.2 or v0.6.3. Those older binaries will boot
 > against the migrated schema. Only v0.6.4 and later refuse. Do not delete
 > `_migrations` rows to get past the guard on a current build.
 
 ### Compose restore
 
+Stop the app, restore the dump, then start the published v0.6.2 image with an
+override so `up -d` does not rebuild from the current tree. Check out
+`v0.6.2` and rebuild only if you are not using the GHCR image.
+
+`compose.v0.6.2.yaml` (all-in-one):
+
+```yaml
+services:
+  uptime-phoenix:
+    image: ghcr.io/fiztoz/uptime-phoenix:0.6.2
+    pull_policy: always
+    build: !reset
+```
+
+`compose.v0.6.2.split.yaml`:
+
+```yaml
+services:
+  uptime-phoenix-api:
+    image: ghcr.io/fiztoz/uptime-phoenix-api:0.6.2
+    pull_policy: always
+    build: !reset
+  uptime-phoenix-worker:
+    image: ghcr.io/fiztoz/uptime-phoenix-worker:0.6.2
+    pull_policy: always
+    build: !reset
+```
+
 ```bash
 docker compose stop uptime-phoenix
-# split: docker compose -f docker-compose.split.yml stop uptime-phoenix-api uptime-phoenix-worker
 
 set -a
 [ -f .env ] && . ./.env
@@ -339,8 +371,28 @@ gunzip -c backups/phoenix-YYYYMMDDThhmmssZ.sql.gz \
   | docker compose exec -T -e MYSQL_PWD="$MARIADB_ROOT_PASSWORD" mariadb \
       mariadb -u root --skip-ssl phoenix
 
-# Pull or check out v0.6.2 first if the current image is already 0.6.4
-docker compose up -d uptime-phoenix
+docker compose -f docker-compose.yml -f compose.v0.6.2.yaml pull uptime-phoenix
+docker compose -f docker-compose.yml -f compose.v0.6.2.yaml up -d uptime-phoenix
+```
+
+```bash
+# split (Compose project name uptime-phoenix-split):
+docker compose -f docker-compose.split.yml stop uptime-phoenix-api uptime-phoenix-worker
+
+set -a
+[ -f .env ] && . ./.env
+set +a
+
+docker compose -f docker-compose.split.yml exec -T -e MYSQL_PWD="$MARIADB_ROOT_PASSWORD" mariadb \
+  mariadb -u root --skip-ssl -e "DROP DATABASE IF EXISTS phoenix; CREATE DATABASE phoenix;"
+gunzip -c backups/phoenix-YYYYMMDDThhmmssZ.sql.gz \
+  | docker compose -f docker-compose.split.yml exec -T -e MYSQL_PWD="$MARIADB_ROOT_PASSWORD" mariadb \
+      mariadb -u root --skip-ssl phoenix
+
+docker compose -f docker-compose.split.yml -f compose.v0.6.2.split.yaml pull
+docker compose -f docker-compose.split.yml -f compose.v0.6.2.split.yaml up -d uptime-phoenix-api
+# the api-ready-gate service must complete before the worker starts
+docker compose -f docker-compose.split.yml -f compose.v0.6.2.split.yaml up -d uptime-phoenix-worker
 ```
 
 If the dump was taken after you had already stopped the app, this is enough. If
