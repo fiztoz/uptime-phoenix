@@ -188,6 +188,10 @@ never numeric IDs. Review every entry in `skipped` before calling the drill succ
 
 ## 2. Upgrade procedure
 
+For a direct jump from v0.6.2 to v0.6.4, including a full database backup and
+restore-based rollback, see [Upgrade from v0.6.2](how-to/upgrade-from-0.6.2.md).
+The steps below are the general procedure for any release.
+
 ### 2.1 Before the rollout
 
 1. Read the release notes and migration files between the deployed and target versions.
@@ -214,12 +218,18 @@ curl --fail-with-body --silent --show-error "$PHOENIX_URL/api/health/live" | pyt
    pod's migration, so scale them to 0 first:
 
 ```bash
-kubectl scale deployment --selector=app.kubernetes.io/instance=phoenix --replicas=0
-kubectl wait pod --selector=app.kubernetes.io/instance=phoenix --for=delete --timeout=5m
+# Same release and namespace as `make helm-install-mariadb`. The name label
+# limits the wait to app pods; the in-release MariaDB StatefulSet uses
+# app.kubernetes.io/name=uptime-phoenix-mariadb.
+export NAMESPACE=uptime-phoenix
+export RELEASE=uptime-phoenix
+export APP_SELECTOR="app.kubernetes.io/instance=${RELEASE},app.kubernetes.io/name=uptime-phoenix"
+kubectl scale deployment -n "$NAMESPACE" --selector="$APP_SELECTOR" --replicas=0
+kubectl wait pod -n "$NAMESPACE" --selector="$APP_SELECTOR" --for=delete --timeout=5m
 # then run the helm upgrade in 2.2, and check the replica counts after the rollout
 ```
 
-   With Compose, `docker compose stop phoenix` (and any worker) before `up -d`. Expect downtime
+   With Compose, `docker compose stop uptime-phoenix` (and any worker) before `up -d`. Expect downtime
    for the length of the migration. Monitoring pauses while the pods are down.
 
    As a safety net, the runner caps each lock wait at `DB_MIGRATION_LOCK_WAIT_SECONDS` (default
@@ -241,27 +251,32 @@ kubectl wait pod --selector=app.kubernetes.io/instance=phoenix --for=delete --ti
 For Helm, pull the exact immutable image first so a missing tag fails before the rollout:
 
 ```bash
+# Reuse NAMESPACE, RELEASE and APP_SELECTOR from §2.1, or set them here:
+export NAMESPACE=${NAMESPACE:-uptime-phoenix}
+export RELEASE=${RELEASE:-uptime-phoenix}
+export APP_SELECTOR="${APP_SELECTOR:-app.kubernetes.io/instance=${RELEASE},app.kubernetes.io/name=uptime-phoenix}"
 export PHOENIX_IMAGE=ghcr.io/fiztoz/uptime-phoenix
-export PHOENIX_TAG=v0.0.0
+export PHOENIX_TAG=0.0.0
 docker pull "$PHOENIX_IMAGE:$PHOENIX_TAG"
 
-helm upgrade uptime-phoenix ./charts/uptime-phoenix \
+helm upgrade "$RELEASE" ./charts/uptime-phoenix \
+  --namespace "$NAMESPACE" \
   --reuse-values \
   --set image.repository="$PHOENIX_IMAGE" \
   --set image.tag="$PHOENIX_TAG" \
   --set image.pullPolicy=Always
 
-kubectl rollout status deployment \
-  --selector=app.kubernetes.io/instance=phoenix \
+kubectl rollout status deployment -n "$NAMESPACE" \
+  --selector="$APP_SELECTOR" \
   --timeout=5m
 ```
 
 For the repository's build-based all-in-one Compose stack:
 
 ```bash
-docker compose build --pull phoenix
-docker compose up -d phoenix
-docker compose logs --tail=100 phoenix
+docker compose build --pull uptime-phoenix
+docker compose up -d uptime-phoenix
+docker compose logs --tail=100 uptime-phoenix
 ```
 
 Uptime Phoenix applies every pending embedded `*.up.sql` migration during process startup, before

@@ -11,6 +11,51 @@ at the bottom.
 
 ## [Unreleased]
 
+### Known limitations
+
+These apply to **v0.6.4**, the documented release for the production-readiness
+results. The numeric targets were not changed.
+
+- **Backlog drain rate.** After a 24 h partition, replay drained at 4.59× the
+  live arrival rate (226.6 rows/s vs 49.4 rows/s) against a 5× target. The hub
+  was limited by a gp3 volume sitting at its 3,000 IOPS baseline together with
+  MariaDB's default 128 MiB `innodb_buffer_pool_size`. See
+  [Hub and MariaDB sizing](docs/reference/sizing.md).
+- **Drain-time API and WebSocket latency, and hub CPU.** During a 1 h drain at
+  1,000 assignments, WebSocket fan-out p95 was 6.71 s (target < 1 s) and hub
+  CPU reached 70.8 % (target < 70 %). During a follow-up 20 min drain, control
+  API p95 was 2.68 s, `assignment.replace` p95 was 4.42 s, and WebSocket p95
+  was 7.06 s. A connected window at the same assignment count, with no drain,
+  stayed inside the targets.
+- **Regional DOWN detection.** In a four-probe regional test, one probe
+  reported DOWN 45.6 s after the target was blocked, against a 44 s target.
+  The monitors were configured at a 20 s interval; the observed cadence was
+  20.25 s. With that cadence and a 4 s timeout, check phase alone can reach
+  2×(20.25+4) = 48.5 s.
+- **InnoDB deadlocks ([#256](https://github.com/fiztoz/uptime-phoenix/issues/256)).**
+  During an earlier 24 h run, `Innodb_deadlocks` reached 28,719, the hub log
+  recorded 20 deadlock errors (MariaDB 1213), and 4,683 attempts to record a
+  local heartbeat failed with "local recording contention". A later 24 h run
+  that completed the backlog and drain under full load stayed at 48 deadlocks
+  and had none of those log lines. The issue remains open; one clean run is
+  not treated as a fix.
+
+### Not yet validated
+
+The following were not validated for v0.6.4:
+
+- **Production-size database migration** on a production-like disk. An in-place
+  upgrade from v0.6.2 was shown on a small data set (20 monitors, 717
+  heartbeats, 0.59 s downtime). A local rehearsal with 259 million heartbeat
+  rows exists; a production-size run on a gp3 volume was not performed.
+- **Timing across four geographic regions** over the public internet. Tests that
+  needed regional separation used multiple availability zones in one region.
+- **The OpenSSH monitor fixture** was not run.
+- **Limited enrollment of a production canary** after the laboratory canary
+  passed was not performed.
+- **Live notification channels and cross-region aggregate alerting** were not
+  validated.
+
 ### Security
 
 - **Echo 4.16.6.** Bumped `github.com/labstack/echo/v4` from 4.16.3 to 4.16.6.

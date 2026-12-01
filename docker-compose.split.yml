@@ -6,7 +6,8 @@
 # SPA. This mirrors the production split deployment (Helm: mode=split).
 #
 #   docker compose -f docker-compose.split.yml up --build
-#   open http://localhost:8080      (login: admin / ChangeMe123!)
+#   open http://localhost:8080 and register the first admin with the setup_token
+#   from: docker compose -f docker-compose.split.yml logs uptime-phoenix-api
 #
 # Override secrets via a .env file or the shell environment.
 
