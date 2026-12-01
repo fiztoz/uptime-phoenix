@@ -8,8 +8,9 @@ monitor/probe pair; the configured interval is recorded alongside, together
 with the legacy ratio (window / configured interval) for comparison.
 
 Cadence rule, per (monitor, probe) pair inside [start, end):
-- duplicate observed_at rows are counted once (and reported per pair), so a
-  repeated row can never raise completeness.
+- duplicate observed_at rows (exact, or within NEAR_DUPLICATE_S of a kept
+  sample) are counted once (and reported per pair), so a repeated or
+  near-duplicate row can never raise completeness.
 - cadence = median of the gaps that look like one interval
   (gap <= SINGLE_INTERVAL_MAX x configured). Gaps caused by missed checks
   or outages are left out, so they cannot stretch the cadence however many
@@ -17,8 +18,8 @@ Cadence rule, per (monitor, probe) pair inside [start, end):
   interval is used and the pair is marked cadence_fallback=true.
 - the cadence is capped at CADENCE_CAP x configured (cadence_capped=true);
   a capped pair is also charged for the time it lost, i.e. interior missing
-  is at least round((last - first) / cadence) - gaps. A probe more than 10 %
-  slower than configured therefore cannot score 100 %.
+  is at least round((last - first) / cadence) - gaps. In a 30-minute window
+  that charge is still zero at 22.11 s and starts at 22.2 s.
 - missing slots: an interior gap g misses round(g / cadence) - 1 slots, and
   at least one when it was too long to feed the cadence
   (g > SINGLE_INTERVAL_MAX x configured), so every gap either sets the
@@ -41,6 +42,7 @@ SINGLE_INTERVAL_MAX = 1.5
 CADENCE_CAP = 1.1
 EDGE_JITTER = 0.05
 MIN_CADENCE_GAPS = 3
+NEAR_DUPLICATE_S = 0.001  # 1 ms; DATETIME(6) near-copies must not lift completeness
 COMPLETENESS_THRESHOLD = 0.995
 SCHEMA_VERSION = 2
 
@@ -55,6 +57,32 @@ def pct(values, p):
     return round(v[f] + (v[c] - v[f]) * (k - f), 3)
 
 
+def unique_times(times, tol=NEAR_DUPLICATE_S):
+    """Sort times and drop near-duplicates within tol seconds of a kept sample.
+
+    The first timestamp in each cluster is kept. A later stamp is a
+    duplicate when it is at most tol after the last kept stamp, so a
+    stream of sub-tolerance ticks does not collapse into one sample.
+    """
+    kept = []
+    for t in sorted(times):
+        if not kept or t - kept[-1] > tol:
+            kept.append(t)
+    return kept
+
+
+def duplicate_group_count(times, tol=NEAR_DUPLICATE_S):
+    """How many kept timestamps absorbed at least one exact or near duplicate."""
+    kept, sizes = [], []
+    for t in sorted(times):
+        if not kept or t - kept[-1] > tol:
+            kept.append(t)
+            sizes.append(1)
+        else:
+            sizes[-1] += 1
+    return sum(1 for n in sizes if n > 1)
+
+
 def gap_missing(g, cadence, configured):
     """Slots missed inside one interior gap; a gap too long to feed the cadence misses at least one."""
     slots = max(0, round(g / cadence) - 1)
@@ -65,7 +93,7 @@ def gap_missing(g, cadence, configured):
 
 def pair_completeness(times, start, end, configured):
     """Completeness of one monitor/probe pair; times are epoch seconds inside [start, end)."""
-    ts = sorted(set(times))
+    ts = unique_times(times)
     duplicates = len(times) - len(ts)
     gaps = [b - a for a, b in zip(ts, ts[1:])]
     single = [g for g in gaps if g <= SINGLE_INTERVAL_MAX * configured]
@@ -107,11 +135,11 @@ def completeness_summary(pairs, start, end, configured, threshold=COMPLETENESS_T
         row.update(pair_completeness(times, start, end, configured))
         per_pair.append(row)
     out = {
-        "basis": "expected interval = observed per-pair cadence (median single-interval gap, capped at cadence_cap x configured); duplicate rows counted once; configured interval recorded alongside",
+        "basis": "expected interval = observed per-pair cadence (median single-interval gap, capped at cadence_cap x configured); duplicate and near-duplicate rows counted once; configured interval recorded alongside",
         "configured_interval_s": configured,
         "threshold": threshold,
         "rule": {"single_interval_max": SINGLE_INTERVAL_MAX, "cadence_cap": CADENCE_CAP, "edge_jitter": EDGE_JITTER,
-                 "min_cadence_gaps": MIN_CADENCE_GAPS},
+                 "min_cadence_gaps": MIN_CADENCE_GAPS, "near_duplicate_s": NEAR_DUPLICATE_S},
         "pairs": len(per_pair),
     }
     if not per_pair:
@@ -158,10 +186,8 @@ def analyze(rows, start, end, configured, probes=None, label=""):
     rows = [r for r in rows if keep is None or r[1] in keep]
     in_window = [r for r in rows if start <= r[2] < end]
     pairs = {}
-    seen_keys = {}
     for monitor_id, probe_id, observed, _ in in_window:
         pairs.setdefault((monitor_id, probe_id), []).append(observed)
-        seen_keys[(monitor_id, probe_id, observed)] = seen_keys.get((monitor_id, probe_id, observed), 0) + 1
     completeness = completeness_summary(pairs, start, end, configured)
     delays = [r[3] - r[2] for r in rows if r[3] is not None and start <= r[3] < end]
     gaps = [p["max_gap_s"] for p in completeness["per_pair"] if p["max_gap_s"] is not None]
@@ -177,7 +203,7 @@ def analyze(rows, start, end, configured, probes=None, label=""):
                            "max": round(max(delays), 3) if delays else None},
         "max_gap_s": max(gaps) if gaps else None,
         "pairs_with_gap_gt_2x_configured": sum(1 for g in gaps if g > 2 * configured),
-        "duplicate_monitor_probe_time": sum(1 for v in seen_keys.values() if v > 1),
+        "duplicate_monitor_probe_time": sum(duplicate_group_count(times) for times in pairs.values()),
     }
 
 

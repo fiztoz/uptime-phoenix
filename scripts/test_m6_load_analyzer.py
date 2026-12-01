@@ -159,6 +159,26 @@ class PairCompleteness(unittest.TestCase):
         self.assertEqual(dup["completeness"], clean["completeness"])
         self.assertLess(dup["completeness"], analyzer.COMPLETENESS_THRESHOLD)
 
+    def test_near_duplicate_timestamps_are_counted_once(self):
+        # regression (QA): 198 seen + 1 missing is 0.994975; a 1e-9 or 1 ms
+        # offset on a repeated row was a new sample and lifted completeness
+        # to 199/200 = 0.995 (pass)
+        s = from_gaps([20.0] * 198, first=T1 + 5.0)
+        del s[100]
+        end = T1 + 3980.0
+        clean = pc(s, end=end)
+        self.assertEqual((clean["seen"], clean["missing"], clean["duplicates"]), (198, 1, 0))
+        self.assertLess(clean["completeness"], analyzer.COMPLETENESS_THRESHOLD)
+        for offset in (1e-9, analyzer.NEAR_DUPLICATE_S):
+            near = pc(s + [s[7] + offset], end=end)
+            self.assertEqual((near["seen"], near["missing"], near["duplicates"]), (198, 1, 1), offset)
+            self.assertEqual(near["completeness"], clean["completeness"], offset)
+            self.assertLess(near["completeness"], analyzer.COMPLETENESS_THRESHOLD, offset)
+        # just over the 1 ms tolerance is a distinct sample
+        over = pc(s + [s[7] + analyzer.NEAR_DUPLICATE_S + 1e-9], end=end)
+        self.assertEqual((over["seen"], over["duplicates"]), (199, 0))
+        self.assertGreater(over["completeness"], clean["completeness"])
+
 
 class CadenceCap(unittest.TestCase):
     def test_reported_slow_cadence_is_not_capped(self):
@@ -188,6 +208,17 @@ class CadenceCap(unittest.TestCase):
         self.assertTrue(r["cadence_capped"])
         self.assertEqual((r["observed_cadence_s"], r["median_gap_s"]), (22.0, 23.0))
         self.assertLess(r["completeness"], analyzer.COMPLETENESS_THRESHOLD)
+
+    def test_just_over_cap_in_thirty_minute_window(self):
+        # 22.11 s is 0.5 % past the 22 s cap but still 100 % in this 1800 s
+        # window, because round((last-first)/22) has not yet ticked; 22.2 s fails
+        just = pc(series(cadence=22.11))
+        self.assertTrue(just["cadence_capped"])
+        self.assertEqual((just["missing"], just["completeness"]), (0, 1.0))
+        fail = pc(series(cadence=22.2))
+        self.assertTrue(fail["cadence_capped"])
+        self.assertEqual((fail["seen"], fail["missing"]), (81, 1))
+        self.assertLess(fail["completeness"], analyzer.COMPLETENESS_THRESHOLD)
 
     def test_uniformly_slow_probe_fails(self):
         for slow in (1.4, 1.5):
@@ -251,6 +282,7 @@ class Evidence(unittest.TestCase):
         c = analyzer.analyze(rows, T1, T2, CFG)["completeness"]
         self.assertEqual(c["pairs_cadence_capped"], 1)
         self.assertEqual(c["rule"]["cadence_cap"], 1.1)
+        self.assertEqual(c["rule"]["near_duplicate_s"], analyzer.NEAR_DUPLICATE_S)
 
     def test_duplicate_cannot_lift_a_failing_window(self):
         s = from_gaps([20.0] * 198, first=T1 + 5.0)
@@ -259,6 +291,16 @@ class Evidence(unittest.TestCase):
         ev = analyzer.analyze(rows, T1, T1 + 3980.0, CFG)
         self.assertFalse(ev["completeness"]["pass"])
         self.assertEqual(ev["completeness"]["min_completeness"], round(198 / 199, 6))
+
+    def test_near_duplicate_cannot_lift_a_failing_window(self):
+        s = from_gaps([20.0] * 198, first=T1 + 5.0)
+        del s[100]
+        rows = [("m1", "p1", t, None) for t in s] + [("m1", "p1", s[7] + 0.001, None)]
+        ev = analyzer.analyze(rows, T1, T1 + 3980.0, CFG)
+        self.assertFalse(ev["completeness"]["pass"])
+        self.assertEqual(ev["completeness"]["min_completeness"], round(198 / 199, 6))
+        self.assertEqual(ev["duplicate_monitor_probe_time"], 1)
+        self.assertEqual(ev["completeness"]["duplicates"], 1)
 
     def test_window_end_is_exclusive(self):
         rows = self.rows()

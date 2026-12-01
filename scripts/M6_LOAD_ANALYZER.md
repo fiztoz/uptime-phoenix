@@ -15,9 +15,10 @@ missing heartbeats that never were due.
 
 Per (monitor, probe) pair inside `[start, end)`:
 
-1. **Duplicates**: rows with the same `observed_at` are counted once. The
-   number dropped is reported as `duplicates`, so a repeated row can never
-   raise completeness.
+1. **Duplicates**: rows with the same `observed_at`, or within 1 ms of a
+   kept sample, are counted once. The number dropped is reported as
+   `duplicates`, so a repeated or near-duplicate row can never raise
+   completeness.
 2. **Cadence** = median of the gaps that look like one interval
    (`gap ≤ 1.5 × configured`). Gaps from missed checks or outages are
    excluded, so they cannot stretch the cadence. With fewer than 3 such gaps
@@ -49,9 +50,11 @@ cadence is meant to absorb scheduling drift, not to hide a slow probe.
 - The drift seen in practice is about 20.25 s at a 20 s interval (1.0125×,
   measured pair spacing 20.07–20.54 s). A 10 % cap leaves about eight times
   that headroom, so real drift is never capped.
-- Above the cap the probe pays for exactly the time it lost: completeness is
-  roughly `1.1 × configured / median`. A probe 0.5 % beyond the cap fails
-  99.5 %; at 1.4× it scores about 79 %.
+- Above the cap the probe pays for the time it lost: interior missing is at
+  least `round((last − first) / cap) − gaps`. In a 30-minute window at a
+  20 s interval, a 22.11 s cadence (0.5 % beyond the 22 s cap) is marked
+  capped but still scores 100 %, because that rounding has not yet ticked;
+  a 22.2 s cadence fails (81/82). At 1.4× it scores about 79 %.
 - The cap only applies upward. A probe faster than configured is measured
   against its own faster cadence, which is stricter, never more lenient.
 - Below the cap, pairs are judged gap by gap: a late beat under
@@ -108,7 +111,8 @@ when every pair meets the threshold and 1 otherwise; the summary line goes to
 stderr.
 
 `schema_version` is 2 (version 1 had no cap, duplicate handling or
-`median_gap_s`).
+`median_gap_s`). Near-duplicate timestamps within 1 ms are counted once,
+like exact duplicates.
 
 ## Tests
 
