@@ -58,6 +58,16 @@ The following were not validated for v0.6.4:
 
 ### Security
 
+- **minimatch 11.0.8.** Raised the transitive eslint and typescript-eslint
+  dependency in `web/bun.lock` from 11.0.3 to 11.0.8, which fixes
+  `GHSA-cf2h-pxjq-68xw` (`CVE-2026-140008`, High, quadratic compile time,
+  fixed in 11.0.7) and `GHSA-c859-jr93-m5j4` (`CVE-2026-140006`) and
+  `GHSA-hqmv-qgp3-jx75` (`CVE-2026-140007`, Medium, fixed in 11.0.8).
+  Those packages request minimatch `^10.x`, so the existing `package.json`
+  override of `^11.0.1` is unchanged. 11.0.8 also requires
+  `@isaacs/nonrecursive-glob-match` `^1.1.0`, so that lockfile pin moves
+  from 1.0.3 to 1.1.0.
+
 - **cross-spawn 7.1.2.** Raised the transitive eslint dependency in
   `web/bun.lock` from 7.0.6 to 7.1.2, which fixes `GHSA-ghv9-86vm-4v8m`
   (`CVE-2026-137199`, Windows command injection when spawning batch files
