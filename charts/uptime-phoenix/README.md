@@ -147,8 +147,14 @@ What you get:
   `utf8mb4_unicode_ci`, `--default-time-zone=+00:00` (AGENTS.md rule 6 —
   `heartbeats.time` is a second-precision TIMESTAMP and Phoenix stores UTC
   wall-clock), `--skip-name-resolve`, and `--max-connections`.
+- `mariadb.config.innodbBufferPoolSize` (default `256M`) is passed as
+  `--innodb-buffer-pool-size`. That is above MariaDB's 128 MiB engine default
+  but is not 50–60 % of a typical hub's RAM. If you raise the pool above
+  `256M`, also raise `mariadb.resources.limits.memory` above the default
+  `1Gi`, or the MariaDB Pod will be killed. See
+  [Hub and MariaDB sizing](../../docs/reference/sizing.md).
 - `healthcheck.sh --connect --innodb_initialized` for readiness and a
-  `startupProbe` that covers cold start (datadir init + 34 migrations).
+  `startupProbe` that covers cold start (datadir init + 94 migrations).
 - Every Phoenix Pod (all-in-one, api, worker) gates on an **authenticated**
   `SELECT 1` against the database before starting — see the caveat below.
 

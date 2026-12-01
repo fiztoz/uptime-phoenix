@@ -71,7 +71,7 @@ docker compose -f docker-compose.yml -f docker-compose.dev.yml up
 > deployment, use strong unique values for `JWT_SECRET` and the database passwords,
 > and do not publish MariaDB (`3306`) beyond localhost.
 
-Without Docker (Go 1.25+ and Bun required — SQLite, embedded UI, zero external
+Without Docker (Go 1.27.4, as in `go.mod`, and Bun required — SQLite, embedded UI, zero external
 dependencies):
 
 ```bash
@@ -81,7 +81,7 @@ make run
 
 ## Development
 
-Prerequisites: Go 1.25+ (per `go.mod`) and Bun 1.0+. Bun is the only supported frontend
+Prerequisites: Go 1.27.4 (per `go.mod`) and Bun 1.0+. Bun is the only supported frontend
 toolchain — never npm.
 
 ```bash
@@ -156,6 +156,11 @@ Key runtime configuration (source of truth: `internal/bootstrap/config.go`): `DB
 `PORT` (default 3000), `MODE` (`all`|`api`|`worker`), `REDIS_URL` (opt-in event bus for
 split mode), `HEARTBEAT_RETENTION_DAYS` (default 180, 0 disables), `LOG_LEVEL`.
 
+MariaDB sizing (buffer pool, disk IOPS) is in
+[`docs/reference/sizing.md`](docs/reference/sizing.md). To upgrade a v0.6.2
+install to v0.6.4 with backup and rollback, see
+[`docs/how-to/upgrade-from-0.6.2.md`](docs/how-to/upgrade-from-0.6.2.md).
+
 ## Screenshots
 
 <!-- TODO: add screenshots — the premium dark UI is a selling point. Capture at least:
@@ -181,6 +186,8 @@ Screenshots coming soon.
 | [docs/PLAN.md](docs/PLAN.md) | Goal, scope, and locked decisions (kept current with the shipped tree) |
 | [docs/LOADTEST.md](docs/LOADTEST.md) | Load-test results (10k monitors; Colima limits noted) |
 | [docs/DESIGN.md](docs/DESIGN.md) | Design system for the UI |
+| [docs/reference/sizing.md](docs/reference/sizing.md) | Hub and MariaDB sizing (buffer pool, disk IOPS) |
+| [docs/how-to/upgrade-from-0.6.2.md](docs/how-to/upgrade-from-0.6.2.md) | Upgrade from v0.6.2 to v0.6.4 with backup and rollback |
 
 ## Project status & disclaimer
 

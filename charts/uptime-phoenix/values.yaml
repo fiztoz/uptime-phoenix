@@ -148,15 +148,17 @@ mariadb:
     characterSet: utf8mb4
     collation: utf8mb4_unicode_ci
     maxConnections: 200
-    # "" leaves MariaDB's 128M default. A monitoring database is
-    # heartbeat-write-bound, so ~50-70% of the memory limit is the usual tune.
+    # "" leaves MariaDB's 128M default. Set this to about 50-60% of the RAM
+    # available to MariaDB (for a container, 50-60% of the memory limit — raise
+    # the limit first if you need a larger pool). A monitoring database is
+    # heartbeat-write-bound once tables grow.
     innodbBufferPoolSize: 256M
     extraArgs: []
   # The Phoenix Pods gate on an authenticated `SELECT 1` against this instance
   # before starting (mariadb-admin ping exits 0 even on access-denied, so it
   # cannot catch a password that drifted from the datadir). attempts * 5s is
   # the budget: first boot provisions the datadir, runs mariadb-install-db and
-  # all 34 Phoenix migrations.
+  # all 94 Phoenix migrations.
   waitFor:
     attempts: 60
   persistence:
