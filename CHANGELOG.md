@@ -58,12 +58,25 @@ The following were not validated for v0.6.4:
 
 ### Security
 
+- **cross-spawn 7.1.2.** Raised the transitive eslint dependency in
+  `web/bun.lock` from 7.0.6 to 7.1.2, which fixes `GHSA-ghv9-86vm-4v8m`
+  (`CVE-2026-137199`, Windows command injection when spawning batch files
+  outside `node_modules/.bin`). Other platforms are not affected. eslint
+  already allowed `^7.0.6`, so no package.json override was needed.
+
 - **Echo 4.16.6.** Bumped `github.com/labstack/echo/v4` from 4.16.3 to 4.16.6.
   `vuln.go.dev` recorded the 4.16.3 fix for `GO-2026-6872` and `GO-2026-6875`
   on 2026-11-24, so the #225 osv-scanner and govulncheck-scope exceptions for
   those advisories are removed. 4.16.4–4.16.6 also fix later advisories
   (open redirect, proxy `X-Forwarded-Proto`, Static/Proxy rewrite) that
   production does not reach. The `GO-2026-5932` ignore is unchanged.
+
+- **Removed the picomatch GHSA-fc5q-39xc-vjpf osv-scanner exception (#273).**
+  GitHub withdrew the advisory on 2026-11-18 (OSV `withdrawn`
+  2026-11-18T15:38:56Z), so osv-scanner v2.7.0 reports the ignore added in
+  #274 as unused, and an OSV query for npm picomatch 4.0.7 returns no
+  advisories. The scan stays green without it. picomatch 4.0.7 is still in
+  `web/bun.lock`; #273 is left open for its owner to close.
 
 - **osv-scanner exception for picomatch GHSA-fc5q-39xc-vjpf (#273).** Added a
   dated ignore for picomatch 4.0.7, which has no fixed release (owner Hanafee,
