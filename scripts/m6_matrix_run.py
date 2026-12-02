@@ -7,7 +7,8 @@ Runs `go test -race -count=1 -json` once per package with an exact top-level
 `-run` regex. Set TEST_MARIADB_DSN (an owned, disposable database) to include
 the MariaDB leaves of the hub repository contracts; it is passed through and
 never printed. Writes one .jsonl per package and summary.json to <outdir>.
-Exits 1 if any mapped test fails or does not run at all. A skip is reported
+Exits 1 if any mapped test fails or does not run at all, or if `go test`
+exits non-zero or reports a package failure, even when the named tests passed. A skip is reported
 but is not a failure, because fixture-gated rows (T20) skip by design.
 """
 import collections
@@ -39,6 +40,7 @@ def main():
     bypkg = collections.defaultdict(set)
     for r in rows:
         bypkg[r["pkg"]].update(r["tests"])
+    bad = False
     leaves = collections.defaultdict(dict)  # (pkg, top) -> {leaf: action}
     for pkg, names in sorted(bypkg.items()):
         log = os.path.join(out, pkg.strip("./").replace("/", "_") + ".jsonl")
@@ -49,13 +51,20 @@ def main():
                  "-run", "^(" + "|".join(sorted(names)) + ")$", pkg],
                 cwd=ROOT, stdout=f, stderr=subprocess.STDOUT, check=False).returncode
         print(f"{pkg}: exit {code} in {time.time() - start:.0f}s", flush=True)
-        for line in open(log, encoding="utf-8"):
-            try:
-                e = json.loads(line)
-            except ValueError:
-                continue
-            if e.get("Test") and e.get("Action") in ("pass", "fail", "skip"):
-                leaves[(pkg, e["Test"].split("/")[0])][e["Test"]] = e["Action"]
+        if code != 0:
+            bad = True
+            print("FAIL", pkg, "go test exit", code)
+        with open(log, encoding="utf-8") as f:
+            for line in f:
+                try:
+                    e = json.loads(line)
+                except ValueError:
+                    continue
+                if not e.get("Test") and e.get("Action") == "fail":
+                    bad = True
+                    print("FAIL", pkg, "package failure event")
+                if e.get("Test") and e.get("Action") in ("pass", "fail", "skip"):
+                    leaves[(pkg, e["Test"].split("/")[0])][e["Test"]] = e["Action"]
     summary, unique = [], {}
     for r in rows:
         for name in r["tests"]:
@@ -78,7 +87,6 @@ def main():
           "skip", sum(e["leaves_skip"] for e in u), "| mariadb leaves: pass",
           sum(e["mariadb_pass"] for e in u), "skip", sum(e["mariadb_skip"] for e in u),
           "fail", sum(e["mariadb_fail"] for e in u))
-    bad = False
     for e in u:
         if e["top"] in ("fail", "NOT-RUN") or e["leaves_fail"]:
             bad = True
