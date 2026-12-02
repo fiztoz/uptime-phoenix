@@ -37,8 +37,11 @@ results. The numeric targets were not changed.
   recorded 20 deadlock errors (MariaDB 1213), and 4,683 attempts to record a
   local heartbeat failed with "local recording contention". A later 24 h run
   that completed the backlog and drain under full load stayed at 48 deadlocks
-  and had none of those log lines. The issue remains open; one clean run is
-  not treated as a fix.
+  and had none of those log lines. That run predates the ClaimBatch retry.
+  Worker lease claims, refresh and release now retry a deadlock (see Fixed), but
+  deadlocks can still occur. The connector transaction deadlock retry and any
+  change to locking or isolation are deferred to v0.6.5. The issue stays open
+  for that work, and one clean run is not treated as a fix.
 
 ### Not yet validated
 
