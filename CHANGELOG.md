@@ -167,6 +167,15 @@ The following were not validated for v0.6.4:
 
 ### Fixed
 
+- **SQLite no longer drops same-millisecond probe replay samples from current state (#302).**
+  Replay compared the sample's observation time, which has nanosecond precision,
+  with the database clock, which SQLite reports in milliseconds. A sample taken
+  in the same millisecond as its ingest therefore looked like future evidence:
+  it was archived but never became current, so standby and paging could stay on
+  `hold`. The comparison now truncates the sample to the clock's own precision
+  (milliseconds on SQLite, microseconds on MariaDB). Evidence a full clock tick
+  ahead is still treated as future.
+
 - **Reconnect backoff resets after one second of a validated health frame (#257).**
   The reconnect delay (1, 2, 4, 8, 16, then 30 s, with ±25% jitter) used to
   reset the failure count only after 30 s of healthy operation. A short
