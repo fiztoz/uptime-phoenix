@@ -267,7 +267,7 @@ func TestHTTPChecker_RefusesRedirectIntoInternalAddress(t *testing.T) {
 // the target is checked before the request is handed to the proxy, so the
 // proxy is never contacted. The same proxy serves an admin-owned monitor.
 // The environment proxy (HTTP_PROXY) goes through the same guard; see
-// netguard's TestTransport_EnvironmentStyleProxyCannotReachBlockedTarget.
+// netguard's TestTransport_ProxyPolicyIsAuthoritative.
 func TestHTTPChecker_ProxyCannotReachBlockedTargetForRestrictedOwner(t *testing.T) {
 	var proxyHits atomic.Int32
 	proxySrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {

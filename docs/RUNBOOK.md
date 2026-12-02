@@ -627,9 +627,9 @@ The **floor** is refused for every owner and cannot be allowlisted: link-local
 `100.100.100.200`, Azure WireServer `168.63.129.16`, multicast, unspecified, and the
 IPv4-mapped and NAT64 forms of these.
 
-The check runs on the address actually dialled, after DNS resolution, so hostnames that
-resolve inward, DNS rebinding and redirects are covered. Refused checks go DOWN with
-`destination address is not allowed`.
+For direct connections, the check runs on the address actually dialled, after DNS
+resolution, so hostnames that resolve inward, DNS rebinding and redirects are covered.
+Refused checks go DOWN with `destination address is not allowed`.
 
 What is guarded:
 
@@ -639,12 +639,13 @@ What is guarded:
   `resolve_server`), SNMP (the agent socket), and ping (the resolved address is checked
   before any packet is sent).
 - **Notifications:** every HTTP provider and SMTP.
-- **Proxies:** with `HTTP(S)_PROXY` or a monitor proxy, the proxy dials the target, so the
-  target host is resolved and checked **before** the request is handed to the proxy (a
-  name that cannot be resolved locally is refused for non-admin owners). The proxy
-  endpoint itself is dialled with the floor only, so an internal egress proxy keeps
-  working. A rebinding window between that check and the proxy's own lookup remains;
-  the proxy owns egress filtering beyond it.
+- **Proxies:** with `HTTP(S)_PROXY` or a monitor proxy, non-admin-owned requests may use
+  the proxy only when the target is an IP literal. This makes the address checked by
+  Phoenix authoritative for the proxy request instead of trusting a second DNS lookup.
+  The proxy endpoint is checked by the same owner policy; list an internal egress proxy
+  in `OUTBOUND_ALLOWED_CIDRS`. Admin-owned and remote-probe requests retain proxy-side
+  DNS; locally resolvable answers receive a floor pre-check, so their operator-controlled
+  proxy must enforce the same floor against different or unavailable local DNS answers.
 - **Read-back:** for non-admin-owned monitors, JSON-assertion failures name the query and
   the expected value but not the response value, and OAuth2 token errors omit the body.
   Admin-owned monitors keep the (truncated) actual value.
