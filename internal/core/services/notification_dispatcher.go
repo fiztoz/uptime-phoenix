@@ -82,6 +82,12 @@ type alertLifecycleResolver interface {
 	ResolveOpenWithAlert(ctx context.Context, monitorID int64, at time.Time) (*domain.Alert, error)
 }
 
+// alertAckTokenRotator issues a fresh bounded capability for a notification
+// sent after the initial DOWN alert. Satisfied by *AlertService.
+type alertAckTokenRotator interface {
+	RotateAckToken(ctx context.Context, a *domain.Alert, issuedAt time.Time) (*domain.Alert, error)
+}
+
 // escalationStarter begins an alert's escalation ladder (F2.3). Satisfied by
 // *EscalationService. Optional — when nil, nothing escalates.
 //
@@ -337,7 +343,7 @@ func (d *NotificationDispatcher) openAlert(ctx context.Context, lifecycle alertL
 			"monitor_id", monitor.ID, "error", err)
 		return nil, ""
 	}
-	return a, d.buildAckURL(a)
+	return d.prepareAckURL(ctx, lifecycle, a, now)
 }
 
 // startEscalation begins the F2.3 ladder for a just-opened alert. A failure here
@@ -383,11 +389,32 @@ func (d *NotificationDispatcher) openAlertForResend(ctx context.Context, lifecyc
 	if err != nil {
 		return nil, ""
 	}
-	return a, d.buildAckURL(a)
+	return d.prepareAckURL(ctx, lifecycle, a, now)
 }
 
-func (d *NotificationDispatcher) buildAckURL(a *domain.Alert) string {
-	if a == nil || a.AckToken == "" || d.publicURL == "" {
+func (d *NotificationDispatcher) prepareAckURL(ctx context.Context, lifecycle alertLifecycle, a *domain.Alert, now time.Time) (*domain.Alert, string) {
+	if a == nil || d.publicURL == "" {
+		return a, ""
+	}
+	now = now.UTC()
+	if a.AckTokenExpiresAt.IsZero() || !now.Before(a.AckTokenExpiresAt.UTC()) {
+		rotator, ok := lifecycle.(alertAckTokenRotator)
+		if !ok {
+			return a, ""
+		}
+		alertID := a.ID
+		rotated, err := rotator.RotateAckToken(ctx, a, now)
+		if err != nil {
+			slog.Error("notification dispatcher: rotate ack token failed", "alert_id", alertID, "error", err)
+			return a, ""
+		}
+		a = rotated
+	}
+	return a, d.buildAckURL(a, now)
+}
+
+func (d *NotificationDispatcher) buildAckURL(a *domain.Alert, now time.Time) string {
+	if a == nil || a.AckToken == "" || a.AckTokenExpiresAt.IsZero() || d.publicURL == "" || !now.UTC().Before(a.AckTokenExpiresAt.UTC()) {
 		return ""
 	}
 	return d.publicURL + "/ack/" + a.AckToken
@@ -520,7 +547,8 @@ func (d *NotificationDispatcher) sendLostInitial(ctx context.Context, lifecycle 
 	slog.Warn("notification dispatcher: sending initial DOWN alert that was never attempted",
 		"monitor_id", monitor.ID, "alert_id", alert.ID, "fired_at", alert.FiredAt)
 	startedAt, duration := alertLifecycleTiming(alert, now)
-	d.dispatch(ctx, monitor, domain.StatusDown, domain.StatusUp, d.buildAckURL(alert), checkOutput, startedAt, duration)
+	alert, ackURL := d.prepareAckURL(ctx, lifecycle, alert, now)
+	d.dispatch(ctx, monitor, domain.StatusDown, domain.StatusUp, ackURL, checkOutput, startedAt, duration)
 	d.markInitialNotified(ctx, lifecycle, monitor, alert)
 	d.startEscalation(ctx, monitor, alert)
 	return true
