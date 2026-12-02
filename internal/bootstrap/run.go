@@ -648,6 +648,7 @@ func Run(cfg Config) error {
 			)
 			sharded.SetProxyRepo(repos.proxy)
 			sharded.SetOutboundTrustResolver(accessSvc)
+			sharded.SetAccessService(accessSvc)
 			sharded.SetAssignmentRepo(repos.probeAssignments)
 			// Only sharded workers attest: they are the ones enumerable through
 			// monitors.worker_id. A local-mode worker holds no lease, so it has no
@@ -676,6 +677,7 @@ func Run(cfg Config) error {
 			)
 			local.SetProxyRepo(repos.proxy)
 			local.SetOutboundTrustResolver(accessSvc)
+			local.SetAccessService(accessSvc)
 			local.SetAssignmentRepo(repos.probeAssignments)
 			if cfg.ProbeSecretKeyFile != "" {
 				local.SetActivationRepo(repos.probeActivation)

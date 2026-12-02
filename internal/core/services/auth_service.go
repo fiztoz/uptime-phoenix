@@ -670,9 +670,11 @@ func (s *AuthService) ListUsers(ctx context.Context) ([]*domain.User, error) {
 // capability flags, which may all be false, and it does not touch anything the
 // user created. A demoted admin keeps ownership of their monitors and groups —
 // AccessService.CanEditMonitor reads Monitor.UserID, not the capability — so
-// they can still edit those, and only those. If the intent is to strip them
-// completely, clear the flags in the same request and reassign or delete what
-// they own; demotion alone does not orphan it.
+// they can still edit those, and only those. Database and Docker monitors are a
+// narrower exception: current admin status is required to reactivate or execute
+// them. If the intent is to strip the user completely, clear the flags in the
+// same request and reassign or delete what they own; demotion alone does not
+// orphan it.
 func (s *AuthService) UpdateUser(ctx context.Context, id int64, username *string, active, isAdmin *bool, timezone *string, password *string, caps CapabilityUpdate) (*domain.User, error) {
 	user, err := s.users.GetByID(ctx, id)
 	if err != nil {

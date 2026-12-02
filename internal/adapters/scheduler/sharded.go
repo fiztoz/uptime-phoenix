@@ -41,6 +41,7 @@ type ShardedScheduler struct {
 
 	proxyResolver *proxyResolver
 	outboundTrust services.OutboundTrustResolver
+	access        *services.AccessService
 }
 
 // ShardedSchedulerConfig holds configuration for the sharded scheduler.
@@ -100,6 +101,12 @@ func (s *ShardedScheduler) SetProxyRepo(repo ports.ProxyRepository) {
 // monitor's owner. Mirrors LocalScheduler.SetOutboundTrustResolver.
 func (s *ShardedScheduler) SetOutboundTrustResolver(r services.OutboundTrustResolver) {
 	s.outboundTrust = r
+}
+
+// SetAccessService attaches the authorization choke point used immediately
+// before privileged monitor execution. Mirrors LocalScheduler.SetAccessService.
+func (s *ShardedScheduler) SetAccessService(access *services.AccessService) {
+	s.access = access
 }
 
 // SetAssignmentRepo scopes hub execution to monitors the local probe may run.
@@ -302,6 +309,18 @@ func (s *ShardedScheduler) runCheck(ctx context.Context, check scheduledCheck) {
 			)
 		}
 	}()
+
+	allowed, err := monitorExecutionAllowed(ctx, s.monitorRepo, s.access, m)
+	if err != nil {
+		s.logger.Error("sharded scheduler: monitor execution authorization failed",
+			"monitor_id", m.ID, "monitor_type", m.Type, "error", err)
+		return
+	}
+	if !allowed {
+		s.logger.Warn("sharded scheduler: skipping admin-only monitor owned by non-admin",
+			"monitor_id", m.ID, "monitor_type", m.Type)
+		return
+	}
 
 	// Check maintenance window.
 	if s.maintenanceSvc != nil {
