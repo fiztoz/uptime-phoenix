@@ -887,6 +887,9 @@ func (h *StatusPageHandlers) ResolveDomain(c echo.Context) error {
 	if err != nil {
 		return mapSPError(c, err)
 	}
+	if !sp.Published {
+		return c.JSON(http.StatusNotFound, errorBody("status page not found"))
+	}
 
 	return c.JSON(http.StatusOK, toSPView(sp))
 }
