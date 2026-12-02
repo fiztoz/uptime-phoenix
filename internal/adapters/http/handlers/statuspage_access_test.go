@@ -2,6 +2,7 @@ package handlers
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
@@ -15,6 +16,25 @@ import (
 	"github.com/fiztoz/uptime-phoenix/internal/core/ports"
 	"github.com/fiztoz/uptime-phoenix/internal/core/services"
 )
+
+func TestPublicStatusViewProjectsFeedCapabilityWithoutPasswordHash(t *testing.T) {
+	payload, err := json.Marshal(toPublicStatusView(&services.PublicStatusResponse{
+		StatusPage: &domain.StatusPage{
+			ID: 1, Slug: "protected", PasswordHash: "bcrypt-secret",
+		},
+		FeedToken: "page-scoped-feed-token",
+	}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	body := string(payload)
+	if !strings.Contains(body, `"feed_token":"page-scoped-feed-token"`) {
+		t.Fatalf("public response omitted feed token: %s", body)
+	}
+	if strings.Contains(body, "bcrypt-secret") || strings.Contains(body, "PasswordHash") {
+		t.Fatalf("public response leaked password hash: %s", body)
+	}
+}
 
 type handlerStatusPageRepo struct {
 	page        *domain.StatusPage

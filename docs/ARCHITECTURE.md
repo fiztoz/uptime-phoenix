@@ -1775,6 +1775,11 @@ export const handle: Handle = async ({ event, resolve }) => {
 - Optional password protection through the `PasswordHasher` port (8–72-byte
   access codes, five verification attempts per client/page per minute; Redis
   shares the limiter across API pods when configured)
+- Protected Atom and iCalendar subscriptions use a purpose-bound, page-scoped
+  feed capability minted only after access-code verification. Feed tokens are
+  bound to the current bcrypt hash, so changing the page code revokes existing
+  subscriptions; human access codes are never accepted from query strings and
+  remain available to capable clients through `X-Access-Code`.
 - Unknown uptime is serialized as `null`; the public UI never converts missing
   observations or repository failures into 100% uptime
 - Custom CSS + footer text
