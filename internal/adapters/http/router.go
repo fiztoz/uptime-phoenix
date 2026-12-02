@@ -529,9 +529,9 @@ func NewRouter(
 		mtGroup.GET("", tagHandlers.ListForMonitor)
 	}
 
-	// Top-level incidents (protected).
+	// Top-level incidents are install-wide and therefore admin-only.
 	if statusPageHandlers != nil && authSvc != nil {
-		e.GET("/api/incidents", statusPageHandlers.ListAllIncidents, middleware.AuthMiddleware(authSvc))
+		e.GET("/api/incidents", statusPageHandlers.ListAllIncidents, middleware.AuthMiddleware(authSvc), requireAdmin)
 	}
 
 	// F2.2 alert lifecycle. List/get/ack are session-scoped (view RBAC in handler).
