@@ -13,6 +13,7 @@ import socket
 import subprocess
 import sys
 import tempfile
+import time
 import threading
 import unittest
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -481,39 +482,84 @@ class PacedModeTest(DriverTestCase):
 class InterruptTest(unittest.TestCase):
     """SIGINT/SIGTERM mid-request still write evidence and exit 130/143."""
 
-    def interrupt_mid_request(self, sig):
+    def interrupt_mid_request(self, *sigs, wait_for_ready=True, timeout=20,
+                              extra_env=None, after_accept_delay=0, late_signal=None):
         listener = socket.socket()
         listener.bind(("127.0.0.1", 0))
         listener.listen(4)
         listener.settimeout(20)
         port = listener.getsockname()[1]
-        tmp = tempfile.TemporaryDirectory()
-        self.addCleanup(tmp.cleanup)
-        self.addCleanup(listener.close)
-        evidence_path = os.path.join(tmp.name, "evidence.json")
-        env = {"PATH": os.environ.get("PATH", ""), "LOAD_HUB_URL": f"http://127.0.0.1:{port}",
-               "BOOTSTRAP_USERNAME": USERNAME, "BOOTSTRAP_PASSWORD": PASSWORD,
-               "LOAD_PROBE_ID": PROBE_ID, "LOAD_TARGET_URL": TARGET_URL}
-        script = str(Path(__file__).resolve().parent / "bounded_load_driver.py")
-        proc = subprocess.Popen([sys.executable, "-B", script, "--evidence", evidence_path,
-                                 "--mode", "paced", "--phase", "single-probe-1", "--monitors", "1"],
-                                env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
-        self.addCleanup(lambda: proc.poll() is None and proc.kill())
-        # The hub accepts the login connection and never answers, so the
-        # driver is blocked inside a request when the signal lands.
-        conn, _ = listener.accept()
-        self.addCleanup(conn.close)
-        proc.send_signal(sig)
-        out, err = proc.communicate(timeout=20)
-        self.assertTrue(os.path.exists(evidence_path), "a stopped run must still write evidence")
-        with open(evidence_path) as handle:
-            ev = json.load(handle)
-        self.assertEqual(ev["monitors_assigned"], 0)
-        self.assertNotIn("Traceback", err)
-        text = out + err + Path(evidence_path).read_text()
-        for needle in (PASSWORD, USERNAME, PROBE_ID, TARGET_URL, "127.0.0.1", ":" + str(port)):
-            self.assertNotIn(needle, text)
-        return proc.returncode, ev, json.loads(out.strip().splitlines()[-1])["summary"]
+        with tempfile.TemporaryDirectory() as tmp:
+            evidence_path = os.path.join(tmp, "evidence.json")
+            ready_path = os.path.join(tmp, "ready")
+            env = {"PATH": os.environ.get("PATH", ""), "LOAD_HUB_URL": f"http://127.0.0.1:{port}",
+                   "BOOTSTRAP_USERNAME": USERNAME, "BOOTSTRAP_PASSWORD": PASSWORD,
+                   "LOAD_PROBE_ID": PROBE_ID, "LOAD_TARGET_URL": TARGET_URL}
+            if wait_for_ready:
+                env["LOAD_DRIVER_READY_FILE"] = ready_path
+            if extra_env:
+                env.update(extra_env)
+            script = str(Path(__file__).resolve().parent / "bounded_load_driver.py")
+            proc = subprocess.Popen([sys.executable, "-B", script, "--evidence", evidence_path,
+                                     "--mode", "paced", "--phase", "single-probe-1", "--monitors", "1"],
+                                    env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+            try:
+                # The hub accepts the login connection and never answers.
+                conn, _ = listener.accept()
+                try:
+                    if wait_for_ready:
+                        # Wait for the driver's ready file so SIGINT/SIGTERM
+                        # is sent only after the signal wakeup fd is armed
+                        # and the response wait has started.
+                        deadline = time.monotonic() + 10
+                        while not os.path.exists(ready_path):
+                            if proc.poll() is not None:
+                                out, err = proc.communicate()
+                                self.fail(
+                                    f"driver exited {proc.returncode} before becoming ready: {err}")
+                            if time.monotonic() >= deadline:
+                                proc.kill()
+                                proc.communicate()
+                                self.fail("driver did not become ready for interrupt within 10s")
+                            time.sleep(0.01)
+                    if after_accept_delay:
+                        time.sleep(after_accept_delay)
+                    for sig in sigs:
+                        proc.send_signal(sig)
+                    if late_signal is not None:
+                        deadline = time.monotonic() + 10
+                        while not os.path.exists(evidence_path):
+                            if proc.poll() is not None:
+                                break
+                            if time.monotonic() >= deadline:
+                                proc.kill()
+                                proc.communicate()
+                                self.fail("driver did not write evidence before the late signal")
+                            time.sleep(0.01)
+                        if proc.poll() is None:
+                            proc.send_signal(late_signal)
+                    try:
+                        out, err = proc.communicate(timeout=timeout)
+                    except subprocess.TimeoutExpired:
+                        proc.kill()
+                        proc.communicate()
+                        self.fail(f"driver did not exit within {timeout}s after signal {sigs!r}")
+                finally:
+                    conn.close()
+            finally:
+                if proc.poll() is None:
+                    proc.kill()
+                    proc.communicate()
+                listener.close()
+            self.assertTrue(os.path.exists(evidence_path), "a stopped run must still write evidence")
+            with open(evidence_path) as handle:
+                ev = json.load(handle)
+            self.assertEqual(ev["monitors_assigned"], 0)
+            self.assertNotIn("Traceback", err)
+            leaked = out + err + Path(evidence_path).read_text()
+            for needle in (PASSWORD, USERNAME, PROBE_ID, TARGET_URL, "127.0.0.1", ":" + str(port)):
+                self.assertNotIn(needle, leaked)
+            return proc.returncode, ev, json.loads(out.strip().splitlines()[-1])["summary"]
 
     def test_sigint_during_request_writes_interrupted_evidence(self):
         code, ev, summary = self.interrupt_mid_request(signal.SIGINT)
@@ -528,6 +574,49 @@ class InterruptTest(unittest.TestCase):
         self.assertEqual(ev["result"], "terminated")
         self.assertEqual(ev["failure"]["category"], "terminated")
         self.assertEqual(summary["failure"], "terminated")
+
+    def test_sigterm_then_sigint_keeps_first_stop_and_evidence(self):
+        # A second signal used to raise in the first signal's cleanup, so
+        # the evidence file was lost (rc 1 + traceback). The first delivered
+        # handler wins; at gap 0 either signal may be first. The exit code
+        # must be 130 or 143 (never a default-handler kill of -2/-15) and
+        # must match the evidence result.
+        for _ in range(20):
+            code, ev, summary = self.interrupt_mid_request(signal.SIGTERM, signal.SIGINT)
+            self.assertIn(code, (130, 143), f"unexpected exit status {code}")
+            reason = "terminated" if code == 143 else "interrupted"
+            self.assertEqual(ev["result"], reason)
+            self.assertEqual(ev["failure"]["category"], reason)
+            self.assertEqual(summary["failure"], reason)
+
+    def test_late_sigint_after_sigterm_keeps_terminated_exit_code(self):
+        # After evidence is written, a late SIGINT must not kill the process
+        # with the default handler (rc -2). HOLD_AFTER_EVIDENCE keeps the
+        # child in the post-finally window so this does not depend on timing.
+        code, ev, summary = self.interrupt_mid_request(
+            signal.SIGTERM,
+            extra_env={"LOAD_DRIVER_HOLD_AFTER_EVIDENCE": "0.3"},
+            late_signal=signal.SIGINT,
+        )
+        self.assertEqual(code, 143)
+        self.assertEqual(ev["result"], "terminated")
+        self.assertEqual(ev["failure"]["category"], "terminated")
+        self.assertEqual(summary["failure"], "terminated")
+
+    def test_sigint_without_ready_file_still_writes_evidence(self):
+        # Signal after accept(), without LOAD_DRIVER_READY_FILE, while the
+        # driver is paused just before select. Waiting for the ready file
+        # would hide a missing set_wakeup_fd. The pre-select pause makes
+        # that race deterministic: without the wakeup fd the child hangs.
+        code, ev, summary = self.interrupt_mid_request(
+            signal.SIGINT, wait_for_ready=False, timeout=4,
+            extra_env={"LOAD_DRIVER_PRE_SELECT_PAUSE": "0.15"},
+            after_accept_delay=0.05,
+        )
+        self.assertEqual(code, 130)
+        self.assertEqual(ev["result"], "interrupted")
+        self.assertEqual(ev["failure"]["category"], "interrupted")
+        self.assertEqual(summary["failure"], "interrupted")
 
 
 class UnpacedControlTest(DriverTestCase):
