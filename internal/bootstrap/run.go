@@ -390,6 +390,7 @@ func Run(cfg Config) error {
 	)
 	escalationSvc.SetWorkerID(cfg.WorkerID)
 	escalationSvc.SetAssignmentRepository(repos.probeAssignments)
+	escalationSvc.SetPublicURL(cfg.PublicURL)
 	notifDispatcher.SetEscalationStarter(escalationSvc)
 	alertSvc.SetEscalationCanceller(escalationSvc)
 	heartbeatSvc.SetDispatcher(notifDispatcher)

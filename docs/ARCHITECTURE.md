@@ -1206,6 +1206,10 @@ present only for monitor DOWN alerts when `PUBLIC_URL` is configured and the
 channel has `include_ack_url` enabled (off by default). Discord renders it as a
 Link button; other providers append `Acknowledge: …` to the message. Group
 alerts, recovery alerts, and channels with the toggle off leave it empty.
+Every acknowledgement capability expires 24 hours after issuance, independent
+of the outage lifetime. A later escalation step that carries an acknowledgement
+link atomically rotates the token and starts a fresh 24-hour window; unknown,
+replaced, expired, and resolved tokens all return the same not-found response.
 The monitor target shown in sender layouts and `{{ monitor.target }}` is gated
 by the per-link `include_target` flag on `monitor_notification` (on by default).
 Two monitors sharing one channel can therefore differ: setting the link flag off

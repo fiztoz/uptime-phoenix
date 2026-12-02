@@ -19,6 +19,14 @@ func dueEscalationPipeline(t *testing.T, engine string) (reviewPipeline, *servic
 	p := newReviewPipeline(t, engine, true)
 	ctx := context.Background()
 	nid := p.f.notification(t, p.f.user(t))
+	notification, err := p.repos.NotificationRepo.GetByID(ctx, nid)
+	if err != nil {
+		t.Fatal(err)
+	}
+	notification.IncludeAckURL = true
+	if err := p.repos.NotificationRepo.Update(ctx, notification); err != nil {
+		t.Fatal(err)
+	}
 	policy := &domain.EscalationPolicy{UserID: p.f.user(t), Name: "durable ladder", Enabled: true,
 		Steps: []domain.EscalationStep{
 			{StepOrder: 1, NotificationIDs: []int64{nid}},
@@ -142,6 +150,33 @@ func TestEscalationOutboxContract(t *testing.T) {
 				}
 				if !strings.Contains(p.sender.alerts[len(p.sender.alerts)-1].Message, "ESCALATION step 1") {
 					t.Fatal("lost escalation rendering")
+				}
+			})
+			t.Run("RotatesAcknowledgementToken", func(t *testing.T) {
+				p, svc, _, _ := dueEscalationPipeline(t, engine)
+				ctx := context.Background()
+				p.send(t)
+				before, err := p.repos.AlertRepo.GetOpenByMonitorID(ctx, p.monitor.ID)
+				if err != nil {
+					t.Fatal(err)
+				}
+				svc.SetPublicURL("https://status.example.test")
+				if steps, err := svc.RunDue(ctx); err != nil || steps != 1 {
+					t.Fatalf("enqueue: %d %v", steps, err)
+				}
+				after, err := p.repos.AlertRepo.GetOpenByMonitorID(ctx, p.monitor.ID)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if after.AckToken == before.AckToken || !after.AckTokenExpiresAt.Equal(after.UpdatedAt.Add(domain.AlertAckTokenLifetime)) {
+					t.Fatalf("durable escalation did not rotate acknowledgement capability: before=%+v after=%+v", before, after)
+				}
+				if _, err := p.repos.AlertRepo.GetByAckToken(ctx, before.AckToken); !errors.Is(err, ports.ErrNotFound) {
+					t.Fatalf("old token err = %v; want ErrNotFound", err)
+				}
+				acked, err := services.NewAlertService(p.repos.AlertRepo).AcknowledgeByToken(ctx, after.AckToken)
+				if err != nil || acked.Status != domain.AlertStatusAcked {
+					t.Fatalf("rotated token acknowledgement = %+v, %v", acked, err)
 				}
 			})
 			t.Run("AckBetweenQueueAndSend", func(t *testing.T) {

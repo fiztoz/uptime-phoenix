@@ -685,6 +685,13 @@ type AlertRepository interface {
 	List(ctx context.Context, filter AlertFilter) ([]*domain.Alert, error)
 }
 
+// AlertAckTokenRotator atomically replaces an open alert's acknowledgement
+// capability. expectedToken prevents concurrent notification paths from
+// accidentally reviving an older link.
+type AlertAckTokenRotator interface {
+	RotateAckToken(ctx context.Context, alertID int64, expectedToken, newToken string, issuedAt time.Time) (*domain.Alert, error)
+}
+
 // AlertInitialNotificationRecorder records that an alert's step-zero DOWN
 // notification was attempted. Only the first mark is kept.
 type AlertInitialNotificationRecorder interface {

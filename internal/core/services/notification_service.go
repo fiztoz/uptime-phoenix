@@ -428,6 +428,44 @@ func (s *NotificationService) DispatchToNotificationIDs(ctx context.Context, not
 	return errors.Join(errs...)
 }
 
+// EscalationIncludesAckURL reports whether a later escalation step has an
+// active channel configured to carry the public acknowledgement capability.
+func (s *NotificationService) EscalationIncludesAckURL(ctx context.Context, notificationIDs []int64) (bool, error) {
+	if len(notificationIDs) == 0 {
+		return false, nil
+	}
+	if s.appliedReader != nil {
+		applied, err := s.appliedReader.ReadAppliedLocal(ctx)
+		if err != nil {
+			return false, fmt.Errorf("read applied notification configuration: %w", err)
+		}
+		if applied == nil {
+			return false, fmt.Errorf("missing applied notification configuration: %w", ports.ErrConflict)
+		}
+		for _, id := range notificationIDs {
+			for _, n := range applied.Notifications {
+				if n != nil && n.ID == id && n.Active && n.IncludeAckURL {
+					return true, nil
+				}
+			}
+		}
+		return false, nil
+	}
+	for _, id := range notificationIDs {
+		n, err := s.repo.GetByID(ctx, id)
+		if errors.Is(err, ports.ErrNotFound) {
+			continue
+		}
+		if err != nil {
+			return false, err
+		}
+		if n.Active && n.IncludeAckURL {
+			return true, nil
+		}
+	}
+	return false, nil
+}
+
 // NotifyGroup dispatches an alert to the notifications attached to a monitor
 // GROUP, for a transition of that group's own derived status.
 //

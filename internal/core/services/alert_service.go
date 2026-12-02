@@ -101,14 +101,16 @@ func (s *AlertService) OpenOnDown(ctx context.Context, monitor *domain.Monitor, 
 	if err != nil {
 		return nil, fmt.Errorf("alert service: ack token: %w", err)
 	}
+	issuedAt := s.now().UTC()
 	mid := monitor.ID
 	a := &domain.Alert{
-		MonitorID:     monitor.ID,
-		Status:        domain.AlertStatusFiring,
-		Message:       fmt.Sprintf("%s is DOWN", monitor.Name),
-		FiredAt:       at,
-		AckToken:      token,
-		OpenMonitorID: &mid,
+		MonitorID:         monitor.ID,
+		Status:            domain.AlertStatusFiring,
+		Message:           fmt.Sprintf("%s is DOWN", monitor.Name),
+		FiredAt:           at,
+		AckToken:          token,
+		AckTokenExpiresAt: issuedAt.Add(domain.AlertAckTokenLifetime),
+		OpenMonitorID:     &mid,
 	}
 	if err := s.repo.Create(ctx, a); err != nil {
 		if errors.Is(err, ports.ErrConflict) {
@@ -192,8 +194,8 @@ func (s *AlertService) Acknowledge(ctx context.Context, id int64, userID *int64)
 }
 
 // AcknowledgeByToken acknowledges via the deep-link token. Returns ErrNotFound
-// for unknown tokens and for tokens belonging to already-resolved alerts (so a
-// reused link cannot re-open state).
+// for unknown, expired, and already-resolved tokens so callers cannot
+// distinguish a stale capability from one that never existed.
 func (s *AlertService) AcknowledgeByToken(ctx context.Context, token string) (*domain.Alert, error) {
 	if s == nil || s.repo == nil {
 		return nil, fmt.Errorf("alert service: acknowledge by token: not configured")
@@ -205,13 +207,40 @@ func (s *AlertService) AcknowledgeByToken(ctx context.Context, token string) (*d
 	if err != nil {
 		return nil, err
 	}
-	if a.Status == domain.AlertStatusResolved {
+	now := s.now().UTC()
+	if a.Status == domain.AlertStatusResolved || a.AckTokenExpiresAt.IsZero() || !now.Before(a.AckTokenExpiresAt.UTC()) {
 		// Do not confirm the token belonged to a real alert once resolved —
-		// the link is spent. Callers still get a clean "not found" rather than
-		// a conflict that teaches attackers which tokens were once valid.
+		// or once its bounded lifetime ends. Callers still get a clean "not
+		// found" rather than a conflict that teaches attackers which tokens
+		// were once valid.
 		return nil, ports.ErrNotFound
 	}
 	return s.ackAlert(ctx, a, nil)
+}
+
+// RotateAckToken replaces a firing alert's public acknowledgement capability
+// and grants the replacement one fresh bounded lifetime.
+func (s *AlertService) RotateAckToken(ctx context.Context, a *domain.Alert, issuedAt time.Time) (*domain.Alert, error) {
+	if s == nil || s.repo == nil || a == nil || a.ID < 1 || a.AckToken == "" || a.Status != domain.AlertStatusFiring {
+		return nil, domain.ErrValidation
+	}
+	return rotateAlertAckToken(ctx, s.repo, a, issuedAt)
+}
+
+func rotateAlertAckToken(ctx context.Context, repo ports.AlertRepository, a *domain.Alert, issuedAt time.Time) (*domain.Alert, error) {
+	rotator, ok := repo.(ports.AlertAckTokenRotator)
+	if !ok {
+		return nil, fmt.Errorf("alert service: rotate ack token: not configured")
+	}
+	token, err := newAckToken()
+	if err != nil {
+		return nil, fmt.Errorf("alert service: rotate ack token: %w", err)
+	}
+	rotated, err := rotator.RotateAckToken(ctx, a.ID, a.AckToken, token, issuedAt.UTC())
+	if err != nil {
+		return nil, fmt.Errorf("alert service: rotate ack token: %w", err)
+	}
+	return rotated, nil
 }
 
 func (s *AlertService) ackAlert(ctx context.Context, a *domain.Alert, userID *int64) (*domain.Alert, error) {

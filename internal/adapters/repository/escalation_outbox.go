@@ -133,6 +133,33 @@ func (r *EscalationOutboxStore) CommitEscalationStep(ctx context.Context, plan d
 		if suppressed {
 			return finishEscalationTx(ctx, tx, &state, domain.EscalationStateCanceled, plan.At)
 		}
+		if plan.RotateAckToken {
+			includeAckURL := false
+			for _, id := range plan.NotificationIDs {
+				for _, n := range applied.Notifications {
+					if n != nil && n.ID == id && n.Active && n.IncludeAckURL {
+						includeAckURL = true
+						break
+					}
+				}
+				if includeAckURL {
+					break
+				}
+			}
+			if includeAckURL {
+				token, tokenErr := generateAckToken()
+				if tokenErr != nil {
+					return tokenErr
+				}
+				alert.AckToken = token
+				alert.AckTokenExpiresAt = plan.At.Add(domain.AlertAckTokenLifetime)
+				alert.UpdatedAt = plan.At
+				if _, err := tx.NewUpdate().Model(&alert).
+					Column("ack_token", "ack_token_expires_at", "updated_at").WherePK().Exec(ctx); err != nil {
+					return err
+				}
+			}
+		}
 		for _, id := range plan.NotificationIDs {
 			enabled := false
 			for _, n := range applied.Notifications {

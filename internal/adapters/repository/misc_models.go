@@ -567,6 +567,7 @@ type AlertModel struct {
 	AckedByUserID        *int64     `bun:"acked_by_user_id"`
 	ResolvedAt           *time.Time `bun:"resolved_at"`
 	AckToken             string     `bun:"ack_token,notnull"`
+	AckTokenExpiresAt    time.Time  `bun:"ack_token_expires_at,notnull"`
 	OpenMonitorID        *int64     `bun:"open_monitor_id"`
 	InitialNotifiedAt    *time.Time `bun:"initial_notified_at"`
 	CreatedAt            time.Time  `bun:"created_at,notnull"`
@@ -592,6 +593,7 @@ func (m *AlertModel) ToDomain() *domain.Alert {
 		AckedByUserID:        m.AckedByUserID,
 		ResolvedAt:           m.ResolvedAt,
 		AckToken:             m.AckToken,
+		AckTokenExpiresAt:    m.AckTokenExpiresAt,
 		OpenMonitorID:        m.OpenMonitorID,
 		InitialNotifiedAt:    m.InitialNotifiedAt,
 		CreatedAt:            m.CreatedAt,
@@ -615,6 +617,7 @@ func AlertModelFromDomain(a *domain.Alert) *AlertModel {
 		AckedByUserID:        a.AckedByUserID,
 		ResolvedAt:           a.ResolvedAt,
 		AckToken:             a.AckToken,
+		AckTokenExpiresAt:    a.AckTokenExpiresAt,
 		OpenMonitorID:        a.OpenMonitorID,
 		InitialNotifiedAt:    a.InitialNotifiedAt,
 		CreatedAt:            a.CreatedAt,

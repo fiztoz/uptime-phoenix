@@ -77,10 +77,12 @@ func copyCommitEscalation(escalation *domain.AlertEscalation) *domain.AlertEscal
 	return &copy
 }
 
-func generateAckToken() string {
-	b := make([]byte, 16)
-	_, _ = rand.Read(b)
-	return hex.EncodeToString(b)
+func generateAckToken() (string, error) {
+	b := make([]byte, 32)
+	if _, err := rand.Read(b); err != nil {
+		return "", err
+	}
+	return hex.EncodeToString(b), nil
 }
 
 func commitLifecycleAndDeliveriesTx(ctx context.Context, tx bun.Tx, obs domain.RegionalObservation, commit *domain.LocalHeartbeatCommit) error {
@@ -274,8 +276,12 @@ func commitLifecycleAndDeliveriesTx(ctx context.Context, tx bun.Tx, obs domain.R
 				if commit.Alert != nil && commit.Alert.AckToken != "" {
 					ackToken = commit.Alert.AckToken
 				} else {
-					ackToken = generateAckToken()
+					ackToken, err = generateAckToken()
+					if err != nil {
+						return fmt.Errorf("generate acknowledgement token: %w", err)
+					}
 				}
+				ackTokenExpiresAt := obs.ReceivedAt.UTC().Add(domain.AlertAckTokenLifetime)
 				alertMsg := obs.Message
 				if commit.Alert != nil && commit.Alert.Message != "" {
 					alertMsg = commit.Alert.Message
@@ -292,6 +298,7 @@ func commitLifecycleAndDeliveriesTx(ctx context.Context, tx bun.Tx, obs domain.R
 					Message:              alertMsg,
 					FiredAt:              commit.Incident.StartedAt,
 					AckToken:             ackToken,
+					AckTokenExpiresAt:    ackTokenExpiresAt,
 					OpenMonitorID:        &obs.MonitorID,
 					CreatedAt:            obs.ReceivedAt,
 					UpdatedAt:            obs.ReceivedAt,
@@ -304,6 +311,7 @@ func commitLifecycleAndDeliveriesTx(ctx context.Context, tx bun.Tx, obs domain.R
 					commit.Alert.SourceAlertID = newAlert.SourceAlertID
 					commit.Alert.TransitionVersion = newAlert.TransitionVersion
 					commit.Alert.AckToken = newAlert.AckToken
+					commit.Alert.AckTokenExpiresAt = newAlert.AckTokenExpiresAt
 					commit.Alert.OpenMonitorID = newAlert.OpenMonitorID
 					commit.Alert.Status = newAlert.Status
 					commit.Alert.FiredAt = newAlert.FiredAt
@@ -345,6 +353,7 @@ func commitLifecycleAndDeliveriesTx(ctx context.Context, tx bun.Tx, obs domain.R
 					commit.Alert.SourceAlertID = existingAlert.SourceAlertID
 					commit.Alert.TransitionVersion = existingAlert.TransitionVersion
 					commit.Alert.AckToken = existingAlert.AckToken
+					commit.Alert.AckTokenExpiresAt = existingAlert.AckTokenExpiresAt
 					commit.Alert.OpenMonitorID = existingAlert.OpenMonitorID
 					commit.Alert.Status = existingAlert.Status
 					commit.Alert.FiredAt = existingAlert.FiredAt

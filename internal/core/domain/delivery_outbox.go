@@ -100,4 +100,5 @@ type EscalationStepCommit struct {
 	NextStep        int
 	NextRunAt       time.Time
 	NotificationIDs []int64
+	RotateAckToken  bool
 }
