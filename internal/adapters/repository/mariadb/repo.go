@@ -365,46 +365,52 @@ func (r *MonitorRepo) Delete(ctx context.Context, id int64) error {
 // its epoch, and silently re-authorize work queued under the previous lease
 // instance.
 func (r *MonitorRepo) ClaimBatch(ctx context.Context, workerID string, batchSize int, leaseTTL time.Duration) ([]*domain.Monitor, error) {
-	// Admission window only — which rows are claim candidates. The
-	// authoritative expiry verdict happens under the row locks below.
-	admissionCutoff := time.Now().UTC().Add(-leaseTTL)
-
 	// leased_at is a second-precision TIMESTAMP. It cannot identify a batch:
 	// fractional equality loses rows, while truncating it can return an earlier
 	// batch from the same worker. Lock the selected rows and return those exact
 	// IDs only after their leases commit. Concurrent owners serialize here.
 	var models []*repository.MonitorModel
-	err := r.db.RunInTx(ctx, nil, func(ctx context.Context, tx bun.Tx) error {
-		if err := tx.NewRaw(
-			"SELECT * FROM monitors WHERE active = TRUE AND (worker_id IS NULL OR leased_at < ? OR worker_id = ?) AND "+repository.LocalHubExecutionSQL("monitors.id")+" ORDER BY id LIMIT ? FOR UPDATE",
-			admissionCutoff, workerID, batchSize,
-		).Scan(ctx, &models); err != nil {
-			return fmt.Errorf("select claim candidates: %w", err)
-		}
-		if len(models) == 0 {
-			return nil
-		}
-		// The row locks are held: this clock is fresh at decision time.
-		now := time.Now().UTC()
-		leaseExpiry := now.Add(-leaseTTL)
-		ids := make([]int64, len(models))
-		// Renewal of a lease this worker still validly holds keeps the lease
-		// instance; every other acquisition creates one.
-		reacquired := make([]int64, 0, len(models))
-		for i, model := range models {
-			ids[i] = model.ID
-			if model.WorkerID != nil && *model.WorkerID == workerID && model.LeasedAt != nil && !model.LeasedAt.UTC().Before(leaseExpiry) {
-				continue
+	// A 1213 victim is rolled back whole, so every attempt starts from scratch:
+	// it drops the aborted attempt's candidates, re-samples the admission
+	// window, and takes the row locks and the authoritative clock again (#256).
+	err := retryLeaseDeadlock(ctx, func() error {
+		models = nil
+		// Admission window only — which rows are claim candidates. The
+		// authoritative expiry verdict happens under the row locks below.
+		admissionCutoff := time.Now().UTC().Add(-leaseTTL)
+
+		return r.db.RunInTx(ctx, nil, func(ctx context.Context, tx bun.Tx) error {
+			if err := tx.NewRaw(
+				"SELECT * FROM monitors WHERE active = TRUE AND (worker_id IS NULL OR leased_at < ? OR worker_id = ?) AND "+repository.LocalHubExecutionSQL("monitors.id")+" ORDER BY id LIMIT ? FOR UPDATE",
+				admissionCutoff, workerID, batchSize,
+			).Scan(ctx, &models); err != nil {
+				return fmt.Errorf("select claim candidates: %w", err)
 			}
-			reacquired = append(reacquired, model.ID)
-		}
-		update := tx.NewUpdate().Table("monitors").
-			Set("worker_id = ?", workerID).Set("leased_at = ?", now)
-		if len(reacquired) > 0 {
-			update = update.Set("lease_epoch = lease_epoch + CASE WHEN id IN (?) THEN 1 ELSE 0 END", bun.List(reacquired))
-		}
-		_, err := update.Where("id IN (?)", bun.List(ids)).Exec(ctx)
-		return err
+			if len(models) == 0 {
+				return nil
+			}
+			// The row locks are held: this clock is fresh at decision time.
+			now := time.Now().UTC()
+			leaseExpiry := now.Add(-leaseTTL)
+			ids := make([]int64, len(models))
+			// Renewal of a lease this worker still validly holds keeps the lease
+			// instance; every other acquisition creates one.
+			reacquired := make([]int64, 0, len(models))
+			for i, model := range models {
+				ids[i] = model.ID
+				if model.WorkerID != nil && *model.WorkerID == workerID && model.LeasedAt != nil && !model.LeasedAt.UTC().Before(leaseExpiry) {
+					continue
+				}
+				reacquired = append(reacquired, model.ID)
+			}
+			update := tx.NewUpdate().Table("monitors").
+				Set("worker_id = ?", workerID).Set("leased_at = ?", now)
+			if len(reacquired) > 0 {
+				update = update.Set("lease_epoch = lease_epoch + CASE WHEN id IN (?) THEN 1 ELSE 0 END", bun.List(reacquired))
+			}
+			_, err := update.Where("id IN (?)", bun.List(ids)).Exec(ctx)
+			return err
+		})
 	})
 	if err != nil {
 		return nil, fmt.Errorf("claim monitors: %w", err)
@@ -478,12 +484,13 @@ func (r *MonitorRepo) ReleaseLeases(ctx context.Context, workerID string) (int64
 	return released, nil
 }
 
-// retryLeaseDeadlock retries a lease refresh or release that InnoDB chose as
-// a deadlock victim (1213). The refresh's locking read walks
+// retryLeaseDeadlock retries a lease claim, refresh or release that InnoDB
+// chose as a deadlock victim (1213). The refresh's locking read walks
 // idx_monitors_lease and then the primary key; the release UPDATE walks the
-// primary key and then rewrites the idx_monitors_lease entries it moves. Both
-// are full scans that lock every monitor row under REPEATABLE READ, so they
-// (and other workers' lease writes) can meet in opposite order (#256).
+// primary key and then rewrites the idx_monitors_lease entries it moves; the
+// claim's locking read scans the same rows and then updates them. All of them
+// lock many monitor rows under REPEATABLE READ, so they (and other workers'
+// lease writes) can meet in opposite order (#256).
 // InnoDB has rolled the whole transaction back, the operations are
 // idempotent, and nothing outside the database has happened yet, so the
 // attempt is re-run from scratch. A call makes at most four attempts (the
@@ -492,11 +499,22 @@ func (r *MonitorRepo) ReleaseLeases(ctx context.Context, workerID string) (int64
 // returns, so an immediate retry simply queues behind the surviving
 // transaction's row locks instead of spinning. Lock-wait timeouts and every
 // other error are returned unchanged.
+//
+// A deadlock that meets a canceled or expired context is not retried. It is
+// returned wrapping both the context error and the 1213, so callers that test
+// errors.Is(err, context.Canceled) see the shutdown and errors.As still finds
+// the engine error.
 func retryLeaseDeadlock(ctx context.Context, attempt func() error) error {
 	for try := 0; ; try++ {
 		err := attempt()
 		var conflict *mysql.MySQLError
-		if try >= 3 || ctx.Err() != nil || !errors.As(err, &conflict) || conflict.Number != 1213 {
+		if !errors.As(err, &conflict) || conflict.Number != 1213 {
+			return err
+		}
+		if ctxErr := ctx.Err(); ctxErr != nil {
+			return fmt.Errorf("lease deadlock not retried: %w: %w", ctxErr, err)
+		}
+		if try >= 3 {
 			return err
 		}
 	}
