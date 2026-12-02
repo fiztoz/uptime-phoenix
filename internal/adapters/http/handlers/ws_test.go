@@ -86,6 +86,23 @@ func TestHandleWS_InsecureSkipDisablesOriginCheck(t *testing.T) {
 	}
 }
 
+func TestWebSocketSessionJWT_IgnoresQueryCredential(t *testing.T) {
+	e := echo.New()
+	req := httptest.NewRequest(http.MethodGet, "/ws?token=query-session", nil)
+	req.AddCookie(&http.Cookie{Name: webSocketSessionCookieName, Value: "cookie-session"})
+	c := e.NewContext(req, httptest.NewRecorder())
+
+	if got := webSocketSessionJWT(c); got != "cookie-session" {
+		t.Fatalf("webSocketSessionJWT = %q; want cookie session", got)
+	}
+
+	req = httptest.NewRequest(http.MethodGet, "/ws?token=query-session", nil)
+	c = e.NewContext(req, httptest.NewRecorder())
+	if got := webSocketSessionJWT(c); got != "" {
+		t.Fatalf("query credential authenticated without cookie: %q", got)
+	}
+}
+
 func TestWSAcceptOptions_SecureByDefault(t *testing.T) {
 	opts := wsAcceptOptions(WSConfig{})
 	if opts.InsecureSkipVerify {

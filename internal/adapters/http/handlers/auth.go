@@ -408,6 +408,22 @@ func (h *AuthHandlers) Me(c echo.Context) error {
 	return c.JSON(http.StatusOK, UserResponse{User: toUserView(user)})
 }
 
+// WebSocketSession copies the already-verified Bearer session into a
+// short-lived, /ws-scoped HttpOnly cookie for an imminent browser WebSocket
+// handshake. AuthMiddleware must run first so arbitrary values can never be
+// promoted into an upgrade credential.
+func (h *AuthHandlers) WebSocketSession(c echo.Context) error {
+	if _, ok := userIDFromContext(c); !ok {
+		return unauthenticated(c)
+	}
+	token := bearerToken(c.Request())
+	if token == "" {
+		return unauthenticated(c)
+	}
+	setWebSocketSessionCookie(c, token)
+	return c.NoContent(http.StatusNoContent)
+}
+
 // HasUsers handles GET /api/auth/has-users. It returns whether at least
 // one user exists in the system. This is a public endpoint used by the
 // frontend to decide whether to show the register form or only the login
@@ -682,6 +698,15 @@ func mapAuthError(c echo.Context, err error) error {
 // the router's IPExtractor, the same source the per-IP limiter uses.
 func loginContext(c echo.Context) context.Context {
 	return services.WithLoginClientIP(c.Request().Context(), c.RealIP())
+}
+
+func bearerToken(r *http.Request) string {
+	const prefix = "bearer "
+	raw := r.Header.Get(echo.HeaderAuthorization)
+	if !strings.HasPrefix(strings.ToLower(raw), prefix) {
+		return ""
+	}
+	return strings.TrimSpace(raw[len(prefix):])
 }
 
 func badRequest(c echo.Context, msg string) error {
