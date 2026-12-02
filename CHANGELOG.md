@@ -61,6 +61,12 @@ The following were not validated for v0.6.4:
 
 ### Security
 
+- **Extension launches no longer expose static UI tokens.** Helm rejects the
+  retired `extensions[].uiToken` setting, legacy runtime catalog entries using
+  it are skipped, and frame redirects accept only clean same-origin paths.
+  Tokenless extensions keep their existing capability-gated launch flow;
+  private extension ingress paths must provide user-aware authorization.
+
 - **Removed the GO-2026-5932 osv-scanner exception.** #304 raised
   `golang.org/x/crypto` to v0.59.0, which deletes `x/crypto/openpgp` and is
   past the advisory's fixed version (`v0.58.1-0.20261009181718-2f1f834330b2`).

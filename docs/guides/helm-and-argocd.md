@@ -497,7 +497,7 @@ Checksum inputs are scoped to what each workload consumes. In particular,
 changing an extension's image, pull policy, replicas, resources, probes, or
 environment updates only that extension's Deployment; it does not roll the
 Phoenix API, worker, or in-release MariaDB. Extension catalogue changes
-(`id`, `title`, `path`, `icon`, or `uiToken`) still roll Phoenix so the API and
+(`id`, `title`, `path`, or `icon`) still roll Phoenix so the API and
 worker reload `PHOENIX_EXTENSIONS`. MariaDB has a separate fingerprint limited
 to its chart-managed credential inputs.
 
