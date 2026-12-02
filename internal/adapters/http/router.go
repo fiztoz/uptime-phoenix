@@ -188,6 +188,7 @@ func NewRouter(
 	if authSvc != nil {
 		protectedGroup := e.Group("/api/auth", middleware.AuthMiddleware(authSvc))
 		protectedGroup.GET("/me", authHandlers.Me)
+		protectedGroup.POST("/ws-session", authHandlers.WebSocketSession)
 		protectedGroup.POST("/setup-2fa", authHandlers.Setup2FA)
 		protectedGroup.POST("/enable-2fa", authHandlers.Enable2FA)
 		protectedGroup.POST("/disable-2fa", authHandlers.Disable2FA)
@@ -670,8 +671,8 @@ func NewRouter(
 		}
 	}
 
-	// WebSocket upgrade endpoint.
-	// Auth is handled inside the WS handler via query param token.
+	// WebSocket upgrade endpoint. The handler authenticates the short-lived,
+	// /ws-scoped HttpOnly cookie issued by POST /api/auth/ws-session.
 	if wsHandlers != nil {
 		e.GET("/ws", wsHandlers.HandleWS)
 	}

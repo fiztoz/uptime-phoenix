@@ -16,13 +16,13 @@ import (
 	"github.com/fiztoz/uptime-phoenix/internal/core/services"
 )
 
-// jwtCtxKey is the typed context key carrying the JWT passed via the
-// /ws?token=... query parameter. A typed key avoids collisions with other
-// packages that might use a plain string key for the same value.
+// jwtCtxKey is the typed context key carrying the JWT read from the scoped
+// WebSocket session cookie. A typed key avoids collisions with other packages
+// that might use a plain string key for the same value.
 type jwtCtxKey struct{}
 
 // WithJWT returns a context carrying the JWT extracted from the WS upgrade
-// query string, so HandleWebSocket can read it without a shared global.
+// cookie, so HandleWebSocket can read it without a shared global.
 func WithJWT(ctx context.Context, token string) context.Context {
 	return context.WithValue(ctx, jwtCtxKey{}, token)
 }
@@ -861,14 +861,15 @@ func NewClient(id string, userID int64) *Client {
 func (c *Client) Outbound() <-chan []byte { return c.send }
 
 // HandleWebSocket accepts a WebSocket connection, authenticates it via the
-// JWT on the context (query param, set by the HTTP upgrade handler), creates
-// a Client, and runs read/write pumps until the connection closes.
+// session JWT on the context (read from the scoped HttpOnly cookie by the HTTP
+// upgrade handler), creates a Client, and runs read/write pumps until the
+// connection closes.
 //
 // A missing or invalid JWT closes the socket with StatusUnauthorized (4001)
 // rather than RFC 6455 1008. The dashboard only treats 4001–4003 as logout;
 // 1008 was retried and the UI never received monitor.list.
 func (h *Hub) HandleWebSocket(ctx context.Context, conn *websocket.Conn, authSvc *services.AuthService) {
-	// Extract JWT from query parameter (browsers can't set WS headers).
+	// Extract the session JWT supplied by the HTTP upgrade handler.
 	jwt := JWTFromContext(ctx)
 	if jwt == "" {
 		h.log.Warn("ws: missing JWT in connection")

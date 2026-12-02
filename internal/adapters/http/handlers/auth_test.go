@@ -69,6 +69,7 @@ func newHarness(t *testing.T) *testHarness {
 	authGroup.POST("/webauthn/login/finish", authH.WebAuthnLoginFinish)
 	protectedGroup := e.Group("/api/auth", middleware.AuthMiddleware(svc))
 	protectedGroup.GET("/me", authH.Me)
+	protectedGroup.POST("/ws-session", authH.WebSocketSession)
 	protectedGroup.POST("/setup-2fa", authH.Setup2FA)
 	protectedGroup.POST("/enable-2fa", authH.Enable2FA)
 	protectedGroup.POST("/disable-2fa", authH.Disable2FA)
@@ -357,6 +358,43 @@ func TestAuthHandlers_Me_Authorized(t *testing.T) {
 	}
 	if !strings.Contains(rec.Body.String(), `"username":"alice"`) {
 		t.Errorf("body does not include username: %s", rec.Body.String())
+	}
+}
+
+func TestAuthHandlers_WebSocketSession_IssuesScopedCookie(t *testing.T) {
+	h := newHarness(t)
+	reg := h.do(t, http.MethodPost, "/api/auth/register", map[string]string{
+		"setup_token": testSetupToken,
+		"username":    "alice",
+		"password":    "supersecret",
+	}, "")
+	var session handlers.LoginResponse
+	if err := json.Unmarshal(reg.Body.Bytes(), &session); err != nil {
+		t.Fatalf("decode register: %v", err)
+	}
+
+	req := httptest.NewRequest(http.MethodPost, "https://example.com/api/auth/ws-session", nil)
+	req.Header.Set(echo.HeaderAuthorization, "Bearer "+session.Token)
+	rec := httptest.NewRecorder()
+	h.router.ServeHTTP(rec, req)
+	if rec.Code != http.StatusNoContent {
+		t.Fatalf("status = %d; want 204; body=%s", rec.Code, rec.Body.String())
+	}
+	cookies := rec.Result().Cookies()
+	if len(cookies) != 1 {
+		t.Fatalf("cookies = %d; want one", len(cookies))
+	}
+	cookie := cookies[0]
+	if cookie.Name != "phoenix_ws_session" || cookie.Value != session.Token {
+		t.Error("WebSocket cookie did not preserve the authenticated session")
+	}
+	if cookie.Path != "/ws" || !cookie.HttpOnly || !cookie.Secure || cookie.SameSite != http.SameSiteStrictMode || cookie.MaxAge != 60 {
+		t.Errorf("unsafe WebSocket cookie attributes: %+v", cookie)
+	}
+
+	unauth := h.do(t, http.MethodPost, "/api/auth/ws-session", nil, "")
+	if unauth.Code != http.StatusUnauthorized || len(unauth.Result().Cookies()) != 0 {
+		t.Fatalf("unauthenticated cookie issue = %d, cookies %d; want 401 and none", unauth.Code, len(unauth.Result().Cookies()))
 	}
 }
 

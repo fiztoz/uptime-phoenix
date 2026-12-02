@@ -1449,13 +1449,18 @@ func (h *Hub) broadcast(event ports.Event) {
 
 ### Client Connection Lifecycle
 
-1. Client opens `wss://host/ws` with JWT in query param or header
-2. Server validates JWT, starts read/write pumps, creates `Client`, adds to `Hub`
-3. Server emits `monitor.list` with full state for rehydration. This frame waits
+1. Client sends its normal Bearer session to `POST /api/auth/ws-session`; the
+   server returns a 60-second, HttpOnly, SameSite cookie scoped to `/ws` and
+   marked Secure under HTTPS
+2. Client opens `wss://host/ws` without URL credentials; the server reads the
+   scoped cookie and validates its JWT through the normal session verifier
+3. Server starts read/write pumps, creates `Client`, and adds it to `Hub`
+4. Server emits `monitor.list` with full state for rehydration. This frame waits
    for a send-buffer slot (it is not drop-on-full). The dashboard also hydrates
    from `GET /api/monitors` so first paint does not depend on that single frame.
-4. Client subscribes to events; Svelte 5 runes update the DOM
-5. On disconnect: client removed from Hub; reconnection logic in frontend retries
+5. Client subscribes to events; Svelte 5 runes update the DOM
+6. On disconnect: client removed from Hub; reconnection obtains a fresh scoped
+   cookie before retrying
 
 ---
 
