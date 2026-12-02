@@ -11,6 +11,8 @@ at the bottom.
 
 ## [Unreleased]
 
+## [0.6.4] — 2026-12-03
+
 ### Known limitations
 
 These apply to **v0.6.4**, the documented release for the production-readiness
@@ -42,6 +44,19 @@ results. The numeric targets were not changed.
   deadlocks can still occur. The connector transaction deadlock retry and any
   change to locking or isolation are deferred to v0.6.5. The issue stays open
   for that work, and one clean run is not treated as a fix.
+- **A probe sample taken in the same clock tick as its evaluation can read as
+  unknown (follow-up to #302).** Replay now compares a sample's observation time
+  with the database clock at the clock's precision (milliseconds on SQLite,
+  microseconds on MariaDB). The health evaluation still checks
+  `observedAt.After(now)` at full nanosecond precision:
+  `EvaluateMonitorHealth` (`internal/core/services/regional_health.go`) and
+  `RegionalDisplayHealth` (`internal/core/services/monitor_regional_service.go`).
+  When aggregate standby evaluates against the database clock in the same tick
+  that the sample was observed, that sample counts as unknown (`clock_skew` on
+  the regional display), so aggregate paging can stay on `hold` until a later
+  evaluation. It is transient, nothing is dropped, and the sample is current
+  state. It is not the permanent #302 loss. Truncating the health comparison is
+  not part of this release.
 
 ### Not yet validated
 
