@@ -363,6 +363,22 @@ func replayDatabaseTime(ctx context.Context, tx bun.Tx) (time.Time, error) {
 	return time.ParseInLocation("2006-01-02 15:04:05.999999", value, time.UTC)
 }
 
+// replayClockPrecision is the resolution of replayDatabaseTime: SQLite's %f is
+// milliseconds, MariaDB's UTC_TIMESTAMP(6) microseconds.
+func replayClockPrecision(name dialect.Name) time.Duration {
+	if name == dialect.MySQL {
+		return time.Microsecond
+	}
+	return time.Millisecond
+}
+
+// observedInReplayFuture reports whether evidence is genuinely ahead of the
+// database clock. Both sides are compared at the clock's own precision, so a
+// sample taken in the same clock tick as ingest is not mistaken for the future.
+func observedInReplayFuture(name dialect.Name, observed, now time.Time) bool {
+	return observed.Truncate(replayClockPrecision(name)).After(now)
+}
+
 func (s *ProbeReplayStore) replayFacts(ctx context.Context, tx bun.Tx, session domain.ProbeReplaySession, event domain.ProbeReplayEvent, configs map[int64]*replayConfigFacts, monitors map[int64]bool) (domain.ProbeReplayAuthorityFacts, error) {
 	f := domain.ProbeReplayAuthorityFacts{ProbeID: session.ProbeID, StreamID: session.StreamID, Channels: map[int64]int64{}}
 	switch {
@@ -579,7 +595,7 @@ func replayObservationState(obs domain.RegionalObservation, now time.Time) domai
 }
 
 func updateCurrentProbeState(ctx context.Context, tx bun.Tx, state domain.RegionalState, now time.Time, snapshot bool) (bool, error) {
-	if state.ObservedAt.After(now) {
+	if observedInReplayFuture(tx.Dialect().Name(), state.ObservedAt, now) {
 		return false, nil
 	}
 	var assignment probeAssignmentModel

@@ -96,7 +96,7 @@ func (w *observationBatchWrites) observe(ctx context.Context, tx bun.Tx, obs dom
 	}
 	state := replayObservationState(obs, now)
 	row := w.current[probeMonitorKey{probeID: state.ProbeID, monitorID: state.MonitorID}]
-	if state.ObservedAt.After(now) || row == nil || row.assignment == nil || row.assignment.Generation != state.AssignmentGeneration || missingSuppresses(row.missing, state) {
+	if observedInReplayFuture(tx.Dialect().Name(), state.ObservedAt, now) || row == nil || row.assignment == nil || row.assignment.Generation != state.AssignmentGeneration || missingSuppresses(row.missing, state) {
 		return nil
 	}
 	next, apply, _, err := nextCurrentProbeState(row.missing, row.existing, state, false)
