@@ -58,6 +58,11 @@ The following were not validated for v0.6.4:
 
 ### Security
 
+- **Removed the GO-2026-5932 osv-scanner exception.** #304 raised
+  `golang.org/x/crypto` to v0.59.0, which deletes `x/crypto/openpgp` and is
+  past the advisory's fixed version (`v0.58.1-0.20261009181718-2f1f834330b2`).
+  govulncheck and osv-scanner stay green without the ignore.
+
 - **minimatch 11.0.8.** Raised the transitive eslint and typescript-eslint
   dependency in `web/bun.lock` from 11.0.3 to 11.0.8, which fixes
   `GHSA-cf2h-pxjq-68xw` (`CVE-2026-140008`, High, quadratic compile time,
@@ -79,7 +84,7 @@ The following were not validated for v0.6.4:
   on 2026-11-24, so the #225 osv-scanner and govulncheck-scope exceptions for
   those advisories are removed. 4.16.4–4.16.6 also fix later advisories
   (open redirect, proxy `X-Forwarded-Proto`, Static/Proxy rewrite) that
-  production does not reach. The `GO-2026-5932` ignore is unchanged.
+  production does not reach.
 
 - **Removed the picomatch GHSA-fc5q-39xc-vjpf osv-scanner exception (#273).**
   GitHub withdrew the advisory on 2026-11-18 (OSV `withdrawn`
