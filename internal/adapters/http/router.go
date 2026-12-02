@@ -662,8 +662,8 @@ func NewRouter(
 	}
 
 	// Prometheus metrics (protected by API key middleware).
-	if metricsExporter != nil && apiKeyRepo != nil {
-		m := middleware.APIKeyMiddleware(apiKeyRepo)
+	if metricsExporter != nil && authSvc != nil && apiKeyRepo != nil {
+		m := middleware.APIKeyMiddleware(authSvc, apiKeyRepo)
 		h, _ := metricsExporter.Handler()
 		if hh, ok := h.(http.Handler); ok {
 			e.GET("/metrics", echo.WrapHandler(hh), m)
