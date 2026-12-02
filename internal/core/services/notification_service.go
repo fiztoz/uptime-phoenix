@@ -36,8 +36,8 @@ type NotificationService struct {
 }
 
 // SetOutboundTrustResolver decides each delivery's outbound reach from the
-// notification's owner (AccessService). When unset, every delivery gets the
-// restricted tier.
+// notification's owner (AccessService). On-demand test sends also constrain
+// that reach by the initiating actor. When unset, every delivery is restricted.
 func (s *NotificationService) SetOutboundTrustResolver(r OutboundTrustResolver) {
 	s.outboundTrust = r
 }
@@ -523,8 +523,9 @@ func (s *NotificationService) GetByGroupID(ctx context.Context, groupID int64) (
 	return s.groupNotifRepo.ListNotificationsByGroup(ctx, groupID)
 }
 
-// SendTest dispatches a test alert through the given notification.
-func (s *NotificationService) SendTest(ctx context.Context, n *domain.Notification) error {
+// SendTest dispatches a test alert through the given notification using the
+// more restrictive outbound trust of the initiating actor and its owner.
+func (s *NotificationService) SendTest(ctx context.Context, actorUserID int64, n *domain.Notification) error {
 	sender, ok := s.senders[n.Type]
 	if !ok {
 		return fmt.Errorf("notification service: unknown sender type: %s", n.Type)
@@ -541,7 +542,7 @@ func (s *NotificationService) SendTest(ctx context.Context, n *domain.Notificati
 	if err != nil {
 		return fmt.Errorf("notification service: resolve test template: %w", err)
 	}
-	return sender.Send(notificationSendContext(ctx, s.outboundTrust, n), n.Config, notificationAlert)
+	return sender.Send(notificationTestSendContext(ctx, s.outboundTrust, actorUserID, n), n.Config, notificationAlert)
 }
 
 func (s *NotificationService) validateTemplateAssignment(ctx context.Context, n *domain.Notification) error {

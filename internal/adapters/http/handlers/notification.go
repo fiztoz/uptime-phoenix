@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"log/slog"
 	"net/http"
 	"strconv"
 
@@ -771,7 +772,8 @@ func (h *NotificationHandlers) ListForGroup(c echo.Context) error {
 // can_manage_notifications: firing a test message is a side effect on the outside
 // world (an email, a Slack post), not a read.
 func (h *NotificationHandlers) Test(c echo.Context) error {
-	if _, err := h.requireManageNotifications(c); err != nil {
+	actorID, err := h.requireManageNotifications(c)
+	if err != nil {
 		return err
 	}
 
@@ -785,8 +787,10 @@ func (h *NotificationHandlers) Test(c echo.Context) error {
 		return mapNotifError(c, err)
 	}
 
-	if err := h.svc.SendTest(c.Request().Context(), n); err != nil {
-		return c.JSON(http.StatusInternalServerError, errorBody("test send failed: "+err.Error()))
+	if err := h.svc.SendTest(c.Request().Context(), actorID, n); err != nil {
+		slog.WarnContext(c.Request().Context(), "notification test send failed",
+			"notification_id", n.ID)
+		return c.JSON(http.StatusInternalServerError, errorBody("test send failed"))
 	}
 
 	return c.JSON(http.StatusOK, map[string]string{"status": "sent"})

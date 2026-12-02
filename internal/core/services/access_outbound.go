@@ -41,6 +41,21 @@ func notificationSendContext(ctx context.Context, r OutboundTrustResolver, n *do
 	return domain.WithOutboundTrust(ctx, r.NotificationOutboundTrust(ctx, n))
 }
 
+// notificationTestSendContext attaches the more restrictive trust of the
+// initiating actor and the notification owner. A test is an on-demand action,
+// so a non-admin manager must not borrow an admin owner's private-network reach.
+func notificationTestSendContext(ctx context.Context, r OutboundTrustResolver, actorUserID int64, n *domain.Notification) context.Context {
+	if r == nil {
+		return ctx
+	}
+	actorTrust := r.OutboundTrust(ctx, actorUserID)
+	ownerTrust := r.NotificationOutboundTrust(ctx, n)
+	if actorTrust != domain.OutboundTrustAdmin || ownerTrust != domain.OutboundTrustAdmin {
+		return domain.WithOutboundTrust(ctx, domain.OutboundTrustRestricted)
+	}
+	return domain.WithOutboundTrust(ctx, domain.OutboundTrustAdmin)
+}
+
 // SetNotificationRepository lets NotificationOutboundTrust resolve the owner
 // of a notification that arrives without one (applied snapshots and probe
 // watchdog channels carry the notification id, not its user_id). Optional:
