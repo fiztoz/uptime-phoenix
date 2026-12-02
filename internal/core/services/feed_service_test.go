@@ -14,7 +14,7 @@ import (
 func TestFeedService_IncidentFeed_UnknownSlugNotFound(t *testing.T) {
 	t.Parallel()
 	svc := NewFeedService(newFakeSPRepo(), newFakeIncidentRepo(), newFakeSPMonitorRepo(), nil, fakeStatusPagePasswordHasher{}, "")
-	_, err := svc.IncidentFeed(context.Background(), "missing", "")
+	_, err := svc.IncidentFeed(context.Background(), "missing", FeedAccess{})
 	if !errors.Is(err, ports.ErrNotFound) && !errors.Is(err, domain.ErrNotFound) {
 		t.Fatalf("error = %v, want not found", err)
 	}
@@ -27,7 +27,7 @@ func TestFeedService_IncidentFeed_UnpublishedNotFound(t *testing.T) {
 		Slug: "draft", Title: "Draft", Published: false,
 	})
 	svc := NewFeedService(spRepo, newFakeIncidentRepo(), newFakeSPMonitorRepo(), nil, nil, "")
-	_, err := svc.IncidentFeed(context.Background(), "draft", "")
+	_, err := svc.IncidentFeed(context.Background(), "draft", FeedAccess{})
 	if !errors.Is(err, domain.ErrNotFound) {
 		t.Fatalf("error = %v, want domain.ErrNotFound", err)
 	}
@@ -56,15 +56,16 @@ func TestFeedService_IncidentFeed_ProtectedRequiresAccess(t *testing.T) {
 	}
 
 	svc := NewFeedService(spRepo, incRepo, newFakeSPMonitorRepo(), nil, hasher, "https://status.example")
+	svc.SetFeedTokenCodec(fakeStatusFeedTokenCodec{})
 
-	if _, err := svc.IncidentFeed(ctx, "private", ""); !errors.Is(err, domain.ErrUnauthorized) {
+	if _, err := svc.IncidentFeed(ctx, "private", FeedAccess{}); !errors.Is(err, domain.ErrUnauthorized) {
 		t.Fatalf("no code error = %v, want ErrUnauthorized", err)
 	}
-	if _, err := svc.IncidentFeed(ctx, "private", "wrong"); !errors.Is(err, domain.ErrUnauthorized) {
+	if _, err := svc.IncidentFeed(ctx, "private", FeedAccess{AccessCode: "wrong"}); !errors.Is(err, domain.ErrUnauthorized) {
 		t.Fatalf("wrong code error = %v, want ErrUnauthorized", err)
 	}
 
-	feed, err := svc.IncidentFeed(ctx, "private", "correct horse")
+	feed, err := svc.IncidentFeed(ctx, "private", FeedAccess{AccessCode: "correct horse"})
 	if err != nil {
 		t.Fatalf("valid access: %v", err)
 	}
@@ -74,6 +75,17 @@ func TestFeedService_IncidentFeed_ProtectedRequiresAccess(t *testing.T) {
 	// Never surface password material in feed DTOs.
 	if strings.Contains(feed.Title, "hashed:") || strings.Contains(feed.Description, hash) {
 		t.Fatalf("feed leaked hash material: %+v", feed)
+	}
+
+	token, err := fakeStatusFeedTokenCodec{}.Issue(sp.ID, hash)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := svc.IncidentFeed(ctx, "private", FeedAccess{FeedToken: token}); err != nil {
+		t.Fatalf("valid feed token: %v", err)
+	}
+	if _, err := svc.IncidentFeed(ctx, "private", FeedAccess{FeedToken: token + "tampered"}); !errors.Is(err, domain.ErrUnauthorized) {
+		t.Fatalf("tampered feed token error = %v, want ErrUnauthorized", err)
 	}
 }
 
@@ -116,7 +128,7 @@ func TestFeedService_IncidentFeed_IncludesActiveTitle(t *testing.T) {
 	}
 
 	svc := NewFeedService(spRepo, incRepo, newFakeSPMonitorRepo(), nil, nil, "https://status.example")
-	feed, err := svc.IncidentFeed(ctx, "acme", "")
+	feed, err := svc.IncidentFeed(ctx, "acme", FeedAccess{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -175,7 +187,7 @@ func TestFeedService_CalendarFeed_IncludesMaintenanceVEVENTSummary(t *testing.T)
 	maintSvc := NewMaintenanceService(maintRepo, linkRepo, &fakeCronEval{})
 
 	svc := NewFeedService(spRepo, newFakeIncidentRepo(), spMon, maintSvc, nil, "")
-	cal, err := svc.CalendarFeed(ctx, "acme", "")
+	cal, err := svc.CalendarFeed(ctx, "acme", FeedAccess{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -200,11 +212,20 @@ func TestFeedService_CalendarFeed_ProtectedWithoutAccess(t *testing.T) {
 	spRepo := newFakeSPRepo()
 	hasher := fakeStatusPagePasswordHasher{}
 	hash, _ := hasher.Hash("secretcode")
-	_ = spRepo.Create(ctx, &domain.StatusPage{
+	sp := &domain.StatusPage{
 		Slug: "locked", Title: "Locked", Published: true, PasswordHash: hash,
-	})
+	}
+	_ = spRepo.Create(ctx, sp)
 	svc := NewFeedService(spRepo, newFakeIncidentRepo(), newFakeSPMonitorRepo(), nil, hasher, "")
-	if _, err := svc.CalendarFeed(ctx, "locked", ""); !errors.Is(err, domain.ErrUnauthorized) {
+	if _, err := svc.CalendarFeed(ctx, "locked", FeedAccess{}); !errors.Is(err, domain.ErrUnauthorized) {
 		t.Fatalf("error = %v, want ErrUnauthorized", err)
+	}
+	svc.SetFeedTokenCodec(fakeStatusFeedTokenCodec{})
+	token, err := fakeStatusFeedTokenCodec{}.Issue(sp.ID, hash)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := svc.CalendarFeed(ctx, "locked", FeedAccess{FeedToken: token}); err != nil {
+		t.Fatalf("valid calendar feed token: %v", err)
 	}
 }

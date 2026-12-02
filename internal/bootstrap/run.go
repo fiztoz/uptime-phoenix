@@ -227,6 +227,8 @@ func Run(cfg Config) error {
 		repos.heartbeat,
 		passwordHasher,
 	)
+	feedTokenCodec := auth.NewStatusFeedTokenCodec(cfg.JWTSecret)
+	statusPageSvc.SetFeedTokenCodec(feedTokenCodec)
 	// Public status cert expiry surface (Sprint C F2.1 public slice).
 	statusPageSvc.SetTLSInfoRepo(repos.tlsInfo)
 	statusPageSvc.SetIncidentUpdateRepo(repos.incidentUpdate)
@@ -737,6 +739,7 @@ func Run(cfg Config) error {
 		passwordHasher,
 		cfg.PublicURL,
 	)
+	feedSvc.SetFeedTokenCodec(feedTokenCodec)
 	feedHandlers := handlers.NewFeedHandlers(feedSvc)
 	wsHandlers := handlers.NewWSHandlers(hub, authSvc, handlers.WSConfig{
 		AllowedOriginPatterns:   splitAndTrim(cfg.WSAllowedOrigins),
