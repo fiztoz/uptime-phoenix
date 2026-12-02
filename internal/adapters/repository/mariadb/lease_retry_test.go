@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"testing"
+	"time"
 
 	"github.com/go-sql-driver/mysql"
 )
@@ -12,7 +13,8 @@ import (
 // DB-free contract for retryLeaseDeadlock (#256): only a 1213 deadlock is
 // retried, also when wrapped; 1205 and 1020 are returned at once; a run makes
 // at most four attempts (the first try plus three retries); and a canceled
-// context stops the loop.
+// or expired context stops the loop, returning the context error together
+// with the 1213.
 func TestRetryLeaseDeadlock(t *testing.T) {
 	wrapped := func(n uint16) error { return fmt.Errorf("lock lease rows: %w", &mysql.MySQLError{Number: n}) }
 	run := func(ctx context.Context, errs ...error) (int, error) {
@@ -63,8 +65,32 @@ func TestRetryLeaseDeadlock(t *testing.T) {
 			cancel()
 			return wrapped(1213)
 		})
-		if attempts != 1 || err == nil {
-			t.Fatalf("attempts=%d err=%v, want 1 attempt after cancel", attempts, err)
+		var engine *mysql.MySQLError
+		if attempts != 1 || !errors.Is(err, context.Canceled) || !errors.As(err, &engine) || engine.Number != 1213 {
+			t.Fatalf("attempts=%d err=%v, want 1 attempt returning both context.Canceled and 1213", attempts, err)
+		}
+	})
+	t.Run("expired deadline stops retrying", func(t *testing.T) {
+		ctx, cancel := context.WithDeadline(context.Background(), time.Now().Add(-time.Second))
+		defer cancel()
+		attempts := 0
+		err := retryLeaseDeadlock(ctx, func() error {
+			attempts++
+			return wrapped(1213)
+		})
+		if attempts != 1 || !errors.Is(err, context.DeadlineExceeded) {
+			t.Fatalf("attempts=%d err=%v, want 1 attempt returning context.DeadlineExceeded", attempts, err)
+		}
+	})
+	t.Run("canceled context does not mask success or other errors", func(t *testing.T) {
+		ctx, cancel := context.WithCancel(context.Background())
+		cancel()
+		if err := retryLeaseDeadlock(ctx, func() error { return nil }); err != nil {
+			t.Fatalf("err=%v, want success", err)
+		}
+		err := retryLeaseDeadlock(ctx, func() error { return wrapped(1205) })
+		if errors.Is(err, context.Canceled) {
+			t.Fatalf("err=%v, a non-deadlock error must be returned unchanged", err)
 		}
 	})
 }

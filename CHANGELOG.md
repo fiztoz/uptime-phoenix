@@ -162,6 +162,16 @@ The following were not validated for v0.6.4:
 
 ### Fixed
 
+- **Worker lease claims survive a MariaDB deadlock (#256).** `ClaimBatch` ran as
+  a single transaction, so a deadlock (1213) against another worker's lease
+  writes during a replay drain surfaced as a failed claim. It now retries the
+  whole transaction with the same bound as refresh and release: at most four
+  attempts, no backoff, 1213 only. Each attempt drops the aborted candidates and
+  re-samples the admission window. A deadlock that meets a canceled or expired
+  context is no longer retried and is returned wrapping the context error as
+  well as the 1213, so `errors.Is(err, context.Canceled)` holds for claim,
+  refresh and release.
+
 - **Worker lease refresh and release survive a MariaDB deadlock (#256).** The
   refresh's locking read walks `idx_monitors_lease` and then the primary key,
   while the release `UPDATE` walks the primary key and then rewrites the
