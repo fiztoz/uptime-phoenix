@@ -1159,14 +1159,21 @@ func (s *StatusPageService) ListCNAMEs(ctx context.Context, statusPageID int64) 
 	return s.cnameRepo.ListByStatusPage(ctx, statusPageID)
 }
 
-// ResolveDomain looks up a status page by its custom domain. Returns the
-// status page if a matching CNAME record is found.
+// ResolveDomain looks up a published status page by its custom domain. Returns
+// ErrNotFound when the matching page is unpublished.
 func (s *StatusPageService) ResolveDomain(ctx context.Context, domain string) (*domain.StatusPage, error) {
 	cname, err := s.cnameRepo.GetByDomain(ctx, domain)
 	if err != nil {
 		return nil, fmt.Errorf("status page service: resolve domain: %w", err)
 	}
-	return s.repo.GetByID(ctx, cname.StatusPageID)
+	sp, err := s.repo.GetByID(ctx, cname.StatusPageID)
+	if err != nil {
+		return nil, fmt.Errorf("status page service: resolve domain: %w", err)
+	}
+	if !sp.Published {
+		return nil, fmt.Errorf("status page service: resolve domain: %w", domain.ErrNotFound)
+	}
+	return sp, nil
 }
 
 // SetPassword validates and hashes a raw status-page access code through the
