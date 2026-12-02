@@ -361,8 +361,8 @@ and exits with status 1. It changes nothing, so a redeployed older image cannot 
 against a newer schema:
 
 ```text
-database schema is newer than this binary: the database has migration 095_example.up.sql
-applied, but this binary only knows migrations up to 094_example.up.sql. Refusing to start. ...
+database schema is newer than this binary: the database has migration 096_example.up.sql
+applied, but this binary only knows migrations up to 095_example.up.sql. Refusing to start. ...
 ```
 
 The fix is step 3 and 4 above (restore the backup, then redeploy), or deploy the release that

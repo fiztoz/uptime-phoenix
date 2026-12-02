@@ -1,5 +1,6 @@
 <script lang="ts">
   import { auth } from "#lib/stores/auth.svelte.js";
+  import { authApi } from "#lib/api/auth.js";
   import { qrImageSrc } from "#lib/totp-qr.js";
   import { themeStore } from "#lib/stores/theme.svelte.js";
   import { toast } from "svelte-sonner";
@@ -56,6 +57,8 @@
   let otpCode = $state("");
   let disablePassword = $state("");
   let disableCode = $state("");
+  let factorPassword = $state("");
+  let factorCode = $state("");
   let loading = $state(false);
 
   // Tags
@@ -146,10 +149,31 @@
       : []),
   ]);
 
+  async function authorizeFactorManagement() {
+    let ticket: string;
+    if (factorPassword) {
+      if (twoFactorEnabled && !factorCode) {
+        throw new Error("Enter a current authenticator code");
+      }
+      ticket = await authApi.authorizeFactorManagement(
+        factorPassword,
+        factorCode,
+      );
+    } else if (passkeys.length > 0 && passkeysSupported) {
+      ticket = await webauthnApi.authorizeFactorManagement();
+    } else {
+      throw new Error("Enter your current password");
+    }
+    factorPassword = "";
+    factorCode = "";
+    return ticket;
+  }
+
   async function start2FASetup() {
     try {
       loading = true;
-      const res = await auth.setup2FA();
+      const ticket = await authorizeFactorManagement();
+      const res = await auth.setup2FA(ticket);
       qrImage = qrImageSrc(res.qr_image);
       secret = res.secret;
       show2FASetup = true;
@@ -482,7 +506,8 @@
     try {
       passkeyLoading = true;
       const name = newPasskeyName.trim() || "Passkey";
-      await webauthnApi.register(name);
+      const ticket = await authorizeFactorManagement();
+      await webauthnApi.register(name, ticket);
       newPasskeyName = "";
       await loadPasskeys();
       toast.success("Passkey registered");
@@ -504,7 +529,8 @@
     });
     if (!ok) return;
     try {
-      await webauthnApi.remove(id);
+      const ticket = await authorizeFactorManagement();
+      await webauthnApi.remove(id, ticket);
       toast.success("Passkey deleted");
       await loadPasskeys();
     } catch (e: any) {
@@ -1012,6 +1038,24 @@
         <p class="text-sm text-muted-foreground">
           Add an extra layer of security with TOTP 2FA.
         </p>
+        <div class="mt-3 max-w-md">
+          <label
+            for="factor-password-security"
+            class="text-xs text-muted-foreground">Current password</label
+          >
+          <input
+            id="factor-password-security"
+            type="password"
+            autocomplete="current-password"
+            bind:value={factorPassword}
+            class="{inputClass} mt-1"
+          />
+          {#if passkeys.length > 0}
+            <p class="mt-1 text-xs text-muted-foreground">
+              Leave the password blank to verify with an existing passkey.
+            </p>
+          {/if}
+        </div>
         <button
           onclick={start2FASetup}
           disabled={loading}
@@ -1045,6 +1089,49 @@
         This browser does not support passkeys.
       </p>
     {:else}
+      <div class="mt-4 rounded-lg border border-border bg-background/40 p-3">
+        <p class="text-xs font-medium">Verify before changing passkeys</p>
+        <div class="mt-2 grid gap-2 sm:grid-cols-2">
+          <div>
+            <label
+              for="factor-password-passkeys"
+              class="text-xs text-muted-foreground">Current password</label
+            >
+            <input
+              id="factor-password-passkeys"
+              type="password"
+              autocomplete="current-password"
+              bind:value={factorPassword}
+              class="{inputClass} mt-1"
+            />
+          </div>
+          {#if twoFactorEnabled}
+            <div>
+              <label
+                for="factor-code-passkeys"
+                class="text-xs text-muted-foreground"
+                >Current authenticator code</label
+              >
+              <input
+                id="factor-code-passkeys"
+                type="text"
+                inputmode="numeric"
+                autocomplete="one-time-code"
+                maxlength="6"
+                bind:value={factorCode}
+                class="{inputClass} mt-1 font-mono tracking-widest"
+                placeholder="123456"
+              />
+            </div>
+          {/if}
+        </div>
+        {#if passkeys.length > 0}
+          <p class="mt-2 text-xs text-muted-foreground">
+            Leave the password blank to verify with one of your existing
+            passkeys.
+          </p>
+        {/if}
+      </div>
       <div class="mt-4 flex flex-col gap-2 sm:flex-row sm:items-end">
         <div class="min-w-0 flex-1">
           <label for="passkey-name" class="text-xs text-muted-foreground"

@@ -114,7 +114,9 @@ func (f totpReplayFixture) hub(t *testing.T, clock *totpTestClock) totpReplayHub
 	db := f.open(t)
 	users := f.users(db)
 	authn := auth.NewJWTAuthenticator("totp-replay-contract-signing-key-0123456789", 1, users)
-	svc := services.NewAuthService(users, f.apiKeys(db), authn, auth.NewTOTPProvider("phoenix-test"), services.WithClock(clock))
+	svc := services.NewAuthService(users, f.apiKeys(db), authn, auth.NewTOTPProvider("phoenix-test"),
+		services.WithClock(clock),
+		services.WithFactorManagementTickets(repository.NewFactorManagementTicketStore(db)))
 	return totpReplayHub{svc: svc, users: users}
 }
 
@@ -142,7 +144,11 @@ func enrolTOTPUser(t *testing.T, ctx context.Context, a totpReplayHub, clock *to
 	if err := a.users.Create(ctx, user); err != nil {
 		t.Fatalf("Create user: %v", err)
 	}
-	secret, _, err := a.svc.SetupTOTP(ctx, user.ID)
+	factorTicket, err := a.svc.AuthorizeFactorManagementWithPassword(ctx, user.ID, "supersecret", "")
+	if err != nil {
+		t.Fatalf("authorize factor management: %v", err)
+	}
+	secret, _, err := a.svc.SetupTOTP(ctx, user.ID, factorTicket)
 	if err != nil {
 		t.Fatalf("SetupTOTP: %v", err)
 	}
@@ -315,6 +321,11 @@ func runTOTPReplayContract(t *testing.T, engine string) {
 		clock := &totpTestClock{now: start}
 		a := f.hub(t, clock)
 		user, secret := enrolTOTPUser(t, ctx, a, clock)
+		factorTicket, err := a.svc.AuthorizeFactorManagementWithPassword(ctx, user.ID, "supersecret", totpContractCode(t, secret, clock.Now()))
+		if err != nil {
+			t.Fatalf("authorize factor management: %v", err)
+		}
+		clock.advance(auth.TOTPPeriod * time.Second)
 		stale, err := a.users.GetByID(ctx, user.ID)
 		if err != nil {
 			t.Fatal(err)
@@ -323,7 +334,7 @@ func runTOTPReplayContract(t *testing.T, engine string) {
 		ticket := beginTOTPTicket(t, ctx, a)
 		// The secret is rotated through a second hub before the ticket is used.
 		b := f.hub(t, clock)
-		newSecret, _, err := b.svc.SetupTOTP(ctx, user.ID)
+		newSecret, _, err := b.svc.SetupTOTP(ctx, user.ID, factorTicket)
 		if err != nil {
 			t.Fatalf("SetupTOTP: %v", err)
 		}

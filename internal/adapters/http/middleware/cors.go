@@ -43,6 +43,7 @@ func DefaultCORSConfig() CORSConfig {
 			echo.HeaderContentType,
 			echo.HeaderAccept,
 			echo.HeaderAuthorization,
+			"X-Factor-Management-Ticket",
 			"X-Requested-With",
 		},
 	}

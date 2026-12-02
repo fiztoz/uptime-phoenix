@@ -192,6 +192,9 @@ func NewRouter(
 		protectedGroup.POST("/setup-2fa", authHandlers.Setup2FA)
 		protectedGroup.POST("/enable-2fa", authHandlers.Enable2FA)
 		protectedGroup.POST("/disable-2fa", authHandlers.Disable2FA)
+		protectedGroup.POST("/factor-management/authorize", authHandlers.AuthorizeFactorManagementPassword, signInLimit)
+		protectedGroup.POST("/factor-management/webauthn/begin", authHandlers.FactorManagementPasskeyBegin, authBeginLimit)
+		protectedGroup.POST("/factor-management/webauthn/finish", authHandlers.FactorManagementPasskeyFinish, signInLimit)
 		// Passkey (WebAuthn) registration + management (needs a session).
 		protectedGroup.POST("/webauthn/register/begin", authHandlers.WebAuthnRegisterBegin)
 		protectedGroup.POST("/webauthn/register/finish", authHandlers.WebAuthnRegisterFinish)

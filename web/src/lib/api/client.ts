@@ -25,8 +25,11 @@ class ApiClient {
     localStorage.removeItem("phoenix_jwt");
   }
 
-  private getHeaders(): HeadersInit {
-    const headers: HeadersInit = { "Content-Type": "application/json" };
+  private getHeaders(extra?: Record<string, string>): HeadersInit {
+    const headers: HeadersInit = {
+      "Content-Type": "application/json",
+      ...extra,
+    };
     const auth = this.getAuth();
     if (auth) {
       (headers as Record<string, string>).Authorization = `Bearer ${auth}`;
@@ -81,10 +84,14 @@ class ApiClient {
     return this.handleResponse<T>(res);
   }
 
-  async post<T>(path: string, body?: unknown): Promise<T> {
+  async post<T>(
+    path: string,
+    body?: unknown,
+    headers?: Record<string, string>,
+  ): Promise<T> {
     const res = await fetch(`${API_BASE}${path}`, {
       method: "POST",
-      headers: this.getHeaders(),
+      headers: this.getHeaders(headers),
       body: body ? JSON.stringify(body) : undefined,
     });
     return this.handleResponse<T>(res);
@@ -108,10 +115,10 @@ class ApiClient {
     return this.handleResponse<T>(res);
   }
 
-  async del(path: string): Promise<void> {
+  async del(path: string, headers?: Record<string, string>): Promise<void> {
     const res = await fetch(`${API_BASE}${path}`, {
       method: "DELETE",
-      headers: this.getHeaders(),
+      headers: this.getHeaders(headers),
     });
     return this.handleResponse<void>(res);
   }

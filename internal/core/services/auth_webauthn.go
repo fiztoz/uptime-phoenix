@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/rand"
 	"encoding/base64"
+	"errors"
 	"fmt"
 	"sync"
 	"time"
@@ -37,16 +38,25 @@ type webAuthnSessionStore struct {
 
 type webAuthnSession struct {
 	userID  int64
+	purpose webAuthnSessionPurpose
 	data    []byte
 	expires time.Time
 }
+
+type webAuthnSessionPurpose string
+
+const (
+	webAuthnSessionRegistration webAuthnSessionPurpose = "registration"
+	webAuthnSessionLogin        webAuthnSessionPurpose = "login"
+	webAuthnSessionFactorProof  webAuthnSessionPurpose = "factor_management"
+)
 
 func newWebAuthnSessionStore() *webAuthnSessionStore {
 	return &webAuthnSessionStore{sessions: make(map[string]webAuthnSession)}
 }
 
 // put stores ceremony data for userID and returns the opaque session id.
-func (s *webAuthnSessionStore) put(userID int64, data []byte, now time.Time) (string, error) {
+func (s *webAuthnSessionStore) put(userID int64, purpose webAuthnSessionPurpose, data []byte, now time.Time) (string, error) {
 	id, err := randomSessionID()
 	if err != nil {
 		return "", err
@@ -54,14 +64,14 @@ func (s *webAuthnSessionStore) put(userID int64, data []byte, now time.Time) (st
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.pruneLocked(now)
-	s.sessions[id] = webAuthnSession{userID: userID, data: data, expires: now.Add(webAuthnSessionTTL)}
+	s.sessions[id] = webAuthnSession{userID: userID, purpose: purpose, data: data, expires: now.Add(webAuthnSessionTTL)}
 	return id, nil
 }
 
 // take returns and removes the ceremony data for id, enforcing TTL and that
 // the session belongs to the expected user. A single-use design: a session is
 // always consumed on lookup.
-func (s *webAuthnSessionStore) take(id string, userID int64, now time.Time) ([]byte, bool) {
+func (s *webAuthnSessionStore) take(id string, userID int64, purpose webAuthnSessionPurpose, now time.Time) ([]byte, bool) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	sess, ok := s.sessions[id]
@@ -69,7 +79,7 @@ func (s *webAuthnSessionStore) take(id string, userID int64, now time.Time) ([]b
 		return nil, false
 	}
 	delete(s.sessions, id)
-	if now.After(sess.expires) || sess.userID != userID {
+	if now.After(sess.expires) || sess.userID != userID || sess.purpose != purpose {
 		return nil, false
 	}
 	return sess.data, true
@@ -109,13 +119,19 @@ func (s *AuthService) webAuthnUserFor(ctx context.Context, u *domain.User) (port
 // already-authenticated user. It returns the creation options JSON to forward
 // to navigator.credentials.create() and a session id the client must echo back
 // to FinishPasskeyRegistration.
-func (s *AuthService) BeginPasskeyRegistration(ctx context.Context, userID int64) (options []byte, sessionID string, err error) {
+func (s *AuthService) BeginPasskeyRegistration(ctx context.Context, userID int64, factorTicket string) (options []byte, sessionID string, err error) {
 	if s.webAuthn == nil || s.webAuthnCreds == nil {
 		return nil, "", fmt.Errorf("%w", ErrWebAuthnNotConfigured)
+	}
+	if err := s.consumeFactorManagementTicket(ctx, userID, factorTicket); err != nil {
+		return nil, "", err
 	}
 	user, err := s.users.GetByID(ctx, userID)
 	if err != nil {
 		return nil, "", fmt.Errorf("auth service: begin passkey registration: %w", err)
+	}
+	if !user.Active {
+		return nil, "", fmt.Errorf("%w", ErrUserInactive)
 	}
 	wu, err := s.webAuthnUserFor(ctx, user)
 	if err != nil {
@@ -125,7 +141,7 @@ func (s *AuthService) BeginPasskeyRegistration(ctx context.Context, userID int64
 	if err != nil {
 		return nil, "", fmt.Errorf("auth service: begin passkey registration: %w", err)
 	}
-	sessionID, err = s.webAuthnSessions.put(userID, session, s.clock.Now())
+	sessionID, err = s.webAuthnSessions.put(userID, webAuthnSessionRegistration, session, s.clock.Now())
 	if err != nil {
 		return nil, "", fmt.Errorf("auth service: store passkey challenge: %w", err)
 	}
@@ -139,13 +155,16 @@ func (s *AuthService) FinishPasskeyRegistration(ctx context.Context, userID int6
 	if s.webAuthn == nil || s.webAuthnCreds == nil {
 		return nil, fmt.Errorf("%w", ErrWebAuthnNotConfigured)
 	}
-	session, ok := s.webAuthnSessions.take(sessionID, userID, s.clock.Now())
+	session, ok := s.webAuthnSessions.take(sessionID, userID, webAuthnSessionRegistration, s.clock.Now())
 	if !ok {
 		return nil, fmt.Errorf("%w", ErrWebAuthnChallenge)
 	}
 	user, err := s.users.GetByID(ctx, userID)
 	if err != nil {
 		return nil, fmt.Errorf("auth service: finish passkey registration: %w", err)
+	}
+	if !user.Active {
+		return nil, fmt.Errorf("%w", ErrUserInactive)
 	}
 	wu, err := s.webAuthnUserFor(ctx, user)
 	if err != nil {
@@ -177,9 +196,19 @@ func (s *AuthService) ListPasskeys(ctx context.Context, userID int64) ([]*domain
 }
 
 // DeletePasskey removes one of the user's passkeys.
-func (s *AuthService) DeletePasskey(ctx context.Context, userID, credID int64) error {
+func (s *AuthService) DeletePasskey(ctx context.Context, userID, credID int64, factorTicket string) error {
 	if s.webAuthnCreds == nil {
 		return fmt.Errorf("%w", ErrWebAuthnNotConfigured)
+	}
+	if err := s.consumeFactorManagementTicket(ctx, userID, factorTicket); err != nil {
+		return err
+	}
+	user, err := s.users.GetByID(ctx, userID)
+	if err != nil {
+		return fmt.Errorf("auth service: delete passkey: %w", err)
+	}
+	if !user.Active {
+		return fmt.Errorf("%w", ErrUserInactive)
 	}
 	if err := s.webAuthnCreds.Delete(ctx, credID, userID); err != nil {
 		return fmt.Errorf("auth service: delete passkey: %w", err)
@@ -216,7 +245,7 @@ func (s *AuthService) BeginPasskeyLogin(ctx context.Context, username string) (o
 	if err != nil {
 		return nil, "", fmt.Errorf("auth service: begin passkey login: %w", err)
 	}
-	sessionID, err = s.webAuthnSessions.put(user.ID, session, s.clock.Now())
+	sessionID, err = s.webAuthnSessions.put(user.ID, webAuthnSessionLogin, session, s.clock.Now())
 	if err != nil {
 		return nil, "", fmt.Errorf("auth service: store passkey challenge: %w", err)
 	}
@@ -239,29 +268,89 @@ func (s *AuthService) FinishPasskeyLogin(ctx context.Context, username, sessionI
 	if !user.Active {
 		return "", nil, fmt.Errorf("%w", ErrUserInactive)
 	}
-	session, ok := s.webAuthnSessions.take(sessionID, user.ID, s.clock.Now())
-	if !ok {
-		return "", nil, fmt.Errorf("%w", ErrWebAuthnChallenge)
-	}
-	wu, err := s.webAuthnUserFor(ctx, user)
-	if err != nil {
+	if err := s.finishPasskeyAssertion(ctx, user, sessionID, response, webAuthnSessionLogin); err != nil {
 		return "", nil, err
-	}
-	cred, err := s.webAuthn.FinishLogin(wu, session, response)
-	if err != nil {
-		return "", nil, fmt.Errorf("%w: %v", ErrWebAuthnChallenge, err)
-	}
-	// Persist every mutable authenticator field needed by future assertions.
-	stored, err := s.webAuthnCreds.GetByCredentialID(ctx, cred.CredentialID)
-	if err != nil {
-		return "", nil, fmt.Errorf("auth service: lookup passkey: %w", err)
-	}
-	if updateErr := s.webAuthnCreds.UpdateUsage(ctx, stored.ID, cred.SignCount, cred.Flags, cred.CloneWarning, cred.Attachment, s.clock.Now()); updateErr != nil {
-		return "", nil, fmt.Errorf("auth service: update passkey usage: %w", updateErr)
 	}
 	token, err := s.auth.IssueSession(ctx, user.ID)
 	if err != nil {
 		return "", nil, fmt.Errorf("auth service: issue session: %w", err)
 	}
 	return token, user, nil
+}
+
+// BeginFactorManagementPasskey starts an assertion with one of the current
+// user's existing passkeys. Unlike passwordless login, the matching finish
+// method returns only a factor-management ticket, never a session.
+func (s *AuthService) BeginFactorManagementPasskey(ctx context.Context, userID int64) (options []byte, sessionID string, err error) {
+	if s.webAuthn == nil || s.webAuthnCreds == nil {
+		return nil, "", fmt.Errorf("%w", ErrWebAuthnNotConfigured)
+	}
+	user, err := s.users.GetByID(ctx, userID)
+	if err != nil {
+		return nil, "", fmt.Errorf("auth service: begin factor-management passkey: %w", err)
+	}
+	if !user.Active {
+		return nil, "", fmt.Errorf("%w", ErrUserInactive)
+	}
+	wu, err := s.webAuthnUserFor(ctx, user)
+	if err != nil {
+		return nil, "", err
+	}
+	if len(wu.Credentials) == 0 {
+		return nil, "", fmt.Errorf("%w", ErrWebAuthnNoCredentials)
+	}
+	opts, session, err := s.webAuthn.BeginLogin(wu)
+	if err != nil {
+		return nil, "", fmt.Errorf("auth service: begin factor-management passkey: %w", err)
+	}
+	sessionID, err = s.webAuthnSessions.put(user.ID, webAuthnSessionFactorProof, session, s.clock.Now())
+	if err != nil {
+		return nil, "", fmt.Errorf("auth service: store factor-management passkey challenge: %w", err)
+	}
+	return opts, sessionID, nil
+}
+
+// FinishFactorManagementPasskey verifies an assertion from an existing
+// passkey and issues a short-lived, single-use factor-management ticket.
+func (s *AuthService) FinishFactorManagementPasskey(ctx context.Context, userID int64, sessionID string, response []byte) (string, error) {
+	if s.webAuthn == nil || s.webAuthnCreds == nil {
+		return "", fmt.Errorf("%w", ErrWebAuthnNotConfigured)
+	}
+	user, err := s.users.GetByID(ctx, userID)
+	if err != nil {
+		return "", fmt.Errorf("auth service: finish factor-management passkey: %w", err)
+	}
+	if !user.Active {
+		return "", fmt.Errorf("%w", ErrUserInactive)
+	}
+	if err := s.finishPasskeyAssertion(ctx, user, sessionID, response, webAuthnSessionFactorProof); err != nil {
+		if errors.Is(err, ErrWebAuthnChallenge) {
+			return "", fmt.Errorf("%w", ErrFactorManagementProofInvalid)
+		}
+		return "", err
+	}
+	return s.issueFactorManagementTicket(ctx, user.ID)
+}
+
+func (s *AuthService) finishPasskeyAssertion(ctx context.Context, user *domain.User, sessionID string, response []byte, purpose webAuthnSessionPurpose) error {
+	session, ok := s.webAuthnSessions.take(sessionID, user.ID, purpose, s.clock.Now())
+	if !ok {
+		return fmt.Errorf("%w", ErrWebAuthnChallenge)
+	}
+	wu, err := s.webAuthnUserFor(ctx, user)
+	if err != nil {
+		return err
+	}
+	cred, err := s.webAuthn.FinishLogin(wu, session, response)
+	if err != nil {
+		return fmt.Errorf("%w: %v", ErrWebAuthnChallenge, err)
+	}
+	stored, err := s.webAuthnCreds.GetByCredentialID(ctx, cred.CredentialID)
+	if err != nil {
+		return fmt.Errorf("auth service: lookup passkey: %w", err)
+	}
+	if err := s.webAuthnCreds.UpdateUsage(ctx, stored.ID, cred.SignCount, cred.Flags, cred.CloneWarning, cred.Attachment, s.clock.Now()); err != nil {
+		return fmt.Errorf("auth service: update passkey usage: %w", err)
+	}
+	return nil
 }
