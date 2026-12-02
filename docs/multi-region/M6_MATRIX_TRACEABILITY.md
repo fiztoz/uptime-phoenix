@@ -3,7 +3,7 @@
 This maps every row of the [required verification matrix](IMPLEMENTATION_PLAN.md#13-required-verification-matrix) (T01–T40) to the named tests that exercise it, and records one local run of exactly those tests. It closes the "no mapping from T row to test" gap in PLAN §9 item 1. **It does not tick that item**: PARTIAL and GAP rows need new tests, and LIVE rows need a networked run.
 
 - **Map:** [`M6_MATRIX_MAP.tsv`](M6_MATRIX_MAP.tsv), one line per (T row, package).
-- **Runner:** `scripts/m6_matrix_run.py <outdir>` runs each package once with `go test -race -count=1 -json` and an exact `-run` list, then tallies by T row. Set `TEST_MARIADB_DSN` to an owned disposable database to include the MariaDB leaves. It exits 1 if a mapped test fails or does not run.
+- **Runner:** `scripts/m6_matrix_run.py <outdir>` runs each package once with `go test -race -count=1 -json` and an exact `-run` list, then tallies by T row. Set `TEST_MARIADB_DSN` to an owned disposable database to include the MariaDB leaves. It exits 1 if a mapped test fails or does not run, or if `go test` exits non-zero or reports a package failure.
 - **Basis:** tests were matched by name, doc comment and package, then confirmed to run. Assertions were not re-reviewed line by line against each "required assertion". A reviewer should check the PARTIAL rows first.
 
 ## Verdicts
