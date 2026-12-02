@@ -116,8 +116,8 @@ Exit status: 0 for a passed paced run or a control that got its 429, 1 for a fai
 a usage error (nothing sent), 130 for a run stopped with Ctrl-C (SIGINT), and 143 for a run stopped with SIGTERM. A run
 stopped mid-run still writes its evidence file, with `result` and `failure.category` set to
 `interrupted` (SIGINT) or `terminated` (SIGTERM). The first signal wins: a later SIGINT or
-SIGTERM during shutdown or evidence writing is ignored, and the exit code follows that first
-signal.
+SIGTERM during shutdown or evidence writing is ignored, further SIGINT/SIGTERM stay
+ignored until the process exits, and the exit code follows that first signal.
 
 A signal that lands after the TCP handshake but just before the blocking response wait can
 be consumed by CPython's C-level handler without interrupting the following `poll()`, so

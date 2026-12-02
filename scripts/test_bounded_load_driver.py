@@ -482,7 +482,8 @@ class PacedModeTest(DriverTestCase):
 class InterruptTest(unittest.TestCase):
     """SIGINT/SIGTERM mid-request still write evidence and exit 130/143."""
 
-    def interrupt_mid_request(self, *sigs, wait_for_ready=True, timeout=20):
+    def interrupt_mid_request(self, *sigs, wait_for_ready=True, timeout=20,
+                              extra_env=None, after_accept_delay=0, late_signal=None):
         listener = socket.socket()
         listener.bind(("127.0.0.1", 0))
         listener.listen(4)
@@ -496,6 +497,8 @@ class InterruptTest(unittest.TestCase):
                    "LOAD_PROBE_ID": PROBE_ID, "LOAD_TARGET_URL": TARGET_URL}
             if wait_for_ready:
                 env["LOAD_DRIVER_READY_FILE"] = ready_path
+            if extra_env:
+                env.update(extra_env)
             script = str(Path(__file__).resolve().parent / "bounded_load_driver.py")
             proc = subprocess.Popen([sys.executable, "-B", script, "--evidence", evidence_path,
                                      "--mode", "paced", "--phase", "single-probe-1", "--monitors", "1"],
@@ -519,8 +522,22 @@ class InterruptTest(unittest.TestCase):
                                 proc.communicate()
                                 self.fail("driver did not become ready for interrupt within 10s")
                             time.sleep(0.01)
+                    if after_accept_delay:
+                        time.sleep(after_accept_delay)
                     for sig in sigs:
                         proc.send_signal(sig)
+                    if late_signal is not None:
+                        deadline = time.monotonic() + 10
+                        while not os.path.exists(evidence_path):
+                            if proc.poll() is not None:
+                                break
+                            if time.monotonic() >= deadline:
+                                proc.kill()
+                                proc.communicate()
+                                self.fail("driver did not write evidence before the late signal")
+                            time.sleep(0.01)
+                        if proc.poll() is None:
+                            proc.send_signal(late_signal)
                     try:
                         out, err = proc.communicate(timeout=timeout)
                     except subprocess.TimeoutExpired:
@@ -559,30 +576,47 @@ class InterruptTest(unittest.TestCase):
         self.assertEqual(summary["failure"], "terminated")
 
     def test_sigterm_then_sigint_keeps_first_stop_and_evidence(self):
-        # A second signal within about 1 ms used to raise in the first
-        # signal's cleanup, so the evidence file was lost (rc 1 + traceback).
-        # The first delivered handler wins; at gap 0 either signal may be
-        # first, matching pre-change base behavior (130 or 143 with evidence).
+        # A second signal used to raise in the first signal's cleanup, so
+        # the evidence file was lost (rc 1 + traceback). The first delivered
+        # handler wins; at gap 0 either signal may be first. The exit code
+        # must be 130 or 143 (never a default-handler kill of -2/-15) and
+        # must match the evidence result.
         for _ in range(20):
             code, ev, summary = self.interrupt_mid_request(signal.SIGTERM, signal.SIGINT)
-            self.assertIn(code, (130, 143))
+            self.assertIn(code, (130, 143), f"unexpected exit status {code}")
             reason = "terminated" if code == 143 else "interrupted"
             self.assertEqual(ev["result"], reason)
             self.assertEqual(ev["failure"]["category"], reason)
             self.assertEqual(summary["failure"], reason)
 
+    def test_late_sigint_after_sigterm_keeps_terminated_exit_code(self):
+        # After evidence is written, a late SIGINT must not kill the process
+        # with the default handler (rc -2). HOLD_AFTER_EVIDENCE keeps the
+        # child in the post-finally window so this does not depend on timing.
+        code, ev, summary = self.interrupt_mid_request(
+            signal.SIGTERM,
+            extra_env={"LOAD_DRIVER_HOLD_AFTER_EVIDENCE": "0.3"},
+            late_signal=signal.SIGINT,
+        )
+        self.assertEqual(code, 143)
+        self.assertEqual(ev["result"], "terminated")
+        self.assertEqual(ev["failure"]["category"], "terminated")
+        self.assertEqual(summary["failure"], "terminated")
+
     def test_sigint_without_ready_file_still_writes_evidence(self):
-        # Signal immediately after accept(), without LOAD_DRIVER_READY_FILE.
-        # Waiting for that file would hide a missing set_wakeup_fd, because
-        # the ready file is only created once the response wait has started.
-        # Enough attempts to hit the pre-wait race if the wakeup fd is gone.
-        for _ in range(120):
-            code, ev, summary = self.interrupt_mid_request(
-                signal.SIGINT, wait_for_ready=False, timeout=4)
-            self.assertEqual(code, 130)
-            self.assertEqual(ev["result"], "interrupted")
-            self.assertEqual(ev["failure"]["category"], "interrupted")
-            self.assertEqual(summary["failure"], "interrupted")
+        # Signal after accept(), without LOAD_DRIVER_READY_FILE, while the
+        # driver is paused just before select. Waiting for the ready file
+        # would hide a missing set_wakeup_fd. The pre-select pause makes
+        # that race deterministic: without the wakeup fd the child hangs.
+        code, ev, summary = self.interrupt_mid_request(
+            signal.SIGINT, wait_for_ready=False, timeout=4,
+            extra_env={"LOAD_DRIVER_PRE_SELECT_PAUSE": "0.15"},
+            after_accept_delay=0.05,
+        )
+        self.assertEqual(code, 130)
+        self.assertEqual(ev["result"], "interrupted")
+        self.assertEqual(ev["failure"]["category"], "interrupted")
+        self.assertEqual(summary["failure"], "interrupted")
 
 
 class UnpacedControlTest(DriverTestCase):

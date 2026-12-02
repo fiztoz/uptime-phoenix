@@ -129,9 +129,10 @@ def _raise_interrupted(signum, frame):
 # also avoids building HTTPResponse mid-signal, which is what produced
 # "Exception ignored while finalizing" tracebacks. The handlers record the
 # first stop reason and ignore later signals so shutdown and evidence
-# writing are not interrupted. Tests can set LOAD_DRIVER_READY_FILE; the
-# first such wait creates it so the test does not signal earlier than this
-# path is armed.
+# writing are not interrupted, and the handlers stay installed until the
+# process exits so a late second signal cannot change the exit code. Tests
+# can set LOAD_DRIVER_READY_FILE; the first such wait creates it so the
+# test does not signal earlier than this path is armed.
 _wakeup_r = None
 _ready_notified = False
 _stop_reason = None
@@ -162,14 +163,62 @@ def _notify_ready():
         os.close(fd)
 
 
+def _test_pause(env_key):
+    """Test-only delay, used to widen a signal window. No-op if the env var is unset."""
+    raw = os.environ.get(env_key)
+    if not raw:
+        return
+    time.sleep(float(raw))
+
+
+def _record_stop_only(signum, frame):
+    """Test-only handler: record the first stop but do not close or raise."""
+    global _stop_reason
+    if _stop_reason is None:
+        _stop_reason = "terminated" if signum == signal.SIGTERM else "interrupted"
+
+
+def _pre_select_test_pause():
+    """Pause before the first select and defer a stop already recorded.
+
+    Test-only (LOAD_DRIVER_PRE_SELECT_PAUSE). Models the real race: the C
+    handler has consumed the signal and written the wakeup fd, but the
+    raising Python handler has not yet run, so only the wakeup fd can
+    abort the following select promptly. Returns True when that deferral
+    is in effect.
+    """
+    raw = os.environ.get("LOAD_DRIVER_PRE_SELECT_PAUSE")
+    if not raw:
+        return False
+    prev_int = prev_term = None
+    try:
+        prev_int = signal.signal(signal.SIGINT, _record_stop_only)
+        prev_term = signal.signal(signal.SIGTERM, _record_stop_only)
+    except ValueError:
+        pass
+    try:
+        time.sleep(float(raw))
+    except (KeyboardInterrupt, Terminated):
+        pass
+    finally:
+        if prev_int is not None:
+            signal.signal(signal.SIGINT, prev_int)
+        if prev_term is not None:
+            signal.signal(signal.SIGTERM, prev_term)
+    return True
+
+
 def _wait_for_readable(sock, timeout):
     """Block until sock is readable, timeout, or a signal wakes the wakeup fd."""
     _notify_ready()
+    defer_stop = _pre_select_test_pause()
     if timeout is None:
         timeout = REQUEST_TIMEOUT
     deadline = time.monotonic() + timeout
     while True:
-        _maybe_raise_stop()
+        if not defer_stop:
+            _maybe_raise_stop()
+        defer_stop = False
         remaining = deadline - time.monotonic()
         if remaining <= 0:
             raise socket.timeout("timed out")
@@ -753,6 +802,7 @@ def run(argv, env=None, clock=None, out=None, err=None):
     except ValueError:
         previous_sigint = None
     wakeup = _install_signal_wakeup()
+    code = 1
     try:
         try:
             login(client, env["BOOTSTRAP_USERNAME"], env["BOOTSTRAP_PASSWORD"])
@@ -789,36 +839,80 @@ def run(argv, env=None, clock=None, out=None, err=None):
             if args.mode == "unpaced-control":
                 control = {"expected": "http_429_rate_limited", "observed": result,
                            "first_429_seq": None, "endpoint_class": None}
-        counts = collections.Counter(f"{r.endpoint_class} {r.status}" for r in client.records)
-        evidence.update({
-            "finished_utc": _iso(clock.utc_now()),
-            "result": result,
-            "failure": failure,
-            "monitors_assigned": monitors_done if args.mode == "paced" else None,
-            "convergence": convergence,
-            "control": control,
-            "request_count": len(client.records),
-            "max_rate_rps": max((r.rate_rps for r in client.records), default=0.0),
-            "counts": dict(sorted(counts.items())),
-            "requests": [r.to_dict() for r in client.records],
-        })
-        write_evidence(args.evidence, evidence)
-        summary = {"result": result, "requests": len(client.records),
-                   "failure": failure["category"] if failure else None}
-        out.write(json.dumps({"summary": summary}, sort_keys=True) + "\n")
-        if result == "interrupted":
-            return EXIT_INTERRUPTED
-        if result == "terminated":
-            return EXIT_TERMINATED
-        return 0 if result in ("passed", "control_passed") else 1
+        def write_and_exit():
+            counts = collections.Counter(f"{r.endpoint_class} {r.status}" for r in client.records)
+            evidence.update({
+                "finished_utc": _iso(clock.utc_now()),
+                "result": result,
+                "failure": failure,
+                "monitors_assigned": monitors_done if args.mode == "paced" else None,
+                "convergence": convergence,
+                "control": control,
+                "request_count": len(client.records),
+                "max_rate_rps": max((r.rate_rps for r in client.records), default=0.0),
+                "counts": dict(sorted(counts.items())),
+                "requests": [r.to_dict() for r in client.records],
+            })
+            write_evidence(args.evidence, evidence)
+            summary = {"result": result, "requests": len(client.records),
+                       "failure": failure["category"] if failure else None}
+            out.write(json.dumps({"summary": summary}, sort_keys=True) + "\n")
+            if result == "interrupted":
+                return EXIT_INTERRUPTED
+            if result == "terminated":
+                return EXIT_TERMINATED
+            return 0 if result in ("passed", "control_passed") else 1
+
+        try:
+            code = write_and_exit()
+        except (KeyboardInterrupt, Terminated):
+            # A first signal during failure handling or evidence writing
+            # still records the stop and writes evidence.
+            result = "terminated" if _stop_reason == "terminated" else "interrupted"
+            failure = failure_view(client, DriverFailure(result))
+            if args.mode == "unpaced-control":
+                control = {"expected": "http_429_rate_limited", "observed": result,
+                           "first_429_seq": None, "endpoint_class": None}
+            code = write_and_exit()
     finally:
         _close_in_flight()
         _restore_signal_wakeup(wakeup)
-        if previous_sigint is not None:
-            signal.signal(signal.SIGINT, previous_sigint)
-        if previous_sigterm is not None:
-            signal.signal(signal.SIGTERM, previous_sigterm)
+        # If the run was stopped by a signal, ignore further SIGINT/SIGTERM
+        # through exit. Restoring the defaults here lets a still-pending
+        # second signal kill the process (rc -2/-15) after evidence has
+        # already been written, including during interpreter shutdown.
+        if _stop_reason is None:
+            if previous_sigint is not None:
+                signal.signal(signal.SIGINT, previous_sigint)
+            if previous_sigterm is not None:
+                signal.signal(signal.SIGTERM, previous_sigterm)
+        else:
+            _ignore_stop_signals()
+    # LOAD_DRIVER_HOLD_AFTER_EVIDENCE (test-only) keeps the process alive
+    # after handlers would have been restored, so a test can deliver a
+    # late second signal in that window.
+    _test_pause("LOAD_DRIVER_HOLD_AFTER_EVIDENCE")
+    return code
+
+
+def _ignore_stop_signals():
+    for sig in (signal.SIGINT, signal.SIGTERM):
+        try:
+            signal.signal(sig, signal.SIG_IGN)
+        except ValueError:
+            pass
 
 
 if __name__ == "__main__":
-    sys.exit(run(sys.argv[1:]))
+    code = run(sys.argv[1:])
+    if _stop_reason is not None:
+        # Skip interpreter shutdown so a late second signal cannot be
+        # delivered against the default handlers and change the exit code.
+        try:
+            sys.stdout.flush()
+            sys.stderr.flush()
+        except Exception:  # noqa: BLE001 - best-effort flush before _exit
+            pass
+        _ignore_stop_signals()
+        os._exit(code)
+    sys.exit(code)
