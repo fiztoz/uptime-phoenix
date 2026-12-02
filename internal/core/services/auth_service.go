@@ -78,6 +78,15 @@ var (
 	// ErrTicketInvalid is returned when a 2FA challenge ticket is malformed,
 	// wrongly signed, expired, or not a ticket (GitHub #122).
 	ErrTicketInvalid = &AuthServiceError{Code: "ticket_invalid", Message: "2FA ticket is invalid or expired"}
+	// ErrFactorManagementProofInvalid is returned when a user cannot prove a
+	// current password and, when enabled, current TOTP factor.
+	ErrFactorManagementProofInvalid = &AuthServiceError{Code: "factor_management_proof_invalid", Message: "current authentication proof is invalid"}
+	// ErrFactorManagementAuthorization is returned when a factor mutation does
+	// not carry a matching, unexpired, single-use authorization ticket.
+	ErrFactorManagementAuthorization = &AuthServiceError{Code: "factor_management_authorization_required", Message: "recent factor-management authorization is required"}
+	// ErrFactorManagementUnavailable distinguishes ticket-store failures from
+	// invalid client proof so every factor mutation fails closed during outages.
+	ErrFactorManagementUnavailable = &AuthServiceError{Code: "factor_management_unavailable", Message: "factor-management authorization is temporarily unavailable"}
 	// ErrTOTPNotEnabled is returned by EnableTOTP when 2FA is already off
 	// and by DisableTOTP when 2FA is already off.
 	ErrTOTPNotEnabled = &AuthServiceError{Code: "totp_not_enabled", Message: "TOTP is not enabled"}
@@ -125,6 +134,11 @@ type AuthService struct {
 	// rationale behind storing ceremony state server-side here rather than in
 	// a transient DB table.
 	webAuthnSessions *webAuthnSessionStore
+
+	// factorManagementTickets is durable in production so one-use semantics
+	// hold across replicas. Tests and explicitly minimal service construction
+	// use the process-local implementation, which preserves the same contract.
+	factorManagementTickets ports.FactorManagementTicketRepository
 
 	// OIDC SSO dependencies are optional: wired via WithOIDC. When unset,
 	// OIDC endpoints return ErrOIDCNotConfigured and local login is unaffected.
@@ -183,6 +197,16 @@ func WithWebAuthn(wa ports.WebAuthnAuthenticator, creds ports.WebAuthnCredential
 	}
 }
 
+// WithFactorManagementTickets wires the durable, shared ticket repository
+// used to authorize passkey and TOTP mutations across hub replicas.
+func WithFactorManagementTickets(tickets ports.FactorManagementTicketRepository) AuthServiceOption {
+	return func(s *AuthService) {
+		if tickets != nil {
+			s.factorManagementTickets = tickets
+		}
+	}
+}
+
 // NewAuthService creates a new AuthService. If no clock is provided, the
 // service uses the standard library's time package via a small default
 // implementation in clockAdapter (see below).
@@ -194,13 +218,14 @@ func NewAuthService(
 	opts ...AuthServiceOption,
 ) *AuthService {
 	s := &AuthService{
-		users:            users,
-		apiKeys:          apiKeys,
-		auth:             auth,
-		twoFactor:        twoFactor,
-		clock:            realClock{},
-		webAuthnSessions: newWebAuthnSessionStore(),
-		throttle:         newLoginThrottle(),
+		users:                   users,
+		apiKeys:                 apiKeys,
+		auth:                    auth,
+		twoFactor:               twoFactor,
+		clock:                   realClock{},
+		webAuthnSessions:        newWebAuthnSessionStore(),
+		factorManagementTickets: newMemoryFactorManagementTicketStore(),
+		throttle:                newLoginThrottle(),
 	}
 	for _, opt := range opts {
 		opt(s)
@@ -830,10 +855,16 @@ func (s *AuthService) HasUsers(ctx context.Context) (bool, error) {
 // This split is intentional: it lets the user see the QR code / secret,
 // add it to their authenticator, and only commit once they have proven
 // they can produce a valid code.
-func (s *AuthService) SetupTOTP(ctx context.Context, userID int64) (secret, qrURL string, err error) {
+func (s *AuthService) SetupTOTP(ctx context.Context, userID int64, factorTicket string) (secret, qrURL string, err error) {
+	if err := s.consumeFactorManagementTicket(ctx, userID, factorTicket); err != nil {
+		return "", "", err
+	}
 	user, err := s.users.GetByID(ctx, userID)
 	if err != nil {
 		return "", "", fmt.Errorf("auth service: setup totp: %w", err)
+	}
+	if !user.Active {
+		return "", "", fmt.Errorf("%w", ErrUserInactive)
 	}
 	secret, qrURL, err = s.twoFactor.GenerateSecret("Phoenix", user.Username)
 	if err != nil {

@@ -178,6 +178,18 @@ func newTestService(t *testing.T) (*AuthService, *fakeAuthenticator, *fakeTOTP) 
 	return svc, auth, totp
 }
 
+func authorizeFactorManagementForTest(t *testing.T, svc *AuthService, totpToken string) string {
+	t.Helper()
+	ticket, err := svc.AuthorizeFactorManagementWithPassword(context.Background(), 1, "supersecret", totpToken)
+	if err != nil {
+		t.Fatalf("AuthorizeFactorManagementWithPassword: %v", err)
+	}
+	if ticket == "" {
+		t.Fatal("AuthorizeFactorManagementWithPassword returned an empty ticket")
+	}
+	return ticket
+}
+
 func TestAuthService_Register_Success(t *testing.T) {
 	svc, _, _ := newTestService(t)
 	ctx := context.Background()
@@ -315,7 +327,7 @@ func TestAuthService_TOTP_FullFlow(t *testing.T) {
 	auth.seedHash("alice", "bcrypt$supersecret")
 
 	// Setup TOTP: this stores a secret on the user.
-	secret, qr, err := svc.SetupTOTP(ctx, 1)
+	secret, qr, err := svc.SetupTOTP(ctx, 1, authorizeFactorManagementForTest(t, svc, ""))
 	if err != nil {
 		t.Fatalf("SetupTOTP: %v", err)
 	}
@@ -414,7 +426,7 @@ func TestAuthService_DisableTOTP(t *testing.T) {
 	}
 
 	// Run the full enable flow.
-	if _, _, err := svc.SetupTOTP(ctx, 1); err != nil {
+	if _, _, err := svc.SetupTOTP(ctx, 1, authorizeFactorManagementForTest(t, svc, "")); err != nil {
 		t.Fatalf("SetupTOTP: %v", err)
 	}
 	totp.SetValidCode("123456")

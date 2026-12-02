@@ -118,7 +118,7 @@ func Run(cfg Config) error {
 	jwtAuth := auth.NewJWTAuthenticator(cfg.JWTSecret, cfg.JWTExpireH, repos.user)
 	totpProvider := auth.NewTOTPProvider(cfg.TOTPIssuer)
 
-	authOpts := []services.AuthServiceOption{}
+	authOpts := []services.AuthServiceOption{services.WithFactorManagementTickets(repos.factorTickets)}
 	webAuthnProvider, waErr := auth.NewWebAuthnProvider(auth.WebAuthnConfig{
 		RPID:          cfg.WebAuthnRPID,
 		RPDisplayName: cfg.WebAuthnRPName,
@@ -1037,6 +1037,7 @@ type repoBundle struct {
 	monitorTag             ports.MonitorTagRepository
 	maintMonitor           ports.MaintenanceWindowMonitorRepository
 	webAuthnCred           ports.WebAuthnCredentialRepository
+	factorTickets          ports.FactorManagementTicketRepository
 	userPerm               ports.UserPermissionRepository
 	oidcIdentity           ports.OIDCIdentityRepository
 	configKey              ports.ConfigKeyRepository
@@ -1077,6 +1078,7 @@ func fleetLeaseLookback(cfg Config) time.Duration {
 func wireRepositories(engine string, db *bun.DB) repoBundle {
 	var b repoBundle
 	b.notificationThrottle = repo.NewNotificationThrottleStore(db)
+	b.factorTickets = repo.NewFactorManagementTicketStore(db)
 	b.probeRegistry = repo.NewProbeRegistryStore(db)
 	b.probeDiagnostics = repo.NewProbeDiagnosticsStore(db)
 	b.hubWorkerReadiness = repo.NewHubWorkerReadinessStore(db)

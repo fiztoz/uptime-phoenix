@@ -1624,6 +1624,31 @@ export const realtime = createWsStore(`${location.protocol === 'https:' ? 'wss' 
    authenticated requests/admissions, not already-open WebSocket connections.
 6. **API keys:** `GET /metrics` and external API access use API keys (hashed in DB, shown once at creation)
 
+### Factor-management step-up
+
+An ordinary session may list its passkeys, but it cannot add or delete a
+passkey or set up/rotate TOTP. Before those mutations the client obtains a
+five-minute factor-management ticket through one of two proofs:
+
+- the current password plus a current, replay-protected TOTP code when TOTP is
+  enabled; or
+- a WebAuthn assertion from an already registered passkey.
+
+Tickets use a `phx_fm_` opaque random value and are stored only as SHA-256
+hashes in `factor_management_tickets`. The row is bound to one user and is
+atomically deleted when consumed, so a ticket is purpose-specific, single-use,
+and shared safely by multiple hub replicas. Expired, reused, cross-user, and
+session JWT values are refused. TOTP setup and passkey deletion consume the
+ticket at the mutation boundary; passkey registration consumes it before
+creating the short-lived registration challenge, which then carries that
+authorization through the existing one-use WebAuthn ceremony.
+
+Password, login-assertion, registration, and factor-management WebAuthn
+ceremonies have explicit distinct purposes in server-side challenge state.
+An OIDC-created account with an unusable local password must use an existing
+passkey or have an administrator set a local password before first-factor
+enrollment.
+
 ### TOTP replay protection (#123)
 
 A TOTP code authorizes at most one action. `TwoFactor.MatchToken` checks the code

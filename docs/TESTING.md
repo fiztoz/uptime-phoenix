@@ -216,6 +216,20 @@ Require all **18 scenario leaves** (9 SQLite, 9 MariaDB), with no engine skips.
 The 9 MariaDB leaves are in `REQUIRED` in `scripts/m6_dual_engine_gate.py`, so the
 `mariadb-contract` CI job fails if any of them is skipped or missing.
 
+### Factor-management step-up
+
+`TestFactorManagementPasswordProofProtectsTOTPRotation` asserts that a bearer
+session, wrong password, missing current TOTP, cross-user ticket, and replayed
+ticket cannot rotate TOTP. `TestFactorManagementTicketExpiresBeforeMutation`
+pins expiry without changing credential state.
+`TestPasskey_FactorManagementProofIsPurposeBoundAndSingleUse` asserts that a
+login assertion challenge cannot mint factor-management authority, while an
+existing passkey can authorize one registration. The handler contract
+`TestAuthHandlers_FactorMutationsRequireRecentProof` covers the HTTP boundary
+for session-only TOTP setup and passkey enrollment. The dual-engine TOTP
+contract issues a ticket through one connection and consumes it through
+another, covering the shared database replay fence used by multiple hubs.
+
 ### Aggregate delivery restart recovery (#213)
 
 Use a disposable MariaDB database (repository fixtures delete data), never a

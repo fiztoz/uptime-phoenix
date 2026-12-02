@@ -112,13 +112,15 @@ func TestComplete2FALogin_ProfileUpdateCannotResetTOTPState(t *testing.T) {
 }
 
 func TestComplete2FALogin_RotationDuringATicketIssuesNoSession(t *testing.T) {
-	svc, _, _ := newTOTPReplayService(t)
+	svc, totp, _ := newTOTPReplayService(t)
 	ctx := context.Background()
 	ticket, _, err := svc.Begin2FALogin(ctx, "alice", "supersecret")
 	if err != nil {
 		t.Fatalf("Begin2FALogin: %v", err)
 	}
-	if _, _, err := svc.SetupTOTP(ctx, 1); err != nil {
+	totp.SetValidCode("777777")
+	factorTicket := authorizeFactorManagementForTest(t, svc, "777777")
+	if _, _, err := svc.SetupTOTP(ctx, 1, factorTicket); err != nil {
 		t.Fatalf("SetupTOTP: %v", err)
 	}
 	tok, _, err := svc.Complete2FALogin(ctx, ticket, "123456")
@@ -184,7 +186,7 @@ func TestDisableTOTP_ReEnrolmentStartsFreshReplayState(t *testing.T) {
 	if err := svc.DisableTOTP(ctx, 1, "777777"); err != nil {
 		t.Fatalf("DisableTOTP: %v", err)
 	}
-	if _, _, err := svc.SetupTOTP(ctx, 1); err != nil {
+	if _, _, err := svc.SetupTOTP(ctx, 1, authorizeFactorManagementForTest(t, svc, "")); err != nil {
 		t.Fatalf("SetupTOTP: %v", err)
 	}
 	// Steps consumed under the old credential do not block the new one.
@@ -224,7 +226,7 @@ func TestDisableTOTP_RequiresAFreshCodeAndConsumesIt(t *testing.T) {
 func TestDisableTOTP_PendingCredentialClearsWithoutACode(t *testing.T) {
 	svc, _, _ := newThrottleTestService(t)
 	ctx := context.Background()
-	if _, _, err := svc.SetupTOTP(ctx, 1); err != nil {
+	if _, _, err := svc.SetupTOTP(ctx, 1, authorizeFactorManagementForTest(t, svc, "")); err != nil {
 		t.Fatalf("SetupTOTP: %v", err)
 	}
 	if err := svc.DisableTOTP(ctx, 1, ""); err != nil {

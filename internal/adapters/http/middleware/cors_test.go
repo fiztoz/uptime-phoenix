@@ -3,6 +3,7 @@ package middleware
 import (
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 
 	"github.com/labstack/echo/v4"
@@ -59,6 +60,16 @@ func TestCORS_DefaultConfigAllowsAnyOrigin(t *testing.T) {
 	e.ServeHTTP(rec, req)
 	if got := rec.Header().Get(echo.HeaderAccessControlAllowOrigin); got != "*" {
 		t.Errorf("Access-Control-Allow-Origin = %q; want *", got)
+	}
+
+	preflight := httptest.NewRequest(http.MethodOptions, "/", nil)
+	preflight.Header.Set(echo.HeaderOrigin, "https://anywhere.example.net")
+	preflight.Header.Set(echo.HeaderAccessControlRequestMethod, http.MethodPost)
+	preflight.Header.Set(echo.HeaderAccessControlRequestHeaders, "X-Factor-Management-Ticket")
+	preflightRec := httptest.NewRecorder()
+	e.ServeHTTP(preflightRec, preflight)
+	if got := preflightRec.Header().Get(echo.HeaderAccessControlAllowHeaders); !strings.Contains(got, "X-Factor-Management-Ticket") {
+		t.Errorf("Access-Control-Allow-Headers = %q; want factor-management header", got)
 	}
 }
 

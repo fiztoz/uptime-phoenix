@@ -6,7 +6,11 @@
  * we translate at the boundary with the helpers below.
  */
 import { api } from "./client";
-import type { LoginResponse, User } from "./auth";
+import type {
+  FactorManagementTicketResponse,
+  LoginResponse,
+  User,
+} from "./auth";
 
 export interface Passkey {
   id: number;
@@ -34,6 +38,10 @@ interface PublicKeyCredentialRequestOptionsJSON {
   challenge: string;
   allowCredentials?: { id: string; type: string; transports?: string[] }[];
 }
+
+const factorManagementHeaders = (ticket: string) => ({
+  "X-Factor-Management-Ticket": ticket,
+});
 
 /** Whether this browser supports the WebAuthn API at all. */
 export function isWebAuthnSupported(): boolean {
@@ -138,17 +146,22 @@ export const webauthnApi = {
   },
 
   /** Remove a passkey by id. */
-  async remove(id: number): Promise<void> {
-    return api.del(`/auth/webauthn/credentials/${id}`);
+  async remove(id: number, factorTicket: string): Promise<void> {
+    return api.del(
+      `/auth/webauthn/credentials/${id}`,
+      factorManagementHeaders(factorTicket),
+    );
   },
 
   /**
    * Run the full registration ceremony for the logged-in user:
    * begin → navigator.credentials.create() → finish.
    */
-  async register(name: string): Promise<Passkey> {
+  async register(name: string, factorTicket: string): Promise<Passkey> {
     const begin = await api.post<BeginResponse>(
       "/auth/webauthn/register/begin",
+      undefined,
+      factorManagementHeaders(factorTicket),
     );
     const credential = (await navigator.credentials.create({
       publicKey: decodeCreationOptions(begin.publicKey),
@@ -178,5 +191,24 @@ export const webauthnApi = {
       session_id: begin.session_id,
       credential: encodeAssertionCredential(credential),
     });
+  },
+
+  /** Prove control of an existing passkey without creating a new session. */
+  async authorizeFactorManagement(): Promise<string> {
+    const begin = await api.post<BeginResponse>(
+      "/auth/factor-management/webauthn/begin",
+    );
+    const credential = (await navigator.credentials.get({
+      publicKey: decodeRequestOptions(begin.publicKey),
+    })) as PublicKeyCredential | null;
+    if (!credential) throw new Error("Passkey verification was cancelled");
+    const result = await api.post<FactorManagementTicketResponse>(
+      "/auth/factor-management/webauthn/finish",
+      {
+        session_id: begin.session_id,
+        credential: encodeAssertionCredential(credential),
+      },
+    );
+    return result.ticket;
   },
 };

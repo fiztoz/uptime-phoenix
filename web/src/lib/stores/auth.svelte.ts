@@ -150,8 +150,8 @@ function createAuthStore() {
     }
   }
 
-  async function setup2FA(): Promise<Setup2FAResponse> {
-    return authApi.setup2FA();
+  async function setup2FA(factorTicket: string): Promise<Setup2FAResponse> {
+    return authApi.setup2FA(factorTicket);
   }
 
   async function enable2FA(otp: string): Promise<void> {
