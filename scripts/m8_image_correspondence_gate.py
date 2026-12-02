@@ -183,15 +183,27 @@ def unpack_oci(archive: Path, destination: Path, *, blob_limit=BLOB_LIMIT,
     return blobs, metadata
 
 
-def pinned_dockerfile(original: str, pins: dict[str, str]) -> str:
-    """Change only the two actual Dockerfile base references, never build logic."""
-    pattern = re.compile(r"^(FROM (?:--platform=\$BUILDPLATFORM )?)(\S+)( AS go-builder)?$", re.MULTILINE)
-    refs = [m[2] for m in pattern.finditer(original)]
-    if (len(refs) != 2 or not re.fullmatch(r"golang:[0-9]+\.[0-9]+\.[0-9]+-alpine", refs[0])
+def dockerfile_base_refs(original: str) -> list[str]:
+    """Read the two reviewed probe base defaults used by variable FROM lines."""
+    pattern = re.compile(r"^ARG (GO_BASE_IMAGE|DISTROLESS_BASE_IMAGE)=(\S+)$", re.MULTILINE)
+    values = dict(pattern.findall(original))
+    refs = [values.get("GO_BASE_IMAGE", ""), values.get("DISTROLESS_BASE_IMAGE", "")]
+    if (not re.fullmatch(r"golang:[0-9]+\.[0-9]+\.[0-9]+-alpine", refs[0])
             or refs[1] != "gcr.io/distroless/static-debian12:nonroot"
-            or set(pins) != set(refs) or any(not SHA.fullmatch(v) for v in pins.values())):
+            or not re.search(r"^FROM --platform=\$BUILDPLATFORM \$\{GO_BASE_IMAGE\} AS go-builder$",
+                             original, re.MULTILINE)
+            or not re.search(r"^FROM \$\{DISTROLESS_BASE_IMAGE\}$", original, re.MULTILINE)):
         raise GateError("unexpected Dockerfile/base pin contract")
-    return pattern.sub(lambda m: m[1] + m[2] + "@" + pins[m[2]] + (m[3] or ""), original)
+    return refs
+
+
+def pinned_dockerfile(original: str, pins: dict[str, str]) -> str:
+    """Pin only the two base defaults consumed by the probe FROM lines."""
+    refs = dockerfile_base_refs(original)
+    if (set(pins) != set(refs) or any(not SHA.fullmatch(v) for v in pins.values())):
+        raise GateError("unexpected Dockerfile/base pin contract")
+    pattern = re.compile(r"^(ARG (?:GO_BASE_IMAGE|DISTROLESS_BASE_IMAGE)=)(\S+)$", re.MULTILINE)
+    return pattern.sub(lambda match: match[1] + match[2] + "@" + pins[match[2]], original)
 
 
 def choose_dockerfile(tracked: str, working: str, allow_overlay: bool) -> tuple[str, bool]:
@@ -495,9 +507,7 @@ def run_gate(args) -> dict:
         tracked = dockerfile.read_text(encoding="utf-8")
         original, overlay = choose_dockerfile(tracked, (root / "Dockerfile.probe").read_text(encoding="utf-8"),
                                              args.allow_working_dockerfile)
-        refs = re.findall(r"^FROM (?:--platform=\$BUILDPLATFORM )?(\S+)(?: AS go-builder)?$", original, re.MULTILINE)
-        if len(refs) != 2:
-            raise GateError("unexpected source Dockerfile")
+        refs = dockerfile_base_refs(original)
         # Validate public destinations before making any registry request.
         pinned_dockerfile(original, {ref: "sha256:" + "0" * 64 for ref in refs})
         pins = {}
