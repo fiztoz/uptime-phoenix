@@ -217,19 +217,23 @@ reason = "Must not suppress a symbol finding that has a fixed_version."
 
     def test_repository_osv_scanner_toml_is_valid_today(self):
         repo_cfg = Path(__file__).resolve().parent.parent / "osv-scanner.toml"
-        ignores = gate.load_ignores(repo_cfg, today=date(2026, 11, 29))
+        ignores = gate.load_ignores(repo_cfg, today=date(2026, 12, 2))
         self.assertNotIn("GO-2026-6872", ignores)
         self.assertNotIn("GO-2026-6875", ignores)
-        self.assertIn("GO-2026-5932", ignores)
+        self.assertNotIn("GO-2026-5932", ignores)
+        self.assertEqual(ignores, {})
 
     def test_repository_scope_has_no_echo_exceptions(self):
         root = Path(__file__).resolve().parent.parent
-        ignores = gate.load_ignores(root / "osv-scanner.toml", today=date(2026, 11, 29))
+        ignores = gate.load_ignores(root / "osv-scanner.toml", today=date(2026, 12, 2))
         scopes = gate.load_scopes(root / "govulncheck-scope.toml", ignores)
         go_mod = (root / "go.mod").read_text(encoding="utf-8")
         self.assertNotIn("GO-2026-6872", scopes)
         self.assertNotIn("GO-2026-6875", scopes)
+        self.assertNotIn("GO-2026-5932", scopes)
+        self.assertEqual(scopes, {})
         self.assertIn("github.com/labstack/echo/v4 v4.16.6", go_mod)
+        self.assertIn("golang.org/x/crypto v0.59.0", go_mod)
 
 
 if __name__ == "__main__":
