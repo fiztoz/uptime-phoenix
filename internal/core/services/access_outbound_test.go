@@ -93,9 +93,9 @@ func (s *trustRecordingSender) Send(ctx context.Context, _ map[string]any, _ dom
 
 var _ ports.NotificationSender = (*trustRecordingSender)(nil)
 
-// NotificationService attaches each notification owner's trust to the send
-// context, which the network guard reads.
-func TestNotificationService_SendCarriesOwnerTrust(t *testing.T) {
+// NotificationService attaches the least-privileged trust of the test actor
+// and notification owner to the send context, which the network guard reads.
+func TestNotificationService_SendTestCarriesLeastPrivilegeTrust(t *testing.T) {
 	h := newAccessHarness(t)
 	ctx := context.Background()
 	admin := h.addUser(t, "admin", true)
@@ -104,16 +104,30 @@ func TestNotificationService_SendCarriesOwnerTrust(t *testing.T) {
 	sender := &trustRecordingSender{}
 	svc := NewNotificationService(newFakeNotifRepo(), newFakeMonitorNotifLinkRepo())
 	svc.RegisterSender(sender)
-	if err := svc.SendTest(ctx, &domain.Notification{ID: 1, UserID: admin, Type: "webhook"}); err != nil {
+	if err := svc.SendTest(ctx, admin, &domain.Notification{ID: 1, UserID: admin, Type: "webhook"}); err != nil {
 		t.Fatal(err)
 	}
 	svc.SetOutboundTrustResolver(h.svc)
-	for _, owner := range []int64{admin, member} {
-		if err := svc.SendTest(ctx, &domain.Notification{ID: 2, UserID: owner, Type: "webhook"}); err != nil {
+	for _, tc := range []struct {
+		actor int64
+		owner int64
+	}{
+		{actor: admin, owner: admin},
+		{actor: member, owner: admin},
+		{actor: admin, owner: member},
+		{actor: member, owner: member},
+	} {
+		if err := svc.SendTest(ctx, tc.actor, &domain.Notification{ID: 2, UserID: tc.owner, Type: "webhook"}); err != nil {
 			t.Fatal(err)
 		}
 	}
-	want := []domain.OutboundTrust{domain.OutboundTrustUnset, domain.OutboundTrustAdmin, domain.OutboundTrustRestricted}
+	want := []domain.OutboundTrust{
+		domain.OutboundTrustUnset,
+		domain.OutboundTrustAdmin,
+		domain.OutboundTrustRestricted,
+		domain.OutboundTrustRestricted,
+		domain.OutboundTrustRestricted,
+	}
 	if len(sender.got) != len(want) {
 		t.Fatalf("sends = %v; want %v", sender.got, want)
 	}
