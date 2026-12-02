@@ -10,9 +10,9 @@
 #              ↓  (all three must succeed)
 #   dry_run  (aggregate: assemble INVENTORY, upload combined release-<version>)
 #              ↓  (Environment "release" approval on any publish job)
-#     ├── publish_aio    (multi-arch all-in-one image + cosign)   ┐
-#     ├── publish_split  (matrix api/worker/web + cosign)         ├─ parallel
-#     ├── publish_probe  (multi-arch probe image + cosign)        ┤
+#     ├── publish_aio    (promote gated all-in-one OCI + cosign)   ┐
+#     ├── publish_split  (promote gated api/worker/web + cosign)   ├─ parallel
+#     ├── publish_probe  (promote gated probe OCI + cosign)        ┤
 #     └── publish_chart  (helm OCI push)                          ┘
 #              ↓  (all selected publish jobs must succeed)
 #   create_release  (attach binaries/chart/INVENTORY to GitHub Release)
@@ -492,13 +492,14 @@ jobs:
         run: |
           set -euo pipefail
           ./scripts/release/dry-run.sh
-      - name: Upload image proofs partial
+      - name: Upload gated images and proofs partial
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: dry-images-${{ env.VERSION }}
           path: dist/release-${{ env.VERSION }}/
           retention-days: 14
-          if-no-files-found: warn
+          if-no-files-found: error
+          compression-level: 0
 
   # ── dry-run aggregate / gate ────────────────────────────────────────────────
   # Runs only after every dry-run leg succeeds. Merges the partials, produces the
@@ -544,9 +545,9 @@ jobs:
         with:
           name: dry-chart-${{ env.VERSION }}
           path: dist/release-${{ env.VERSION }}
-      - name: Download image proofs partial
+      - name: Download gated images and proofs partial
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-        continue-on-error: true
+        if: needs.dry_images.result == 'success'
         with:
           name: dry-images-${{ env.VERSION }}
           path: dist/release-${{ env.VERSION }}
@@ -565,6 +566,7 @@ jobs:
           path: dist/release-${{ env.VERSION }}/
           retention-days: 14
           if-no-files-found: error
+          compression-level: 0
 
   # ── publish phase (parallel) ────────────────────────────────────────────────
   # Each publish job independently rebinds to the tag commit and pushes one
@@ -596,12 +598,11 @@ jobs:
           publish: "1"
           tag_name: ${{ env.TAG_NAME }}
           expected_sha: ${{ needs.dry_run.outputs.source_sha }}
-      - name: Setup Bun
-        uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+      - name: Download gated release artifact
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          bun-version: ${{ env.BUN_VERSION }}
-      - name: Set up QEMU
-        uses: docker/setup-qemu-action@99012661954931238ded8c8b007157a8430204e1 # v4.4.0
+          name: release-${{ env.VERSION }}
+          path: dist/release-${{ env.VERSION }}
       - name: Set up Docker Buildx
         uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
       - name: Log in to GHCR
@@ -612,40 +613,28 @@ jobs:
           password: ${{ secrets.GITHUB_TOKEN }}
       - name: Install cosign
         uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
-      - name: Build frontend for Docker prebuilt
-        run: |
-          set -euo pipefail
-          if [ ! -f web/dist/index.html ]; then
-            (
-              cd web
-              bun install --frozen-lockfile
-              bun run build
-            )
-          fi
-          test -f web/dist/index.html
-      - name: Push and sign multi-arch all-in-one image
+      - name: Promote and sign gated multi-arch all-in-one image
         env:
           VERSION: ${{ env.VERSION }}
           IMAGE_OWNER: ${{ env.IMAGE_OWNER }}
+          REGISTRY_USERNAME: ${{ github.actor }}
+          REGISTRY_PASSWORD: ${{ secrets.GITHUB_TOKEN }}
         run: |
           set -euo pipefail
           IMAGE="ghcr.io/${IMAGE_OWNER}/uptime-phoenix"
-          tags=()
-          while IFS= read -r tag; do tags+=( -t "$tag" ); done < <(./scripts/release/image-tags.sh "${IMAGE}" "${VERSION}")
-          docker buildx build \
-            --platform linux/amd64,linux/arm64 \
-            --build-arg "VERSION=${VERSION}" \
-            --build-arg "USE_PREBUILT_WEB=1" \
-            "${tags[@]}" \
-            --push \
-            --metadata-file /tmp/aio-meta.json \
-            -f Dockerfile \
-            .
-          digest="$(jq -r '."containerimage.digest"' /tmp/aio-meta.json)"
-          echo "Pushed ${IMAGE}@${digest}"
-          # Fail before signing if any platform carries a foreign binary (v0.5.1/v0.6.0
-          # shipped x86-64 in linux/arm64). Every pushed tag must resolve to the signed digest.
-          tag_args=(); for ((i = 1; i < ${#tags[@]}; i += 2)); do tag_args+=(--tag "${tags[i]}"); done
+          promote_args=()
+          tag_args=()
+          while IFS= read -r tag; do
+            promote_args+=(--tag "${tag##*:}")
+            tag_args+=(--tag "$tag")
+          done < <(./scripts/release/image-tags.sh "${IMAGE}" "${VERSION}")
+          archive="dist/release-${VERSION}/images/uptime-phoenix.oci.tar"
+          digest_file="dist/release-${VERSION}/images/uptime-phoenix.digest"
+          python3 scripts/release/promote-oci-image.py \
+            --archive "$archive" --digest-file "$digest_file" --image "$IMAGE" "${promote_args[@]}"
+          digest="$(<"$digest_file")"
+          # Fail before signing if any platform carries a foreign binary. Every
+          # destination tag must resolve to the gated archive's exact digest.
           ./scripts/release/verify-image-arch.sh "${IMAGE}@${digest}" /uptime-phoenix "${tag_args[@]}" linux/amd64 linux/arm64
           cosign sign --yes "${IMAGE}@${digest}"
 
@@ -680,12 +669,11 @@ jobs:
           publish: "1"
           tag_name: ${{ env.TAG_NAME }}
           expected_sha: ${{ needs.dry_run.outputs.source_sha }}
-      - name: Setup Bun
-        uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+      - name: Download gated release artifact
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          bun-version: ${{ env.BUN_VERSION }}
-      - name: Set up QEMU
-        uses: docker/setup-qemu-action@99012661954931238ded8c8b007157a8430204e1 # v4.4.0
+          name: release-${{ env.VERSION }}
+          path: dist/release-${{ env.VERSION }}
       - name: Set up Docker Buildx
         uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
       - name: Log in to GHCR
@@ -696,43 +684,29 @@ jobs:
           password: ${{ secrets.GITHUB_TOKEN }}
       - name: Install cosign
         uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
-      - name: Build frontend for Docker prebuilt
-        run: |
-          set -euo pipefail
-          if [ ! -f web/dist/index.html ]; then
-            (
-              cd web
-              bun install --frozen-lockfile
-              bun run build
-            )
-          fi
-          test -f web/dist/index.html
-      - name: Push and sign multi-arch split image
+      - name: Promote and sign gated multi-arch split image
         env:
           VERSION: ${{ env.VERSION }}
           IMAGE_OWNER: ${{ env.IMAGE_OWNER }}
           TARGET: ${{ matrix.target }}
+          REGISTRY_USERNAME: ${{ github.actor }}
+          REGISTRY_PASSWORD: ${{ secrets.GITHUB_TOKEN }}
         run: |
           set -euo pipefail
           IMAGE="ghcr.io/${IMAGE_OWNER}/uptime-phoenix-${TARGET}"
-          tags=()
-          while IFS= read -r tag; do tags+=( -t "$tag" ); done < <(./scripts/release/image-tags.sh "${IMAGE}" "${VERSION}")
-          echo "==> push ${IMAGE}:${VERSION}"
-          docker buildx build \
-            --platform linux/amd64,linux/arm64 \
-            --target "${TARGET}" \
-            --build-arg "VERSION=${VERSION}" \
-            --build-arg "USE_PREBUILT_WEB=1" \
-            "${tags[@]}" \
-            --push \
-            --metadata-file "/tmp/split-${TARGET}-meta.json" \
-            -f Dockerfile.split \
-            .
-          digest="$(jq -r '."containerimage.digest"' "/tmp/split-${TARGET}-meta.json")"
+          promote_args=()
+          tag_args=()
+          while IFS= read -r tag; do
+            promote_args+=(--tag "${tag##*:}")
+            tag_args+=(--tag "$tag")
+          done < <(./scripts/release/image-tags.sh "${IMAGE}" "${VERSION}")
+          archive="dist/release-${VERSION}/images/uptime-phoenix-${TARGET}.oci.tar"
+          digest_file="dist/release-${VERSION}/images/uptime-phoenix-${TARGET}.digest"
+          python3 scripts/release/promote-oci-image.py \
+            --archive "$archive" --digest-file "$digest_file" --image "$IMAGE" "${promote_args[@]}"
+          digest="$(<"$digest_file")"
           if [[ "${TARGET}" != web ]]; then
-            # Fail before signing if any platform carries a foreign binary (v0.5.1/v0.6.0
-            # shipped x86-64 in linux/arm64). Every pushed tag must resolve to the signed digest.
-            tag_args=(); for ((i = 1; i < ${#tags[@]}; i += 2)); do tag_args+=(--tag "${tags[i]}"); done
+            # Every destination tag must resolve to the gated archive's exact digest.
             ./scripts/release/verify-image-arch.sh "${IMAGE}@${digest}" "/uptime-phoenix-${TARGET}" "${tag_args[@]}" linux/amd64 linux/arm64
           fi
           echo "==> cosign sign ${IMAGE}@${digest}"
@@ -764,8 +738,11 @@ jobs:
           publish: "1"
           tag_name: ${{ env.TAG_NAME }}
           expected_sha: ${{ needs.dry_run.outputs.source_sha }}
-      - name: Set up QEMU
-        uses: docker/setup-qemu-action@99012661954931238ded8c8b007157a8430204e1 # v4.4.0
+      - name: Download gated release artifact
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: release-${{ env.VERSION }}
+          path: dist/release-${{ env.VERSION }}
       - name: Set up Docker Buildx
         uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
       - name: Log in to GHCR
@@ -776,27 +753,27 @@ jobs:
           password: ${{ secrets.GITHUB_TOKEN }}
       - name: Install cosign
         uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
-      - name: Build, push and sign multi-arch probe image
+      - name: Promote and sign gated multi-arch probe image
         env:
           VERSION: ${{ env.VERSION }}
           IMAGE_OWNER: ${{ env.IMAGE_OWNER }}
+          REGISTRY_USERNAME: ${{ github.actor }}
+          REGISTRY_PASSWORD: ${{ secrets.GITHUB_TOKEN }}
         run: |
           set -euo pipefail
           IMAGE="ghcr.io/${IMAGE_OWNER}/uptime-phoenix-probe"
-          tags=()
-          while IFS= read -r tag; do tags+=( -t "$tag" ); done < <(./scripts/release/image-tags.sh "${IMAGE}" "${VERSION}")
-          docker buildx build \
-            --platform linux/amd64,linux/arm64 \
-            --build-arg "VERSION=${VERSION}" \
-            "${tags[@]}" \
-            --push \
-            --metadata-file /tmp/probe-meta.json \
-            -f Dockerfile.probe \
-            .
-          digest="$(jq -r '."containerimage.digest"' /tmp/probe-meta.json)"
-          # Fail before signing if any platform carries a foreign binary (v0.5.1/v0.6.0
-          # shipped x86-64 in linux/arm64). Every pushed tag must resolve to the signed digest.
-          tag_args=(); for ((i = 1; i < ${#tags[@]}; i += 2)); do tag_args+=(--tag "${tags[i]}"); done
+          promote_args=()
+          tag_args=()
+          while IFS= read -r tag; do
+            promote_args+=(--tag "${tag##*:}")
+            tag_args+=(--tag "$tag")
+          done < <(./scripts/release/image-tags.sh "${IMAGE}" "${VERSION}")
+          archive="dist/release-${VERSION}/images/uptime-phoenix-probe.oci.tar"
+          digest_file="dist/release-${VERSION}/images/uptime-phoenix-probe.digest"
+          python3 scripts/release/promote-oci-image.py \
+            --archive "$archive" --digest-file "$digest_file" --image "$IMAGE" "${promote_args[@]}"
+          digest="$(<"$digest_file")"
+          # Every destination tag must resolve to the gated archive's exact digest.
           ./scripts/release/verify-image-arch.sh "${IMAGE}@${digest}" /uptime-phoenix-probe "${tag_args[@]}" linux/amd64 linux/arm64
           cosign sign --yes "${IMAGE}@${digest}"
 

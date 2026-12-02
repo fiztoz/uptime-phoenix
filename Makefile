@@ -304,13 +304,14 @@ m6-load-analyzer-test: ## Offline tests for the M6 load-window analyzer (observe
 .PHONY: release-image-gate
 release-image-gate: ## Verify image/chart operations and local image correspondence controls offline
 	python3 -B -m unittest discover -s scripts -p test_m8_image_correspondence_gate.py -v
-	bash -n scripts/release/dry-run.sh scripts/release/test-image-failures.sh scripts/release/verify-image-arch.sh scripts/release/test-verify-image-arch.sh scripts/release/check-dockerfile-arch-args.sh scripts/release/test-dockerfile-arch-args.sh
+	bash -n scripts/release/dry-run.sh scripts/release/resolve-base-images.sh scripts/release/test-image-failures.sh scripts/release/verify-image-arch.sh scripts/release/test-verify-image-arch.sh scripts/release/check-dockerfile-arch-args.sh scripts/release/test-dockerfile-arch-args.sh
 	bash scripts/release/check-dockerfile-arch-args.sh
 	bash scripts/release/test-dockerfile-arch-args.sh
 	bash scripts/release/test-image-failures.sh
 	bash scripts/release/test-verify-image-arch.sh
 	python3 scripts/release/test-chart-publish.py
 	python3 scripts/release/test-binary-sboms.py
+	python3 scripts/release/test-promote-oci-image.py
 	python3 scripts/release/test-ci-gate.py
 
 .PHONY: build-docker

@@ -3,8 +3,12 @@
 # USE_PREBUILT_WEB=0: install deps with bun, build with real Node (vite).
 # Avoids `bun run` under QEMU/Colima linux/amd64 (SIGILL / no AVX).
 ARG USE_PREBUILT_WEB=0
+ARG NODE_BASE_IMAGE=node:22-alpine
+ARG ALPINE_BASE_IMAGE=alpine:3.24
+ARG GO_BASE_IMAGE=golang:1.27.4-alpine
+ARG DISTROLESS_BASE_IMAGE=gcr.io/distroless/static-debian12:nonroot
 
-FROM node:22-alpine AS web-from-source
+FROM ${NODE_BASE_IMAGE} AS web-from-source
 WORKDIR /app/web
 RUN npm install -g bun@1.3.14
 COPY web/package.json web/bun.lock ./
@@ -13,7 +17,7 @@ COPY web/ ./
 # Vite may print "done" then crash under QEMU (libuv); accept if dist exists.
 RUN npm run build; test -f dist/index.html
 
-FROM alpine:3.24 AS web-from-context
+FROM ${ALPINE_BASE_IMAGE} AS web-from-context
 COPY web/dist /app/web/dist
 RUN test -f /app/web/dist/index.html
 
@@ -26,7 +30,7 @@ FROM web-builder-${USE_PREBUILT_WEB} AS web-builder
 # heavy stages in parallel (peak RAM spike → BuildKit EOF on Colima/low-memory hosts).
 # Run the compiler natively to avoid QEMU failures during module loading and
 # compilation; GOOS/GOARCH below still produce the requested target binary.
-FROM --platform=$BUILDPLATFORM golang:1.27.4-alpine AS go-builder
+FROM --platform=$BUILDPLATFORM ${GO_BASE_IMAGE} AS go-builder
 
 # Multi-arch: inherit BuildKit's automatic TARGETOS/TARGETARCH. Never give
 # them defaults here: a default replaces the --platform value, so every
@@ -58,7 +62,7 @@ RUN CGO_ENABLED=0 GOOS=${TARGETOS} GOARCH=${TARGETARCH} GOMAXPROCS=2 \
 # ─── Stage 3: Final image (distroless, ~25 MB) ──────────────────────────────
 # distroless/static has no /usr/share/zoneinfo. Maintenance cron loads IANA
 # zones from the database embedded by time/tzdata in cmd/app and cmd/worker.
-FROM gcr.io/distroless/static-debian12:nonroot
+FROM ${DISTROLESS_BASE_IMAGE}
 ARG VERSION=dev
 LABEL org.opencontainers.image.title="Uptime Phoenix" \
       org.opencontainers.image.description="Self-hosted K8s-native monitoring" \

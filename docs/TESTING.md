@@ -85,9 +85,12 @@ Or, in one shot:
 make gate-full
 ```
 
-The gate also runs `make release-image-gate`: nine fake-Docker cases check image
-build, extraction and architecture failure handling; two fake-Helm cases check
-the actual chart-publish workflow; four cases check standalone binary SBOMs.
+The gate also runs `make release-image-gate`: ten fake-Docker cases check image
+build, immutable base resolution, gated OCI export, extraction and architecture
+failure handling; four OCI-promotion cases verify exact-digest uploads and
+publish-only promotion wiring; two
+fake-Helm cases check the actual chart-publish workflow; four cases check
+standalone binary SBOMs.
 It also runs `scripts/release/test-ci-gate.py`, which exercises exact-SHA CI
 verification, pinned release-source propagation, moved-tag rejection and
 fail-closed publication dependencies using temporary repositories and a fake
