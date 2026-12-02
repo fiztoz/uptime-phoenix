@@ -115,6 +115,17 @@ func (s *AuthService) OIDCEnabled() bool {
 	return s.oidc != nil && s.oidc.Enabled()
 }
 
+// OIDCBrowserBinding derives the transaction-specific value that the HTTP
+// adapter stores only in the browser that initiated the OIDC login. The
+// domain-separated HMAC keeps the binding opaque even when state is disclosed
+// in the authorization URL, while remaining stateless across API pods.
+func (s *AuthService) OIDCBrowserBinding(state string) string {
+	mac := hmac.New(sha256.New, []byte(s.oidcPolicy.StateSecret))
+	_, _ = mac.Write([]byte("uptime-phoenix:oidc-browser-binding:v1\x00"))
+	_, _ = mac.Write([]byte(state))
+	return base64.RawURLEncoding.EncodeToString(mac.Sum(nil))
+}
+
 // BeginOIDCLogin mints a signed state (nonce + PKCE code_verifier) and returns
 // the IdP authorize URL with code_challenge (S256).
 func (s *AuthService) BeginOIDCLogin(_ context.Context) (authURL, state string, err error) {
