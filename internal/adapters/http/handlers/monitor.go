@@ -655,17 +655,23 @@ func (h *MonitorHandlers) Update(c echo.Context) error {
 	if err := c.Bind(&req); err != nil {
 		return badRequest(c, "invalid request body")
 	}
+	actorID, ok := userIDFromContext(c)
+	if !ok {
+		return unauthenticated(c)
+	}
+
+	// A paused privileged monitor cannot be resumed on retained ownership
+	// alone. Config changes already pass this gate; apply it to the inactive to
+	// active transition too, while preserving an owner's ability to pause.
+	if req.Config != nil || (req.Active != nil && *req.Active && !existing.Active) {
+		if err := requireMonitorTypeAccess(c, h.access, actorID, existing.Type); err != nil {
+			return err
+		}
+	}
 
 	// Validate the config if a new one is provided. Masked values the client
 	// sent back unchanged are first swapped for the stored secrets.
 	if req.Config != nil {
-		userID, ok := userIDFromContext(c)
-		if !ok {
-			return unauthenticated(c)
-		}
-		if err := requireMonitorTypeAccess(c, h.access, userID, existing.Type); err != nil {
-			return err
-		}
 		req.Config = domain.RestoreSecretConfig(existing.Config, req.Config)
 		if domain.ConfigHasSecretPlaceholder(req.Config) {
 			return badRequest(c, unresolvedPlaceholderMessage)
@@ -676,10 +682,6 @@ func (h *MonitorHandlers) Update(c echo.Context) error {
 	}
 
 	// Outbound-sensitive options (#88): see requireMonitorOutboundSettings.
-	actorID, ok := userIDFromContext(c)
-	if !ok {
-		return unauthenticated(c)
-	}
 	if err := requireMonitorOutboundSettings(c, h.access, monitorOutboundChange{
 		ActorID: actorID, OwnerID: existing.UserID, Config: req.Config,
 		AssignsProxy: req.ProxyID.set && req.ProxyID.value != nil && !sameOptionalID(existing.ProxyID, req.ProxyID.value),
@@ -874,7 +876,7 @@ func (h *MonitorHandlers) Clone(c echo.Context) error {
 }
 
 // requireMonitorTypeAccess writes a 403 and returns a non-nil error when the
-// user may not create, clone or reconfigure a monitor of this type.
+// user may not create, clone, reconfigure or reactivate a monitor of this type.
 func requireMonitorTypeAccess(c echo.Context, access *services.AccessService, userID int64, monitorType string) error {
 	if access == nil {
 		_ = c.JSON(http.StatusForbidden, errorBody("access control unavailable"))

@@ -192,19 +192,26 @@ func (s *AccessService) CanCreateMonitors(ctx context.Context, userID int64) (bo
 	return u.IsAdmin || u.CanCreateMonitors, nil
 }
 
-// adminOnlyMonitorTypes are monitor types only admins may create, clone or
-// reconfigure. A docker monitor talks to a Docker daemon (the local socket or a
-// configured docker_daemon address), which is host-level access rather than
-// an ordinary network check. A database monitor connects through six
-// different engine drivers whose dialers the outbound guard does not cover
-// (see internal/adapters/netguard), so a restricted owner could otherwise
-// reach any internal database.
+// adminOnlyMonitorTypes are monitor types only admins may create, clone,
+// reconfigure, reactivate or execute. A docker monitor talks to a Docker daemon
+// (the local socket or a configured docker_daemon address), which is host-level
+// access rather than an ordinary network check. A database monitor connects
+// through six different engine drivers whose dialers the outbound guard does
+// not cover (see internal/adapters/netguard), so a restricted owner could
+// otherwise reach any internal database.
 var adminOnlyMonitorTypes = map[string]bool{"docker": true, "database": true}
 
-// CanUseMonitorType reports whether the user may create, clone or reconfigure
-// a monitor of the given type. Admins may use every type.
+// IsAdminOnlyMonitorType reports whether current administrator authority is
+// required to use the monitor type. Callers use this to avoid user and monitor
+// lookups for ordinary guarded monitor types.
+func IsAdminOnlyMonitorType(monitorType string) bool {
+	return adminOnlyMonitorTypes[monitorType]
+}
+
+// CanUseMonitorType reports whether the user may create, clone, reconfigure,
+// reactivate or execute a monitor of the given type. Admins may use every type.
 func (s *AccessService) CanUseMonitorType(ctx context.Context, userID int64, monitorType string) (bool, error) {
-	if !adminOnlyMonitorTypes[monitorType] {
+	if !IsAdminOnlyMonitorType(monitorType) {
 		return true, nil
 	}
 	return s.IsAdmin(ctx, userID)
