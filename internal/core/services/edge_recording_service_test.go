@@ -3,6 +3,7 @@ package services
 import (
 	"context"
 	"errors"
+	"strings"
 	"testing"
 	"time"
 
@@ -125,6 +126,28 @@ func TestEdgeRecordingRetryIncidentResendAndRecovery(t *testing.T) {
 		t.Fatal("duplicate recovery")
 	}
 }
+
+func TestEdgeRecordingRedactsURLCredentialsFromMessage(t *testing.T) {
+	f, c, a := edgeServiceFixture()
+	target := "wss://example.com/socket?token=query-secret#fragment-secret"
+	a.Monitor.Config = map[string]any{"url": target}
+	c.Assignments[0] = a
+	svc := NewEdgeRecordingService(f, f, nil)
+
+	observation, err := svc.Record(t.Context(), c, a, ports.CheckResult{
+		Status: domain.StatusUp, Message: "websocket handshake succeeded: " + target,
+	}, time.Now().UTC())
+	if err != nil {
+		t.Fatalf("Record: %v", err)
+	}
+	if strings.Contains(observation.Message, "query-secret") || strings.Contains(observation.Message, "fragment-secret") {
+		t.Fatalf("edge observation leaked URL credentials: %q", observation.Message)
+	}
+	if !strings.Contains(observation.Message, domain.SecretConfigPlaceholder) {
+		t.Fatalf("edge observation did not retain a masked diagnostic: %q", observation.Message)
+	}
+}
+
 func TestEdgeRecordingMaintenanceAndAuthority(t *testing.T) {
 	f, c, a := edgeServiceFixture()
 	svc := NewEdgeRecordingService(f, f, nil)

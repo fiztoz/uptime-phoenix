@@ -15,9 +15,16 @@ import (
 // role reads the placeholder; only the monitor's editors read push_token.
 
 const (
-	monSecretPassword = "basic-pass-DO-NOT-LEAK"
-	monSecretHeader   = "Bearer header-DO-NOT-LEAK"
-	monSecretPush     = "push-token-owner-only"
+	monSecretPassword  = "basic-pass-DO-NOT-LEAK"
+	monSecretHeader    = "Bearer header-DO-NOT-LEAK"
+	monSecretQuery     = "query-token-DO-NOT-LEAK"
+	monSecretSignature = "signed-value-DO-NOT-LEAK"
+	monSecretFragment  = "fragment-DO-NOT-LEAK"
+	monSecretPush      = "push-token-owner-only"
+	monSecretURL       = "https://example.com/health?token=" + monSecretQuery +
+		"&X-Amz-Signature=" + monSecretSignature + "#" + monSecretFragment
+	monRedactedURL = "https://example.com/health?" + domain.SecretConfigPlaceholder +
+		"#" + domain.SecretConfigPlaceholder
 )
 
 func seedSecretMonitors(t *testing.T, h *rbacHarness) (httpID, pushID int64) {
@@ -27,7 +34,7 @@ func seedSecretMonitors(t *testing.T, h *rbacHarness) (httpID, pushID int64) {
 		t.Fatalf("load visible monitor: %v", err)
 	}
 	m.Config = map[string]any{
-		"url":           "https://example.com/health",
+		"url":           monSecretURL,
 		"auth_method":   "basic",
 		"auth_username": "svc",
 		"auth_password": monSecretPassword,
@@ -93,12 +100,15 @@ func TestMonitorSecrets_MaskedForEveryRole(t *testing.T) {
 					t.Fatalf("GET %s = %d (%s)", path, rec.Code, rec.Body.String())
 				}
 				body := rec.Body.String()
-				for _, secret := range []string{monSecretPassword, monSecretHeader} {
+				for _, secret := range []string{monSecretPassword, monSecretHeader, monSecretQuery, monSecretSignature, monSecretFragment} {
 					if strings.Contains(body, secret) {
 						t.Fatalf("GET %s leaked %q to %s", path, secret, role.name)
 					}
 				}
 				cfg := monitorConfigFrom(t, rec.Body.Bytes(), httpID)
+				if cfg["url"] != monRedactedURL {
+					t.Errorf("GET %s url = %v; want %s", path, cfg["url"], monRedactedURL)
+				}
 				if cfg["auth_password"] != domain.SecretConfigPlaceholder {
 					t.Errorf("GET %s auth_password = %v; want placeholder", path, cfg["auth_password"])
 				}
@@ -143,6 +153,9 @@ func TestMonitorSecrets_PutPlaceholderKeepsStoredSecret(t *testing.T) {
 	}
 	if stored.Config["headers"].(map[string]any)["Authorization"] != monSecretHeader {
 		t.Fatalf("stored Authorization header lost: %v", stored.Config["headers"])
+	}
+	if stored.Config["url"] != monSecretURL {
+		t.Fatalf("stored URL credentials lost: %v", stored.Config["url"])
 	}
 	if stored.Config["auth_username"] != "svc2" {
 		t.Fatalf("ordinary edit not applied: %v", stored.Config["auth_username"])

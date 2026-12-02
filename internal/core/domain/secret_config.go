@@ -61,7 +61,7 @@ func isSecretHeader(name string) bool {
 
 // RedactSecretConfig returns a deep copy of cfg with every credential value
 // replaced by SecretConfigPlaceholder: secret keys at any depth, credential
-// headers inside a "headers" map, and the password in any URL userinfo.
+// headers inside a "headers" map, and credentials embedded in URLs.
 // Keys listed in reveal (top level only) are copied unchanged.
 func RedactSecretConfig(cfg map[string]any, reveal ...string) map[string]any {
 	if cfg == nil {
@@ -96,7 +96,7 @@ func redactValue(key string, v any, secret bool) any {
 		if secret || (normalizeConfigKey(key) == "headers" && headersStringHasSecret(t)) {
 			return SecretConfigPlaceholder
 		}
-		return RedactURLPassword(t)
+		return RedactURLCredentials(t)
 	case map[string]any:
 		return redactMap(t, nil, normalizeConfigKey(key) == "headers")
 	case []any:
@@ -124,11 +124,134 @@ func headersStringHasSecret(s string) bool {
 		if isSecretHeader(name) {
 			return true
 		}
-		if str, ok := v.(string); ok && RedactURLPassword(str) != str {
+		if str, ok := v.(string); ok && RedactURLCredentials(str) != str {
 			return true
 		}
 	}
 	return false
+}
+
+// credentialURLParts separates the sensitive suffixes of a scheme:// URL
+// without decoding them. Keeping the raw bytes lets redaction fail closed for
+// malformed percent escapes while restoration can put the exact stored values
+// back after an edit.
+type credentialURLParts struct {
+	base                  string
+	query                 string
+	fragment              string
+	hasQuery, hasFragment bool
+}
+
+func splitCredentialURL(s string) (credentialURLParts, bool) {
+	schemeEnd := strings.Index(s, "://")
+	if schemeEnd <= 0 || !validURLScheme(s[:schemeEnd]) {
+		return credentialURLParts{}, false
+	}
+
+	parts := credentialURLParts{base: s}
+	if i := strings.Index(parts.base, "#"); i >= 0 {
+		parts.fragment = parts.base[i+1:]
+		parts.base = parts.base[:i]
+		parts.hasFragment = true
+	}
+	if i := strings.Index(parts.base, "?"); i >= 0 {
+		parts.query = parts.base[i+1:]
+		parts.base = parts.base[:i]
+		parts.hasQuery = true
+	}
+	return parts, true
+}
+
+func validURLScheme(s string) bool {
+	for i, r := range s {
+		switch {
+		case r >= 'a' && r <= 'z', r >= 'A' && r <= 'Z':
+		case i > 0 && r >= '0' && r <= '9':
+		case i > 0 && (r == '+' || r == '-' || r == '.'):
+		default:
+			return false
+		}
+	}
+	return s != ""
+}
+
+func (p credentialURLParts) String() string {
+	var out strings.Builder
+	out.Grow(len(p.base) + len(p.query) + len(p.fragment) + 2)
+	out.WriteString(p.base)
+	if p.hasQuery {
+		out.WriteByte('?')
+		out.WriteString(p.query)
+	}
+	if p.hasFragment {
+		out.WriteByte('#')
+		out.WriteString(p.fragment)
+	}
+	return out.String()
+}
+
+// RedactURLCredentials masks a scheme:// URL's userinfo password, complete
+// query, and fragment. Query and fragment syntax is intentionally not parsed:
+// either component can carry a reusable credential, including in an encoded,
+// bare, repeated, or provider-specific form. Non-URLs are returned unchanged.
+func RedactURLCredentials(s string) string {
+	parts, ok := splitCredentialURL(s)
+	if !ok {
+		return s
+	}
+	parts.base = RedactURLPassword(parts.base)
+	if parts.query != "" {
+		parts.query = SecretConfigPlaceholder
+	}
+	if parts.fragment != "" {
+		parts.fragment = SecretConfigPlaceholder
+	}
+	return parts.String()
+}
+
+// RedactURLCredentialsInText replaces URL credentials sourced from cfg when
+// they are copied into a diagnostic string. It covers complete URLs and client
+// libraries that normalize the surrounding URL before returning an error.
+func RedactURLCredentialsInText(text string, cfg map[string]any) string {
+	if text == "" || cfg == nil {
+		return text
+	}
+	for _, value := range cfg {
+		text = redactURLValueInText(text, value)
+	}
+	return text
+}
+
+func redactURLValueInText(text string, value any) string {
+	switch typed := value.(type) {
+	case string:
+		redacted := RedactURLCredentials(typed)
+		if redacted == typed {
+			return text
+		}
+		text = strings.ReplaceAll(text, typed, redacted)
+		parts, _ := splitCredentialURL(typed)
+		if parts.query != "" {
+			text = strings.ReplaceAll(text, "?"+parts.query, "?"+SecretConfigPlaceholder)
+		}
+		if parts.fragment != "" {
+			text = strings.ReplaceAll(text, "#"+parts.fragment, "#"+SecretConfigPlaceholder)
+		}
+		if u, ok := parseURLWithPassword(parts.base); ok {
+			if password, _ := u.User.Password(); password != "" {
+				text = strings.ReplaceAll(text, ":"+password+"@", ":"+SecretConfigPlaceholder+"@")
+			}
+		}
+	case map[string]any:
+		for _, nested := range typed {
+			text = redactURLValueInText(text, nested)
+		}
+	case []any:
+		for _, nested := range typed {
+			text = redactURLValueInText(text, nested)
+		}
+	}
+	return text
 }
 
 // RedactURLPassword masks the password in a URL's userinfo
@@ -157,9 +280,52 @@ func parseURLWithPassword(s string) (*url.URL, bool) {
 	return u, true
 }
 
+func restoreURLCredentials(stored, incoming string) (string, bool) {
+	parts, ok := splitCredentialURL(incoming)
+	if !ok {
+		return incoming, false
+	}
+	storedParts, storedIsURL := splitCredentialURL(stored)
+	restored := false
+
+	if u, hasPassword := parseURLWithPassword(parts.base); hasPassword {
+		if password, _ := u.User.Password(); password == SecretConfigPlaceholder {
+			if previous, ok := parseURLWithPassword(storedParts.base); storedIsURL && ok {
+				storedPassword, _ := previous.User.Password()
+				u.User = url.UserPassword(u.User.Username(), storedPassword)
+			} else {
+				u.User = url.User(u.User.Username())
+			}
+			parts.base = u.String()
+			restored = true
+		}
+	}
+
+	if parts.hasQuery && parts.query == SecretConfigPlaceholder {
+		if storedIsURL && storedParts.hasQuery && storedParts.query != "" {
+			parts.query = storedParts.query
+		} else {
+			parts.hasQuery = false
+			parts.query = ""
+		}
+		restored = true
+	}
+	if parts.hasFragment && parts.fragment == SecretConfigPlaceholder {
+		if storedIsURL && storedParts.hasFragment && storedParts.fragment != "" {
+			parts.fragment = storedParts.fragment
+		} else {
+			parts.hasFragment = false
+			parts.fragment = ""
+		}
+		restored = true
+	}
+	return parts.String(), restored
+}
+
 // RestoreSecretConfig merges an update request with the stored config: any
-// value equal to SecretConfigPlaceholder (or a URL whose password is the
-// placeholder) is replaced by the stored value at the same path. A
+// value equal to SecretConfigPlaceholder (or a URL whose password, query, or
+// fragment is the placeholder) is replaced by the stored value at the same
+// path. A
 // placeholder with nothing stored behind it is dropped, so the marker is
 // never persisted. Every other incoming value, including a new secret,
 // wins.
@@ -234,18 +400,9 @@ func restoreValue(key string, prev any, had bool, v any) (any, bool) {
 		if t == SecretConfigPlaceholder {
 			return prev, had
 		}
-		if u, ok := parseURLWithPassword(t); ok {
-			if p, _ := u.User.Password(); p == SecretConfigPlaceholder {
-				prevStr, _ := prev.(string)
-				pu, ok := parseURLWithPassword(prevStr)
-				if !ok {
-					u.User = url.User(u.User.Username())
-					return u.String(), true
-				}
-				pp, _ := pu.User.Password()
-				u.User = url.UserPassword(u.User.Username(), pp)
-				return u.String(), true
-			}
+		prevStr, _ := prev.(string)
+		if restored, ok := restoreURLCredentials(prevStr, t); ok {
+			return restored, true
 		}
 		return t, true
 	case map[string]any:

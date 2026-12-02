@@ -68,7 +68,7 @@ func TestRedactSecretConfig_RevealKeepsNamedKey(t *testing.T) {
 
 func TestRestoreSecretConfig_RoundTrip(t *testing.T) {
 	stored := map[string]any{
-		"url":           "https://user:pa55@example.com/health",
+		"url":           "https://user:pa55@example.com/health?api_key=query-secret#fragment-secret",
 		"auth_password": "s3cret",
 		"headers":       map[string]any{"Authorization": "Bearer abc"},
 		"targets":       []any{map[string]any{"webhook": "https://hooks.example/x"}},
@@ -83,6 +83,18 @@ func TestRestoreSecretConfig_RoundTrip(t *testing.T) {
 	}
 	if ConfigHasSecretPlaceholder(restored) {
 		t.Fatal("restored config still carries a placeholder")
+	}
+}
+
+func TestRestoreSecretConfig_URLCredentialPlaceholdersPreserveStoredComponents(t *testing.T) {
+	storedURL := "https://user:pa55@example.com/health?token=old&X-Amz-Signature=signed#old-fragment"
+	masked := RedactSecretConfig(map[string]any{"url": storedURL})
+	masked["url"] = strings.Replace(masked["url"].(string), "/health", "/ready", 1)
+
+	restored := RestoreSecretConfig(map[string]any{"url": storedURL}, masked)
+	want := "https://user:pa55@example.com/ready?token=old&X-Amz-Signature=signed#old-fragment"
+	if restored["url"] != want {
+		t.Fatalf("restored URL = %q; want %q", restored["url"], want)
 	}
 }
 
@@ -113,6 +125,33 @@ func TestRedactURLPassword(t *testing.T) {
 		if want == in && got != in {
 			t.Errorf("RedactURLPassword(%q) changed a password-less value to %q", in, got)
 		}
+	}
+}
+
+func TestRedactURLCredentials_MasksEverySensitiveSuffix(t *testing.T) {
+	cases := map[string]string{
+		"https://example.com/health?token=abc&api_key=def#session":                      "https://example.com/health?" + SecretConfigPlaceholder + "#" + SecretConfigPlaceholder,
+		"https://user:pass@example.com/path?X-Amz-Credential=a%2Fb&X-Amz-Signature=sig": "https://user:" + SecretConfigPlaceholder + "@example.com/path?" + SecretConfigPlaceholder,
+		"wss://example.com/socket?token=abc%zz#fragment":                                "wss://example.com/socket?" + SecretConfigPlaceholder + "#" + SecretConfigPlaceholder,
+		"https://example.com/path":                                                      "https://example.com/path",
+		"not a url?token=abc":                                                           "not a url?token=abc",
+	}
+	for in, want := range cases {
+		if got := RedactURLCredentials(in); got != want {
+			t.Errorf("RedactURLCredentials(%q) = %q, want %q", in, got, want)
+		}
+	}
+}
+
+func TestRedactURLCredentialsInText_MasksCheckerDiagnostics(t *testing.T) {
+	target := "https://example.com/health?token=query-secret#fragment-secret"
+	message := `request failed: Get "` + target + `": dial timeout`
+	got := RedactURLCredentialsInText(message, map[string]any{"url": target})
+	if strings.Contains(got, "query-secret") || strings.Contains(got, "fragment-secret") {
+		t.Fatalf("diagnostic leaked URL credentials: %q", got)
+	}
+	if !strings.Contains(got, "request failed") || !strings.Contains(got, "https://example.com/health") {
+		t.Fatalf("diagnostic context was lost: %q", got)
 	}
 }
 
