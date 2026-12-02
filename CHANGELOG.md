@@ -162,6 +162,16 @@ The following were not validated for v0.6.4:
 
 ### Fixed
 
+- **Reconnect backoff resets after one second of a validated health frame (#257).**
+  The reconnect delay (1, 2, 4, 8, 16, then 30 s, with ±25% jitter) used to
+  reset the failure count only after 30 s of healthy operation. A short
+  0.3–8 s network blip therefore left the probe offline for about 25–30 s,
+  and repeated blips could add up to a watchdog `lost` even though no single
+  drop approached the lost-after setting. The count now resets to the first
+  step after one second since a validated application-health frame. Degraded
+  frames count as contact; a handshake alone does not. The 30 s backoff cap
+  is unchanged. Split from #262.
+
 - **Worker lease claims survive a MariaDB deadlock (#256).** `ClaimBatch` ran as
   a single transaction, so a deadlock (1213) against another worker's lease
   writes during a replay drain surfaced as a failed claim. It now retries the
