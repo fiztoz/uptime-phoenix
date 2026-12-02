@@ -85,14 +85,29 @@ func (a *JWTAuthenticator) Login(ctx context.Context, username, password string)
 // are rejected — only the AuthMiddleware and similar session consumers
 // should use this method. The 2FA ticket has its own verifier.
 func (a *JWTAuthenticator) VerifyToken(ctx context.Context, tokenStr string) (int64, error) {
+	userID, _, err := a.VerifySessionToken(ctx, tokenStr)
+	return userID, err
+}
+
+// VerifySessionToken validates a JWT session token and returns both its user ID
+// and absolute expiry so long-lived transports can enforce the same deadline.
+func (a *JWTAuthenticator) VerifySessionToken(_ context.Context, tokenStr string) (int64, time.Time, error) {
 	claims, err := a.parseClaims(tokenStr)
 	if err != nil {
-		return 0, err
+		return 0, time.Time{}, err
 	}
 	if purpose, _ := claims["purpose"].(string); purpose != "session" {
-		return 0, fmt.Errorf("verify token: unexpected token purpose %q", purpose)
+		return 0, time.Time{}, fmt.Errorf("verify token: unexpected token purpose %q", purpose)
 	}
-	return a.userIDFromClaims(claims)
+	userID, err := a.userIDFromClaims(claims)
+	if err != nil {
+		return 0, time.Time{}, err
+	}
+	expiresAt, err := claims.GetExpirationTime()
+	if err != nil || expiresAt == nil {
+		return 0, time.Time{}, fmt.Errorf("verify token: exp claim missing or invalid")
+	}
+	return userID, expiresAt.Time.UTC(), nil
 }
 
 // IssuePending2FATicket signs a short-lived ticket that records a successful

@@ -19,11 +19,12 @@ import (
 	"github.com/fiztoz/uptime-phoenix/internal/core/services"
 )
 
-// closeAuthn is a ports.Authenticator that only implements VerifyToken.
-// Every other method is unused by HandleWebSocket.
+// closeAuthn implements the session-verification methods used by
+// HandleWebSocket. Every other method is unused by these tests.
 type closeAuthn struct {
-	userID int64
-	err    error
+	userID    int64
+	expiresAt time.Time
+	err       error
 }
 
 func (a closeAuthn) Login(context.Context, string, string) (string, error) {
@@ -31,6 +32,15 @@ func (a closeAuthn) Login(context.Context, string, string) (string, error) {
 }
 func (a closeAuthn) VerifyToken(context.Context, string) (int64, error) {
 	return a.userID, a.err
+}
+func (a closeAuthn) VerifySessionToken(context.Context, string) (int64, time.Time, error) {
+	if a.err != nil {
+		return 0, time.Time{}, a.err
+	}
+	if a.expiresAt.IsZero() {
+		a.expiresAt = time.Now().Add(time.Hour)
+	}
+	return a.userID, a.expiresAt, nil
 }
 func (a closeAuthn) HashPassword(string) (string, error) { return "", errors.New("unused") }
 func (a closeAuthn) VerifyPassword(string, string) error { return errors.New("unused") }
@@ -72,6 +82,18 @@ func dialWS(t *testing.T, srv *httptest.Server) (*websocket.Conn, context.Cancel
 	}
 	t.Cleanup(func() { _ = conn.Close(websocket.StatusNormalClosure, "") })
 	return conn, cancel
+}
+
+func readWSUntilClose(t *testing.T, conn *websocket.Conn, timeout time.Duration) websocket.StatusCode {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(context.Background(), timeout)
+	defer cancel()
+	for {
+		_, _, err := conn.Read(ctx)
+		if err != nil {
+			return websocket.CloseStatus(err)
+		}
+	}
 }
 
 func TestHandleWebSocket_InvalidJWTClosesUnauthorized(t *testing.T) {
@@ -123,6 +145,35 @@ func TestHandleWebSocket_ValidJWTDoesNotCloseUnauthorized(t *testing.T) {
 	_, _, err := conn.Read(ctx)
 	if websocket.CloseStatus(err) == StatusUnauthorized {
 		t.Fatalf("valid JWT was closed as unauthorized: %v", err)
+	}
+}
+
+func TestHandleWebSocket_ExpiredSessionClosesEstablishedConnection(t *testing.T) {
+	h := newAuthCloseHub(t)
+	users := memory.NewUserRepo()
+	user := &domain.User{Username: "expiring-session-user", Active: true}
+	if err := users.Create(t.Context(), user); err != nil {
+		t.Fatal(err)
+	}
+	authSvc := services.NewAuthService(users, nil, closeAuthn{
+		userID:    user.ID,
+		expiresAt: time.Now().Add(time.Second),
+	}, nil)
+	srv := serveHandleWebSocket(t, h, authSvc, "expiring-token")
+	t.Cleanup(srv.Close)
+
+	conn, cancel := dialWS(t, srv)
+	defer cancel()
+	deadline := time.Now().Add(500 * time.Millisecond)
+	for h.ActiveConnections() != 1 && time.Now().Before(deadline) {
+		time.Sleep(time.Millisecond)
+	}
+	if h.ActiveConnections() != 1 {
+		t.Fatal("session was not established before its signed expiry")
+	}
+
+	if got := readWSUntilClose(t, conn, 2*time.Second); got != StatusUnauthorized {
+		t.Fatalf("expired established session close status=%d, want unauthorized", got)
 	}
 }
 

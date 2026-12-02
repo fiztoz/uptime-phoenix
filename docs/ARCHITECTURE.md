@@ -1628,8 +1628,10 @@ export const realtime = createWsStore(`${location.protocol === 'https:' ? 'wss' 
 5. **JWT verification:** Protected HTTP middleware and WebSocket admission call
    `AuthService.VerifyToken`, which verifies the JWT and loads its current user.
    Missing or inactive accounts are rejected even if the token has not expired;
-   principal-storage failures fail closed. Account changes affect subsequent
-   authenticated requests/admissions, not already-open WebSocket connections.
+   principal-storage failures fail closed. WebSocket sessions retain the signed
+   expiry and close at that deadline. They also revalidate periodically and when
+   `access.invalidate` reports a user change, so deactivation or deletion closes
+   an already-open connection while ordinary grant changes refresh its snapshot.
 6. **API keys:** `GET /metrics` and external API access use API keys (hashed in DB, shown once at creation)
 
 ### TOTP replay protection (#123)

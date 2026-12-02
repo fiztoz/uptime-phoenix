@@ -42,6 +42,13 @@ type Authenticator interface {
 	VerifyPending2FATicket(ctx context.Context, ticket string) (userID int64, err error)
 }
 
+// SessionTokenVerifier exposes the authenticated principal and absolute expiry
+// of a session token. Long-lived transports use the expiry to bind their own
+// lifetime to the session instead of treating admission as permanent.
+type SessionTokenVerifier interface {
+	VerifySessionToken(ctx context.Context, token string) (userID int64, expiresAt time.Time, err error)
+}
+
 // TwoFactor defines TOTP-based two-factor authentication operations.
 //
 // Implementations are expected to be stateless with respect to users: the
