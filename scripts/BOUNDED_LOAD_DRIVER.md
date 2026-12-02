@@ -115,13 +115,21 @@ python3 -B ../driver/scripts/bounded_load_driver.py --mode unpaced-control --pha
 Exit status: 0 for a passed paced run or a control that got its 429, 1 for a failed run, 2 for
 a usage error (nothing sent), 130 for a run stopped with Ctrl-C (SIGINT), and 143 for a run stopped with SIGTERM. A run
 stopped mid-run still writes its evidence file, with `result` and `failure.category` set to
-`interrupted` (SIGINT) or `terminated` (SIGTERM).
+`interrupted` (SIGINT) or `terminated` (SIGTERM). The first signal wins: a later SIGINT or
+SIGTERM during shutdown or evidence writing is ignored, and the exit code follows that first
+signal.
+
+A signal that lands after the TCP handshake but just before the blocking response wait can
+be consumed by CPython's C-level handler without interrupting the following `poll()`, so
+the driver would otherwise sit until the 30 s request timeout. That race is not specific to
+one Python version. The driver waits on the request socket together with a signal wakeup fd
+so an already-fired signal still aborts the wait immediately. The wait happens before
+`getresponse`, which is also what avoids finalizer tracebacks from a half-built
+`HTTPResponse`.
 
 Known limits: a signal that arrives before the run starts (during interpreter start-up or
-argument parsing, before any request is sent) exits without an evidence file, as does a second
-signal that lands while the evidence file is being written. In the second case the previous
-evidence file, if any, is left intact because the write goes to a temporary file that is renamed
-into place. SIGKILL cannot be caught. For larger phases, raise `--monitors` (up to 2000) and give the
+argument parsing, before any request is sent) exits without an evidence file. SIGKILL cannot
+be caught. For larger phases, raise `--monitors` (up to 2000) and give the
 phase a matching `--phase` label.
 
 ## Tests
