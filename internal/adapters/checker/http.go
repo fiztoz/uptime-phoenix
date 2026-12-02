@@ -334,11 +334,11 @@ func buildHTTPClient(ctx context.Context, config map[string]any) (*http.Client, 
 // a proxy itself) and returns an *http.Transport routed through it.
 // Returns (nil, nil) when no proxy is configured for this check.
 //
-// http, https and socks5 proxies all use net/http's native proxy support, so
-// the target is checked against the owner's policy before it is handed to the
-// proxy (see netguard's proxyGuard). socks4 is rejected: ProxyService already
-// refuses to store a socks4 proxy, so reaching that branch here would indicate
-// a data inconsistency.
+// http, https and socks5 proxies all use net/http's native proxy support. The
+// netguard proxyGuard requires restricted targets to be IP literals so a proxy
+// cannot replace the checked DNS answer; trusted targets retain proxy-side DNS.
+// socks4 is rejected: ProxyService already refuses to store a socks4 proxy, so
+// reaching that branch here would indicate a data inconsistency.
 func buildProxyTransport(policy *netguard.Policy, config map[string]any) (*http.Transport, error) {
 	raw, ok := config["_proxy"].(map[string]any)
 	if !ok || raw == nil {
