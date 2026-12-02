@@ -70,7 +70,7 @@ func TestExtensionCatalog_RequiresViewExtensionsCapability(t *testing.T) {
 	}
 
 	e := echo.New()
-	catalog := handlers.NewExtensionHandlers(`[{"id":"storage","title":"Storage","path":"/storage","uiToken":"launch-secret"}]`)
+	catalog := handlers.NewExtensionHandlers(`[{"id":"storage","title":"Storage","path":"/storage"}]`)
 	e.GET(
 		"/api/extensions",
 		catalog.List,
@@ -147,22 +147,20 @@ func TestExtensionCatalog_RequiresViewExtensionsCapability(t *testing.T) {
 				if cookieRec.Code != http.StatusFound {
 					t.Errorf("GET frame with cookie only = %d; want 302 (iframe launch)", cookieRec.Code)
 				}
-				if loc := cookieRec.Header().Get("Location"); loc != "/storage?ui_token=launch-secret" {
-					t.Errorf("cookie frame Location = %q; want /storage?ui_token=launch-secret", loc)
+				if loc := cookieRec.Header().Get("Location"); loc != "/storage" {
+					t.Errorf("cookie frame Location = %q; want /storage", loc)
 				}
 			}
 		})
 	}
 }
 
-// TestExtensionFrame_NavigationWithoutCredentialIsRejected pins the
-// launch transport contract: GET /api/extensions/:id/frame is the surface
-// that releases an entry's ui_token credential, so it must never answer a
+// TestExtensionFrame_NavigationWithoutCredentialIsRejected pins the launch
+// transport contract: GET /api/extensions/:id/frame must never answer a
 // request with neither the Authorization header nor the scoped
-// phoenix_session cookie. The cookie is the iframe's transport; a
-// header-less, cookie-less request is exactly what an attacker probing the
-// endpoint would send, and the only safe answer is 401, never a redirect
-// carrying the token.
+// phoenix_session cookie. The cookie is the iframe's transport; a header-less,
+// cookie-less request is exactly what an attacker probing the endpoint would
+// send, and the only safe answer is 401, never a redirect into the extension.
 func TestExtensionFrame_NavigationWithoutCredentialIsRejected(t *testing.T) {
 	ctx := context.Background()
 	users := memory.NewUserRepo()
@@ -179,14 +177,14 @@ func TestExtensionFrame_NavigationWithoutCredentialIsRejected(t *testing.T) {
 	e := echo.New()
 	e.GET(
 		"/api/extensions/:id/frame",
-		handlers.NewExtensionHandlers(`[{"id":"storage","title":"ECS Usage","path":"/storage","uiToken":"tok"}]`).Frame,
+		handlers.NewExtensionHandlers(`[{"id":"storage","title":"ECS Usage","path":"/storage"}]`).Frame,
 		middleware.BearerOrSessionCookie(authSvc),
 		middleware.RequireCapability(accessSvc, middleware.CapViewExtensions),
 	)
 
 	// An iframe navigation carrying neither a Bearer header (impossible for
 	// <iframe src>) nor the scoped session cookie: must be 401, never a
-	// redirect that would leak the ui_token in the Location.
+	// redirect that would launch the extension.
 	req := httptest.NewRequest(http.MethodGet, "/api/extensions/storage/frame", nil)
 	rec := httptest.NewRecorder()
 	e.ServeHTTP(rec, req)
@@ -227,7 +225,7 @@ func TestExtensionCatalog_IssuesCookieOverRealServer(t *testing.T) {
 	}
 
 	e := echo.New()
-	catalog := handlers.NewExtensionHandlers(`[{"id":"storage","title":"Storage","path":"/storage","uiToken":"launch-secret"}]`)
+	catalog := handlers.NewExtensionHandlers(`[{"id":"storage","title":"Storage","path":"/storage"}]`)
 	e.GET(
 		"/api/extensions",
 		catalog.List,
@@ -300,33 +298,45 @@ func TestExtensionHandlers_FrameRedirectsIntoExtensionPath(t *testing.T) {
 	}
 }
 
-func TestExtensionHandlers_FrameHandsOverLaunchCredential(t *testing.T) {
+func TestExtensionHandlers_RejectsLegacyUIToken(t *testing.T) {
 	e := echo.New()
-	h := handlers.NewExtensionHandlers(`[{"id":"storage","title":"Storage","path":"/storage","uiToken":"s3cr3t-launch"}]`)
+	h := handlers.NewExtensionHandlers(`[
+		{"id":"storage","title":"Storage","path":"/storage","uiToken":"s3cr3t-launch"},
+		{"id":"reports","title":"Reports","path":"/reports"}
+	]`)
 	e.GET("/api/extensions/:id/frame", h.Frame)
 	e.GET("/api/extensions", h.List)
 
-	// The redirect carries the credential as the ui_token query parameter the
-	// extension accepts.
+	// A stale or manually supplied uiToken entry is unavailable rather than
+	// exposing its durable credential through a browser-visible redirect.
 	rec := httptest.NewRecorder()
 	e.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/extensions/storage/frame", nil))
-	if rec.Code != http.StatusFound {
-		t.Fatalf("frame = %d; want 302", rec.Code)
+	if rec.Code != http.StatusNotFound {
+		t.Fatalf("legacy uiToken frame = %d; want 404", rec.Code)
 	}
-	want := "/storage?ui_token=s3cr3t-launch"
-	if loc := rec.Header().Get("Location"); loc != want {
-		t.Errorf("Location = %q; want %q", loc, want)
+	if loc := rec.Header().Get("Location"); loc != "" {
+		t.Errorf("legacy uiToken Location = %q; want no redirect", loc)
+	}
+	if body := rec.Body.String(); strings.Contains(body, "s3cr3t-launch") {
+		t.Errorf("legacy uiToken error leaked the credential: %s", body)
 	}
 
-	// The catalog response must never carry it.
+	// Tokenless extensions remain available through the ordinary catalog and
+	// launch path, while the rejected row and its credential remain absent.
 	listRec := httptest.NewRecorder()
 	e.ServeHTTP(listRec, httptest.NewRequest(http.MethodGet, "/api/extensions", nil))
 	if body := listRec.Body.String(); strings.Contains(body, "s3cr3t-launch") || strings.Contains(body, "uiToken") {
 		t.Errorf("catalog leaked the launch credential: %s", body)
 	}
 	got := decodeExtensionList(t, listRec)
-	if len(got) != 1 || got[0].Path != "/storage" {
-		t.Errorf("catalog = %#v; want the one storage entry", got)
+	if len(got) != 1 || got[0].Path != "/reports" {
+		t.Errorf("catalog = %#v; want only the tokenless reports entry", got)
+	}
+
+	launchRec := httptest.NewRecorder()
+	e.ServeHTTP(launchRec, httptest.NewRequest(http.MethodGet, "/api/extensions/reports/frame", nil))
+	if launchRec.Code != http.StatusFound || launchRec.Header().Get("Location") != "/reports" {
+		t.Errorf("tokenless frame = (%d, %q); want (302, /reports)", launchRec.Code, launchRec.Header().Get("Location"))
 	}
 }
 
@@ -385,6 +395,26 @@ func TestExtensionHandlers_RejectsUnsafeIcon(t *testing.T) {
 		got := decodeExtensionList(t, serveExtensions(t, raw))
 		if len(got) != 1 || got[0].Icon != "/storage/icon.svg" {
 			t.Errorf("unsafe icon %q → %#v; want fallback /storage/icon.svg", icon, got)
+		}
+	}
+}
+
+func TestExtensionHandlers_RejectsUnsafePath(t *testing.T) {
+	for _, path := range []string{
+		"//evil.example/storage",
+		"/storage?ui_token=s3cr3t-launch",
+		"/storage#ui_token=s3cr3t-launch",
+		`/storage\redirect`,
+		"/storage/../api",
+	} {
+		pathJSON, err := json.Marshal(path)
+		if err != nil {
+			t.Fatalf("marshal path fixture: %v", err)
+		}
+		raw := `[{"id":"ecs-usage","title":"Storage","path":` + string(pathJSON) + `}]`
+		got := decodeExtensionList(t, serveExtensions(t, raw))
+		if len(got) != 0 {
+			t.Errorf("unsafe path %q → %#v; want []", path, got)
 		}
 	}
 }

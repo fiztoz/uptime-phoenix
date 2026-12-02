@@ -92,8 +92,8 @@ It also runs `scripts/release/test-ci-gate.py`, which exercises exact-SHA CI
 verification, pinned release-source propagation, moved-tag rejection and
 fail-closed publication dependencies using temporary repositories and a fake
 GitHub API. `make helm-validate` runs
-`scripts/issue67-ext-token-checksum.sh` to prove deterministic, per-extension
-pod-template changes when a chart-managed UI token rotates.
+`scripts/issue67-ext-token-checksum.sh` to assert tokenless extensions still
+render while the retired static browser launch credential is rejected.
 `make m6-backend-harness-gate` checks that the database-test result parser rejects
 missing coverage, failures and unexpected skips. These are portable tooling
 regressions, not actual image builds or database execution. Before a release,

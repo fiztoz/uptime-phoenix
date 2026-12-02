@@ -741,7 +741,7 @@ observability:
 # extensions:
 #   - id: ecs-usage          # DNS-1123 label, required
 #     title: Storage         # sidebar label
-#     path: /storage         # Ingress + iframe src; must start with /
+#     path: /storage         # clean same-origin Ingress + iframe path
 #     icon: /storage/icon.svg  # optional; default {path}/icon.svg from the plugin image
 #     image: ghcr.io/myteam/ecs-usage:1.2.3
 #     pullPolicy: IfNotPresent
@@ -751,14 +751,13 @@ observability:
 #     resources: {}          # optional
 #     env: []                # optional extra env
 #     envFromSecret: ""      # optional Secret name, all keys as env
-#     uiToken: ""            # optional; single source of truth for the plugin's
-#                            # UI_TOKEN: injected into the extension pod AND used
-#                            # by Phoenix's gated /api/extensions/:id/frame redirect
-#                            # hand-off. Kept in the managed Secret, never in the
-#                            # catalog API.
 #     database:
 #       secretName: ""       # optional; if set, mounted as DATABASE_DSN
 #       secretKey: dsn
+#
+# Phoenix never hands extension credentials to the browser. Do not configure
+# the retired uiToken field; protect each direct extension path with its own
+# ingress authentication and authorization.
 #
 # Paths must not equal or nest under reserved Phoenix routes:
 # /api /ws /dashboard /insights /monitors /alerts /notifications

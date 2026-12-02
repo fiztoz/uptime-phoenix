@@ -1036,13 +1036,16 @@ still boot and get an empty list. This gate controls Phoenix discovery and
 launching only — the extension's direct Ingress path is not proxied through
 Phoenix and must enforce its own authorization.
 
-Token-guarded extensions: an optional Helm-only `uiToken` per entry (stored in
-the managed Secret with the catalog, never in the catalog response). The admin
-UI iframes `GET /api/extensions/:id/frame` — same auth + capability gates —
-which 302s into `{path}` and, when `uiToken` is set, appends it as the
-`ui_token` query parameter the extension accepts. The extension is expected to
-exchange that one-time hand-off for a session cookie so its internal links and
-form posts stay authenticated.
+Extension `path` values are clean same-origin paths without query strings,
+fragments, backslashes, or parent traversal. Both Helm validation and the
+runtime catalog parser reject unsafe forms before they can reach a redirect.
+
+The admin UI iframes `GET /api/extensions/:id/frame` behind the same auth and
+capability gates; the endpoint redirects only to `{path}` and never includes an
+extension credential. The retired Helm `uiToken` field is rejected because a
+durable shared secret in a browser-visible URL remains usable after Phoenix
+access is revoked. Private extension paths must enforce their own user-aware
+authentication and authorization.
 
 ### Example: HTTP Checker
 

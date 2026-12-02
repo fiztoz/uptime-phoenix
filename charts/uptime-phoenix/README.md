@@ -95,7 +95,7 @@ helm upgrade uptime-phoenix ./charts/uptime-phoenix
 | `extensions` | list | `[]` | Optional iframe plugins. Empty = no extra Deployments, catalogue is `[]` |
 | `extensions[].id` | string | — | DNS-1123 label (required) |
 | `extensions[].title` | string | — | Sidebar label (required) |
-| `extensions[].path` | string | — | Ingress path + iframe `src`; must start with `/` and must not collide with Phoenix routes |
+| `extensions[].path` | string | — | Clean same-origin Ingress path + iframe `src`; must start with one `/`, contain no query or fragment, and not collide with Phoenix routes |
 | `extensions[].image` | string | — | Operator-supplied plugin image (required) |
 | `extensions[].pullPolicy` | string | `IfNotPresent` | Image pull policy |
 | `extensions[].port` | int | `80` | Container / Service port |
@@ -105,9 +105,8 @@ helm upgrade uptime-phoenix ./charts/uptime-phoenix
 | `extensions[].envFromSecret` | string | `""` | Optional Secret; all keys injected as env |
 | `extensions[].database.secretName` | string | `""` | Optional Secret mounted as `DATABASE_DSN` (never Phoenix's `DB_DSN`) |
 | `extensions[].database.secretKey` | string | `dsn` | Key within `database.secretName` |
-| `extensions[].uiToken` | string | `""` | Optional. Sets `UI_TOKEN` on the extension pod (via the managed Secret) and makes Phoenix's gated `/api/extensions/:id/frame` redirect hand it to the browser as `ui_token=…` — one value configures both sides. Never returned by `GET /api/extensions` |
 
-Env vars exposed to container: `DB_ENGINE`, `DB_DSN`, `JWT_SECRET` (auto-generated for Helm CLI, supplied by `secret.jwt`, or read from `secret.existingSecret`), `JWT_EXPIRE_HOURS`, `TOTP_ISSUER`, `HOST`, `PORT`, `LOG_LEVEL`, `PHOENIX_EXTENSIONS` (JSON catalogue of `{id,title,path}` plus any `uiToken`, sourced from the managed Secret), and optional `REDIS_URL`. `DB_DSN` is read from the chart-managed Secret's `db-dsn` key, **not** a ConfigMap; chart upgrades remove the old ConfigMap field. Protect the GitOps values and Helm release records too: a Secret reference in the Pod does not erase credentials supplied as inline values upstream.
+Env vars exposed to container: `DB_ENGINE`, `DB_DSN`, `JWT_SECRET` (auto-generated for Helm CLI, supplied by `secret.jwt`, or read from `secret.existingSecret`), `JWT_EXPIRE_HOURS`, `TOTP_ISSUER`, `HOST`, `PORT`, `LOG_LEVEL`, `PHOENIX_EXTENSIONS` (JSON catalogue of `{id,title,path,icon}`, sourced from the managed Secret), and optional `REDIS_URL`. `DB_DSN` is read from the chart-managed Secret's `db-dsn` key, **not** a ConfigMap; chart upgrades remove the old ConfigMap field. Protect the GitOps values and Helm release records too: a Secret reference in the Pod does not erase credentials supplied as inline values upstream.
 
 ## Usage Examples
 
@@ -331,13 +330,12 @@ per-user **View extensions** capability (`Settings → Users → Access`; admins
 see extensions). The iframe launches through `GET /api/extensions/:id/frame`
 (same gates), which redirects into the plugin path.
 
-For token-guarded plugins set `extensions[].uiToken` once: the chart injects it as
-`UI_TOKEN` into the extension pod (via the managed Secret) **and** into Phoenix's
-catalogue, so the `/frame` redirect hands it over once as `ui_token=…` and the
-plugin exchanges it for a session cookie. Note the boundary: the plugin's direct
-Ingress path is served by its own Deployment, not proxied through Phoenix, so a
-plugin that needs to stay private must enforce its own authentication (`UI_TOKEN`
-being exactly that).
+Phoenix never puts an extension credential in the `/frame` redirect. The retired
+`extensions[].uiToken` field is rejected because a durable shared secret in a
+browser-visible URL can be retained after Phoenix access is revoked. The plugin's
+direct Ingress path is served by its own Deployment, not proxied through Phoenix,
+so private plugins must enforce their own user-aware authentication and
+authorization at that path.
 
 The plugin **image is operator-supplied**. This chart does not ship plugin
 images, does not run `CREATE USER` / SQL, and does not mount Phoenix's `DB_DSN`.

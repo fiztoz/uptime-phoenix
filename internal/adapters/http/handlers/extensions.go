@@ -20,9 +20,9 @@ type ExtensionView struct {
 	Icon  string `json:"icon"`
 }
 
-// extensionEntry is the internal catalog row. It extends the public view with
-// operator-supplied launch wiring that must never be serialized into any
-// response (see extensions_frame.go).
+// extensionEntry is the internal catalog row. UIToken only recognizes the
+// retired launch-token field so stale or manually supplied catalogs fail
+// closed instead of releasing a durable credential to the browser.
 type extensionEntry struct {
 	ExtensionView
 	UIToken string `json:"uiToken"`
@@ -55,7 +55,11 @@ func parseExtensionEntries(raw string) []extensionEntry {
 		id := strings.TrimSpace(item.ID)
 		title := strings.TrimSpace(item.Title)
 		path := strings.TrimSpace(item.Path)
-		if id == "" || title == "" || path == "" {
+		if id == "" || title == "" || !safeExtensionPath(path) {
+			continue
+		}
+		if strings.TrimSpace(item.UIToken) != "" {
+			slog.Warn("extension entry uses unsupported uiToken; skipping insecure launch configuration", "id", id)
 			continue
 		}
 		out = append(out, extensionEntry{
@@ -65,10 +69,20 @@ func parseExtensionEntries(raw string) []extensionEntry {
 				Path:  path,
 				Icon:  extensionIconPath(path, item.Icon),
 			},
-			UIToken: strings.TrimSpace(item.UIToken),
 		})
 	}
 	return out
+}
+
+// safeExtensionPath accepts only a clean same-origin path. Query strings and
+// fragments are excluded so credentials cannot be moved from a retired launch
+// field into another browser-visible part of the redirect URL.
+func safeExtensionPath(path string) bool {
+	return strings.HasPrefix(path, "/") &&
+		path != "/" &&
+		!strings.HasPrefix(path, "//") &&
+		!strings.ContainsAny(path, "?#\\") &&
+		!strings.Contains(path, "..")
 }
 
 // views returns only the public wire shape of the catalog.
