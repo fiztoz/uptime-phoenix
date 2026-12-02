@@ -6,6 +6,8 @@ import (
 
 	"github.com/uptrace/bun"
 	"github.com/uptrace/bun/dialect"
+
+	"github.com/fiztoz/uptime-phoenix/internal/core/domain"
 )
 
 // awaitProbeClock never rewrites evidence or fabricates a historical receipt.
@@ -50,13 +52,15 @@ func awaitProbeClockFor(t *testing.T, db *bun.DB, monitorID int64) {
 	deadline := time.Now().Add(3 * time.Second)
 	if db.Dialect().Name() != dialect.MySQL {
 		for {
-			var state struct{ ObservedAt, ReceivedAt time.Time }
-			err := db.NewSelect().Table("monitor_probe_state").Column("observed_at", "received_at").Where("monitor_id=?", monitorID).Limit(1).Scan(t.Context(), &state)
-			if err != nil {
-				return // no current evidence row: nothing to wait for
-			}
 			now := sqliteClockNow(t, db)
-			if now.After(state.ObservedAt) && now.After(state.ReceivedAt) {
+			var future int
+			// Same shape as the MariaDB helper: wait until every stored row is
+			// strictly in the past. A missing row is a zero count, not an error.
+			err := db.NewRaw("SELECT COUNT(*) FROM monitor_probe_state WHERE monitor_id=? AND (observed_at >= ? OR received_at >= ?)", monitorID, now, now).Scan(t.Context(), &future)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if future == 0 {
 				return
 			}
 			if time.Now().After(deadline) {
@@ -95,4 +99,41 @@ func sqliteClockNow(t *testing.T, db *bun.DB) time.Time {
 		t.Fatal(err)
 	}
 	return now
+}
+
+// CurrentAfterReplay already waits in awaitSourceReceiptClock, so it does not
+// catch a revert of this helper. Lifecycle, review, and cutover tests call it
+// after heartbeats.Record with no pre-ingest wait; keep the SQLite branch and
+// pin it here.
+func TestAwaitProbeClockForWaitsUntilSQLiteClockPassesStoredTimes(t *testing.T) {
+	p := newReviewPipeline(t, "sqlite", false)
+	start := sqliteClockNow(t, p.f.db)
+	deadline := time.Now().Add(3 * time.Second)
+	for sqliteClockNow(t, p.f.db).Equal(start) {
+		if time.Now().After(deadline) {
+			t.Fatal("SQLite clock did not tick")
+		}
+		time.Sleep(50 * time.Microsecond)
+	}
+	stamp := sqliteClockNow(t, p.f.db)
+	res, err := p.f.db.ExecContext(t.Context(), "UPDATE monitor_probe_state SET observed_at=?, received_at=? WHERE monitor_id=?", stamp, stamp, p.monitor.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	n, err := res.RowsAffected()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if n == 0 {
+		_, err = p.f.db.ExecContext(t.Context(), `INSERT INTO monitor_probe_state
+ (monitor_id, probe_id, assignment_generation, stream_id, seq, config_revision, status, down_count, observed_at, received_at)
+ VALUES (?, ?, 1, ?, 1, 1, 1, 0, ?, ?)`, p.monitor.ID, domain.LocalProbeID, domain.LocalStreamID, stamp, stamp)
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	awaitProbeClockFor(t, p.f.db, p.monitor.ID)
+	if !sqliteClockNow(t, p.f.db).After(stamp) {
+		t.Fatal("awaitProbeClockFor returned before the SQLite clock passed the stored times")
+	}
 }
