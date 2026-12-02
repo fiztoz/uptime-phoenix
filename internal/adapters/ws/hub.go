@@ -56,6 +56,12 @@ const StatusUnauthorized websocket.StatusCode = 4001
 // Shorten it if that window ever matters more than the extra queries.
 const visibilityTTL = 30 * time.Second
 
+// sessionRevalidationInterval bounds how long an established connection can
+// survive a missed account invalidation. JWT expiry is enforced separately by
+// an exact deadline timer; this interval covers deactivation, deletion, and
+// principal-storage failures even when no access.invalidate event is observed.
+const sessionRevalidationInterval = 30 * time.Second
+
 // clientSendBufSize is the per-client outbound queue.
 //
 // Live events (heartbeats, status.change, stats.update) are drop-on-full so a
@@ -165,6 +171,10 @@ type Client struct {
 	ID     string
 	UserID int64
 	send   chan []byte
+	// sessionChanged wakes the connection's session guard after an account or
+	// access invalidation. It is buffered and coalesced so the EventBus fan-out
+	// path never waits on a database-backed principal check.
+	sessionChanged chan struct{}
 	// closed is set when the socket is gone so fan-out can skip this client.
 	// The send channel is intentionally NOT closed: closing it while listen()
 	// is in send() is a data race (and used to panic the process). send()
@@ -313,6 +323,9 @@ func (h *Hub) listen() {
 				// up every heartbeat behind it (see accessWorker).
 				h.access.ClearCachedPermissions(userID)
 				h.invalidateVisibility()
+				if principalChanged, _ := fields["principal_changed"].(bool); principalChanged {
+					h.requestSessionRevalidation(userID)
+				}
 				h.requestAccessRefresh(userID)
 			}
 		case ev, ok = <-commandCh:
@@ -416,6 +429,23 @@ func (h *Hub) requestAccessRefresh(userID int64) {
 	select {
 	case h.accessTrigger <- struct{}{}:
 	default:
+	}
+}
+
+// requestSessionRevalidation wakes the session guards for one user's clients.
+// The guards perform the repository-backed check outside the EventBus loop.
+func (h *Hub) requestSessionRevalidation(userID int64) {
+	if userID <= 0 {
+		return
+	}
+	for _, client := range h.snapshotClients() {
+		if client.UserID != userID {
+			continue
+		}
+		select {
+		case client.sessionChanged <- struct{}{}:
+		default:
+		}
 	}
 }
 
@@ -851,9 +881,10 @@ func (h *Hub) ActiveConnections() int {
 // exists so tests can construct a client the same way HandleWebSocket does.
 func NewClient(id string, userID int64) *Client {
 	return &Client{
-		ID:     id,
-		UserID: userID,
-		send:   make(chan []byte, clientSendBufSize),
+		ID:             id,
+		UserID:         userID,
+		send:           make(chan []byte, clientSendBufSize),
+		sessionChanged: make(chan struct{}, 1),
 	}
 }
 
@@ -875,7 +906,7 @@ func (h *Hub) HandleWebSocket(ctx context.Context, conn *websocket.Conn, authSvc
 		_ = conn.Close(StatusUnauthorized, "unauthorized")
 		return
 	}
-	userID, err := authSvc.VerifyToken(ctx, jwt)
+	userID, expiresAt, err := authSvc.VerifySession(ctx, jwt)
 	if err != nil {
 		h.log.Warn("ws: invalid JWT in connection", "error", err)
 		_ = conn.Close(StatusUnauthorized, "unauthorized")
@@ -897,7 +928,7 @@ func (h *Hub) HandleWebSocket(ctx context.Context, conn *websocket.Conn, authSvc
 	defer cancel()
 
 	var wg sync.WaitGroup
-	wg.Add(2)
+	wg.Add(3)
 	go func() {
 		defer wg.Done()
 		defer cancel()
@@ -907,6 +938,11 @@ func (h *Hub) HandleWebSocket(ctx context.Context, conn *websocket.Conn, authSvc
 		defer wg.Done()
 		defer cancel()
 		h.readPump(ctx, conn, client)
+	}()
+	go func() {
+		defer wg.Done()
+		defer cancel()
+		h.sessionPump(ctx, conn, client, authSvc, jwt, expiresAt)
 	}()
 
 	h.AddClient(client)
@@ -919,6 +955,46 @@ func (h *Hub) HandleWebSocket(ctx context.Context, conn *websocket.Conn, authSvc
 	h.RemoveClient(client)
 	_ = conn.Close(websocket.StatusNormalClosure, "")
 	h.log.Info("ws client disconnected", "client_id", client.ID, "user_id", userID)
+}
+
+// sessionPump binds an established connection to its JWT deadline and current
+// principal state. Expiry closes at the signed deadline; account/access events
+// trigger an immediate recheck, with periodic checks as a missed-event backstop.
+func (h *Hub) sessionPump(
+	ctx context.Context,
+	conn *websocket.Conn,
+	client *Client,
+	authSvc *services.AuthService,
+	token string,
+	expiresAt time.Time,
+) {
+	expiry := time.NewTimer(time.Until(expiresAt))
+	defer expiry.Stop()
+	revalidate := time.NewTicker(sessionRevalidationInterval)
+	defer revalidate.Stop()
+
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-expiry.C:
+			h.closeUnauthorized(conn, client, "session expired")
+			return
+		case <-revalidate.C:
+		case <-client.sessionChanged:
+		}
+
+		if _, err := authSvc.VerifyToken(ctx, token); err != nil {
+			h.log.Warn("ws: established session is no longer authorized", "client_id", client.ID, "user_id", client.UserID, "error", err)
+			h.closeUnauthorized(conn, client, "unauthorized")
+			return
+		}
+	}
+}
+
+func (h *Hub) closeUnauthorized(conn *websocket.Conn, client *Client, reason string) {
+	client.closed.Store(true)
+	_ = conn.Close(StatusUnauthorized, reason)
 }
 
 // writePump writes messages from the client's send channel to the WebSocket connection.

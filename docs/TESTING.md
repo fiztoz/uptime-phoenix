@@ -172,12 +172,15 @@ The added direct/private/proxied cases exercise that boundary explicitly.
 
 The account-state tests use the same issued token after deactivation/deletion,
 including Bearer, session-cookie, optional-auth and WebSocket admission paths.
+WebSocket lifecycle tests also hold an admitted connection through its signed
+expiry and deactivate a connected user through the production invalidation hook;
+both paths must close with the frontend's unauthorized status.
 SMTP tests cover decoded/native recipient arrays, malformed lists and actual SMTP
 recipients. The local snapshot tests include the credential representation created
 by `MonitorService`, not just the separate `PushToken` field.
 
 ```sh
-go test -race -count=1 ./internal/core/services ./internal/adapters/http/middleware ./internal/adapters/ws ./internal/adapters/notifier ./internal/adapters/probe -run 'AuthSessionRevocation|SessionPrincipalRevocation|RevokedSession|SMTPRecipientValidation|SMTPSender_Send_MultipleRecipients|LocalConfigPushCredential|LocalConfigSMTPRecipientArray|LocalDeliveryChannelComparison|DeliveryConfigReadFailure'
+go test -race -count=1 ./internal/core/services ./internal/adapters/http/middleware ./internal/adapters/ws ./internal/adapters/notifier ./internal/adapters/probe -run 'AuthSessionRevocation|SessionPrincipalRevocation|RevokedSession|ExpiredSession|SMTPRecipientValidation|SMTPSender_Send_MultipleRecipients|LocalConfigPushCredential|LocalConfigSMTPRecipientArray|LocalDeliveryChannelComparison|DeliveryConfigReadFailure'
 
 # Destructive repository fixtures: use ONLY an owned disposable MariaDB database.
 : "${TEST_MARIADB_DSN:?Set an owned disposable MariaDB test database}"
@@ -188,8 +191,8 @@ Require all **32 scenario leaves** (16 SQLite, 16 MariaDB), with no engine skips
 They exercise source creation, capture/refresh, persisted heartbeats, original
 queued identity, harmless changes, recovery, pause/unlink, channel rotation and
 restore, damaged retained ciphertext, decoder refusal and final DB authorization.
-These local regressions do not establish remote-edge compatibility, termination
-of already-open WebSockets, or aggregate-delivery runtime acceptance.
+These local regressions do not establish remote-edge compatibility or
+aggregate-delivery runtime acceptance.
 
 ### TOTP replay protection (#123, migration 090)
 

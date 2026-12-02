@@ -471,20 +471,48 @@ func (s *AuthService) VerifyToken(ctx context.Context, token string) (int64, err
 	if err != nil {
 		return 0, err
 	}
+	if err := s.verifySessionPrincipal(ctx, id); err != nil {
+		return 0, err
+	}
+	return id, nil
+}
+
+// VerifySession validates a session JWT and returns the absolute deadline that
+// a long-lived transport must enforce. It applies the same current-principal
+// check as VerifyToken and rejects authenticators that cannot prove an expiry.
+func (s *AuthService) VerifySession(ctx context.Context, token string) (int64, time.Time, error) {
+	verifier, ok := s.auth.(ports.SessionTokenVerifier)
+	if !ok {
+		return 0, time.Time{}, fmt.Errorf("auth service: verify session expiry: %w", domain.ErrInternal)
+	}
+	id, expiresAt, err := verifier.VerifySessionToken(ctx, token)
+	if err != nil {
+		return 0, time.Time{}, err
+	}
+	if expiresAt.IsZero() || !expiresAt.After(s.clock.Now()) {
+		return 0, time.Time{}, ErrInvalidCredentials
+	}
+	if err := s.verifySessionPrincipal(ctx, id); err != nil {
+		return 0, time.Time{}, err
+	}
+	return id, expiresAt, nil
+}
+
+func (s *AuthService) verifySessionPrincipal(ctx context.Context, id int64) error {
 	if s.users == nil {
-		return 0, domain.ErrInternal
+		return domain.ErrInternal
 	}
 	user, err := s.users.GetByID(ctx, id)
 	if errors.Is(err, ports.ErrNotFound) {
-		return 0, ErrInvalidCredentials
+		return ErrInvalidCredentials
 	}
 	if err != nil {
-		return 0, fmt.Errorf("auth service: verify session principal: %w", err)
+		return fmt.Errorf("auth service: verify session principal: %w", err)
 	}
 	if user == nil || user.ID != id || !user.Active {
-		return 0, ErrInvalidCredentials
+		return ErrInvalidCredentials
 	}
-	return id, nil
+	return nil
 }
 
 // Register creates a new user with the supplied credentials.

@@ -476,11 +476,17 @@ func (s *AccessService) user(ctx context.Context, userID int64) (*domain.User, e
 		return nil, fmt.Errorf("access service: %w: no such user", domain.ErrNotFound)
 	}
 	if cached := s.cachedUser(userID); cached != nil {
+		if !cached.Active {
+			return nil, fmt.Errorf("access service: %w: inactive user", domain.ErrNotFound)
+		}
 		return cached, nil
 	}
 	u, err := s.users.GetByID(ctx, userID)
 	if err != nil {
 		return nil, fmt.Errorf("access service: load user %d: %w", userID, err)
+	}
+	if u == nil || !u.Active {
+		return nil, fmt.Errorf("access service: %w: inactive user", domain.ErrNotFound)
 	}
 	s.storeUser(userID, u)
 	return cloneUser(u), nil
@@ -657,7 +663,7 @@ func (s *AccessService) invalidateScope(userID int64) {
 	s.mu.Lock()
 	delete(s.scopesByUser, userID)
 	s.mu.Unlock()
-	s.publishInvalidation(userID)
+	s.publishInvalidation(userID, false)
 }
 
 func cloneScope(scope visibleScope) visibleScope {
@@ -671,11 +677,13 @@ func cloneScope(scope visibleScope) visibleScope {
 	}
 }
 
-// InvalidateUser drops cached flags and visibility for one user. Call after a
-// user row or grant set changes. TTL still bounds staleness if a caller forgets.
+// InvalidateUser drops cached flags and visibility after a user row changes and
+// marks the distributed invalidation as a principal recheck. Grant mutations use
+// invalidateScope so ordinary permission refreshes do not revalidate sessions.
+// TTLs still bound staleness if a caller forgets.
 func (s *AccessService) InvalidateUser(userID int64) {
 	s.ClearCachedPermissions(userID)
-	s.publishInvalidation(userID)
+	s.publishInvalidation(userID, true)
 }
 
 // ClearCachedPermissions applies a peer invalidation without rebroadcasting it.
@@ -1066,8 +1074,11 @@ func dedupe(ids []int64) []int64 {
 // SetEventBus propagates permission invalidations to all API replicas.
 func (s *AccessService) SetEventBus(bus ports.EventBus) { s.bus = bus }
 
-func (s *AccessService) publishInvalidation(userID int64) {
+func (s *AccessService) publishInvalidation(userID int64, principalChanged bool) {
 	if s.bus != nil {
-		_ = s.bus.Publish(context.Background(), ports.Event{Type: "access.invalidate", Payload: map[string]any{"user_id": userID}})
+		_ = s.bus.Publish(context.Background(), ports.Event{Type: "access.invalidate", Payload: map[string]any{
+			"user_id":           userID,
+			"principal_changed": principalChanged,
+		}})
 	}
 }
