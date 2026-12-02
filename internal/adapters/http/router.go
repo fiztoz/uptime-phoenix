@@ -562,9 +562,9 @@ func NewRouter(
 		escGroup.GET("/:id", escalationHandlers.Get)
 		escGroup.PUT("/:id", escalationHandlers.Update)
 		escGroup.DELETE("/:id", escalationHandlers.Delete)
-		// Reverse listing (policy → monitors/groups). Same gate as List — a
-		// notification manager may see who is assigned. Writes stay admin-only
-		// on the monitor/group assignment routes below.
+		// Reverse listing (policy → monitors/groups). Same gate as List, with
+		// entity references projected through the caller's monitor/group visibility.
+		// Writes stay admin-only on the assignment routes below.
 		escGroup.GET("/:id/assignments", escalationHandlers.ListAssignments)
 
 		monEscGroup := e.Group("/api/monitors/:id/escalation-policy",

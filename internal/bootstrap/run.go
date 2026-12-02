@@ -762,7 +762,7 @@ func Run(cfg Config) error {
 	alertHandlers := handlers.NewAlertHandlers(alertSvc, accessSvc)
 	// The alert list shows each alert's ladder progress. Batched, never per row.
 	alertHandlers.SetEscalationReader(escalationSvc)
-	escalationHandlers := handlers.NewEscalationHandlers(escalationSvc)
+	escalationHandlers := handlers.NewEscalationHandlers(escalationSvc, accessSvc)
 	insightsHandlers := handlers.NewInsightsHandlers(insightsSvc)
 	extensionHandlers := handlers.NewExtensionHandlers(cfg.ExtensionsJSON)
 
