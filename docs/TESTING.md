@@ -91,7 +91,32 @@ failure handling; four OCI-promotion cases verify exact-digest uploads and
 publish-only promotion wiring; two
 fake-Helm cases check the actual chart-publish workflow; four cases check
 standalone binary SBOMs.
-It also runs `scripts/release/test-ci-gate.py`, which exercises exact-SHA CI
+**Independent chart publication:** Keep application tags as `vX.Y.Z`. After
+the chart PR merges and CI passes for that exact commit on `main`, push
+`vchart-X.Y.Z` for the version declared in `charts/uptime-phoenix/Chart.yaml`.
+The Helm-only workflow uses the existing protected `release` environment. It
+publishes no application images or binaries and verifies a real OCI pull against
+the gated archive. For `vchart-0.6.5` it promotes the original GitHub Release
+archive byte-for-byte, without moving `v0.6.5` or creating an app tag.
+Argo CD uses the numeric chart version, not the Git tag.
+
+**Chart-only CI:** A pull request or main push whose entire verified diff is
+inside `charts/uptime-phoenix/` can skip application suites. Changing
+`appVersion`, dependency metadata or vendored charts, application code, CI or
+release tooling selects full CI. Manual CI dispatch is always full. Missing
+history never selects the fast lane. The required `helm` job runs lint and
+the render matrix, installs the base chart in a fresh disposable kind cluster,
+upgrades to the packaged candidate with probe hub enabled and checks API readiness
+before and after. No production context or Secret is used. Mixed chart changes
+run this smoke as well as service CI. To reproduce the smoke locally with a
+running local Docker daemon, kind, kubectl, Helm and jq, run
+`bash scripts/ci-chart-smoke.sh <base-commit-SHA>`.
+An independently versioned chart release can use successful fast-lane evidence
+only from **one main-push CI run on the exact tag commit**. Application releases
+still require every service and MariaDB shard gate. A selected chart must
+actually reach OCI before the GitHub Release can be created.
+
+The tooling gate also runs `scripts/release/test-ci-gate.py`, which exercises exact-SHA CI
 verification, pinned release-source propagation, moved-tag rejection and
 fail-closed publication dependencies using temporary repositories and a fake
 GitHub API. `make helm-validate` runs

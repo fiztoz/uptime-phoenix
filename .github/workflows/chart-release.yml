@@ -1,0 +1,20 @@
+# Independent chart version; the protected release Environment already allows v* tags.
+# Use the same exact-SHA gates, reviewed release jobs and artifact fan-in as app releases.
+name: Helm chart release
+on:
+  push:
+    tags:
+      - "vchart-*"
+
+permissions: {}
+
+jobs:
+  chart:
+    uses: ./.github/workflows/release.yml
+    # Upper bound for the reusable workflow. Actual jobs narrow their own
+    # token; image build/sign jobs are never selected by a vchart-* tag.
+    permissions:
+      actions: read
+      contents: write
+      packages: write
+      id-token: write

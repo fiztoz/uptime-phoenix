@@ -13,8 +13,12 @@ owner="$(printf '%s' "$REPO_OWNER" | tr '[:upper:]' '[:lower:]')"
 
 if [[ "$EVENT_NAME" == "push" ]]; then
   raw="$REF_NAME"
-  version="${raw#v}"
-  tag_name="v${version}"
+  if [[ "$raw" == vchart-* ]]; then
+    version="${raw#vchart-}"
+  else
+    version="${raw#v}"
+  fi
+  tag_name="$raw"
   publish=1
   build_aio=1
   build_split=1
@@ -59,16 +63,18 @@ if ! printf '%s' "$version" | grep -Eq "$VERSION_REGEX"; then
   exit 2
 fi
 
-# Chart.yaml explicitly reserves this version for a chart with an independent
-# appVersion. Never publish images/binaries under a chart-only version.
+# Separate trigger namespaces. A chart publisher never creates an app tag or
+# image, even if the two independently chosen version numbers happen to match.
 app_version="$(python3 scripts/release/chart-app-version.py "$version")"
-if [[ "$app_version" != "$version" ]]; then
-  if [[ "$EVENT_NAME" != push && "${build_aio}${build_split}${build_probe}${build_chart}${build_binaries}" != 00010 ]]; then
-    echo "Chart-only version: select only build_chart, or choose a different application version." >&2
-    exit 2
-  fi
+chart_only_tag=0
+if [[ "$EVENT_NAME" == push && "$tag_name" == vchart-* ]]; then
+  app_version="$(python3 scripts/release/chart-app-version.py "$version" --require-chart-version)"
+  chart_only_tag=1
   build_aio=0; build_split=0; build_probe=0; build_chart=1; build_binaries=0; skip_docker=1
-  echo "Chart-only release: chart ${version}, existing app ${app_version}."
+  echo "Helm-only tag: ${tag_name}, chart ${version}, existing app ${app_version}."
+elif [[ "$publish" == 1 && ( "$app_version" != "$version" || "${build_aio}${build_split}${build_probe}${build_chart}${build_binaries}" == 00010 ) ]]; then
+  echo "For chart-only publication push vchart-${version}, not an application tag." >&2
+  exit 2
 fi
 
 {
@@ -82,4 +88,5 @@ fi
   echo "build_probe=${build_probe}"
   echo "build_chart=${build_chart}"
   echo "build_binaries=${build_binaries}"
+  echo "chart_only_tag=${chart_only_tag}"
 } >> "$GITHUB_OUTPUT"
