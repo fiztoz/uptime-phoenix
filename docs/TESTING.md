@@ -107,8 +107,12 @@ release tooling selects full CI. Manual CI dispatch is always full. Missing
 history never selects the fast lane. The required `helm` job runs lint and
 the render matrix, installs the base chart in a fresh disposable kind cluster,
 upgrades to the packaged candidate with probe hub enabled and checks API readiness
-before and after. No production context or Secret is used. Mixed chart changes
-run this smoke as well as service CI. To reproduce the smoke locally with a
+before and after. Both revisions use the same published application image
+fixture via a test-only override; a new `appVersion` cannot already be in the
+registry when CI gates its release. The package keeps its real `appVersion`.
+Full CI exercises and builds the new application separately. No production
+context or Secret is used. Mixed chart changes run this smoke as well as
+service CI. To reproduce the smoke locally with a
 running local Docker daemon, kind, kubectl, Helm and jq, run
 `bash scripts/ci-chart-smoke.sh <base-commit-SHA>`.
 An independently versioned chart release can use successful fast-lane evidence

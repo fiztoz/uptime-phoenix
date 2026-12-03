@@ -1,4 +1,4 @@
-"""Exercise CI classification against real commit ranges; no cluster or network."""
+"""Exercise CI classification and smoke command wiring without a cluster or network."""
 import importlib.util
 import os
 from pathlib import Path
@@ -7,7 +7,8 @@ import tempfile
 import unittest
 
 
-spec = importlib.util.spec_from_file_location("chartscope", Path(__file__).with_name("ci-chart-scope.py"))
+SCRIPTS = Path(__file__).resolve().parent
+spec = importlib.util.spec_from_file_location("chartscope", SCRIPTS / "ci-chart-scope.py")
 classifier = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(classifier)
 
@@ -69,6 +70,47 @@ class ScopeTest(unittest.TestCase):
 
     def test_manual_dispatch_is_full(self):
         self.assertEqual(classifier.scope("workflow_dispatch", {}), ("full", "", False))
+
+    def test_smoke_does_not_pull_unpublished_candidate_version(self):
+        self.metadata.write_text("version: 9.9.9\nappVersion: 9.9.9\n")
+        here = Path.cwd()
+        tools = here / "bin"
+        tools.mkdir()
+        tool = tools / "fixture"
+        tool.write_text('''#!/bin/sh
+set -eu
+case "${0##*/}:$1" in
+  kind:create) printf 'kind-%s\\n' "$4" > "$SMOKE_CONTEXT" ;;
+  kubectl:config) test "$KUBECONFIG" != /not-for-ci; cat "$SMOKE_CONTEXT" ;;
+  helm:package)
+    grep -Fx 'appVersion: 9.9.9' "$2/Chart.yaml" >/dev/null
+    touch "$4/candidate.tgz" ;;
+  helm:install|helm:upgrade)
+    phase=$1
+    fixture=false
+    while [ "$#" -gt 0 ]; do
+      if [ "$1" = '--set-string' ] && [ "$2" = 'image.tag=0.6.4' ]; then fixture=true; fi
+      shift
+    done
+    "$fixture"  # An unpublished image pull would make Helm wait and fail.
+    printf '%s\\n' "$phase" >> "$SMOKE_CALLS" ;;
+  helm:history) printf '[{"revision":2,"status":"deployed"}]\\n' ;;
+  openssl:rand) touch "$3" ;;
+  jq:*) cat >/dev/null ;;
+esac
+''')
+        tool.chmod(0o700)
+        for name in ("kind", "kubectl", "helm", "openssl", "jq"):
+            (tools / name).symlink_to(tool.name)
+        calls = here / "calls"
+        result = subprocess.run(["bash", str(SCRIPTS / "ci-chart-smoke.sh"), self.base],
+                                env={**os.environ, "PATH": f"{tools}{os.pathsep}{os.environ['PATH']}",
+                                     "KUBECONFIG": "/not-for-ci", "SMOKE_CONTEXT": str(here / "context"),
+                                     "SMOKE_CALLS": str(calls)},
+                                text=True, capture_output=True, timeout=20)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(calls.read_text().splitlines(), ["install", "upgrade"])
+        self.assertIn("appVersion: 9.9.9", self.metadata.read_text())
 
 
 if __name__ == "__main__":
