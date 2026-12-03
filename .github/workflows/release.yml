@@ -140,6 +140,7 @@ jobs:
       build_probe: ${{ steps.meta.outputs.build_probe }}
       build_chart: ${{ steps.meta.outputs.build_chart }}
       build_binaries: ${{ steps.meta.outputs.build_binaries }}
+      chart_only_tag: ${{ steps.meta.outputs.chart_only_tag }}
     steps:
       - name: Checkout release resolver
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -211,6 +212,7 @@ jobs:
       TAG_NAME: ${{ needs.prepare.outputs.tag_name }}
       PUBLISH: ${{ needs.prepare.outputs.publish }}
       EXPECTED_SHA: ${{ needs.prepare.outputs.source_sha }}
+      CHART_ONLY_TAG: ${{ needs.prepare.outputs.chart_only_tag }}
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -264,7 +266,7 @@ jobs:
 
           # Required jobs of the CI workflow (ci.yml). A required job that is
           # missing, pending, skipped, cancelled, or failed blocks publication.
-          required_jobs=(backend frontend e2e mariadb-contract helm docker actionlint repository-race-0 repository-race-1 repository-race-2 repository-race-3 repository-race-4 repository-race-5)
+          required_jobs=(ci-scope backend frontend e2e mariadb-contract helm docker actionlint repository-race-0 repository-race-1 repository-race-2 repository-race-3 repository-race-4 repository-race-5)
 
           api="${GITHUB_API_URL:-https://api.github.com}/repos/${GITHUB_REPOSITORY}/actions"
           runs_json="$(curl -fsS \
@@ -300,8 +302,17 @@ jobs:
               -H "Accept: application/vnd.github+json" \
               -H "X-GitHub-Api-Version: 2022-11-28" \
               "${api}/runs/${run_id}/jobs?filter=latest&per_page=100")"
+            # Only an explicitly independent chart version AND evidence of a
+            # live fast-lane upgrade on this same main-push CI run qualify.
+            # A manual full CI run remains valid. No synthetic service successes.
+            run_jobs=("${required_jobs[@]}")
+            if [[ "${CHART_ONLY_TAG:-0}" == 1 ]] &&
+              jq -e --arg id "$run_id" 'any(.workflow_runs[]?; (.id|tostring)==$id and .event=="push" and .head_branch=="main")' <<<"$runs_json" >/dev/null &&
+              jq -e 'any(.jobs[]?; .name=="helm" and .conclusion=="success" and any(.steps[]?; .name=="Chart-only install and upgrade" and .status=="completed" and .conclusion=="success"))' <<<"$jobs_json" >/dev/null; then
+              run_jobs=(ci-scope helm actionlint)
+            fi
             unmet=""
-            for job in "${required_jobs[@]}"; do
+            for job in "${run_jobs[@]}"; do
               state="$(printf '%s' "${jobs_json}" | jq -r --arg job "${job}" '
                 [.jobs[]? | select(.name == $job)] as $m
                 | if ($m | length) == 0 then "missing"
@@ -331,6 +342,7 @@ jobs:
   dry_binaries:
     name: dry-run / binaries
     needs: prepare
+    if: needs.prepare.outputs.chart_only_tag != '1'
     runs-on: ubuntu-latest
     timeout-minutes: 60
     permissions:
@@ -513,7 +525,8 @@ jobs:
     # on any real failure of the legs.
     if: |
       always() &&
-      needs.dry_binaries.result == 'success' &&
+      needs.prepare.result == 'success' &&
+      (needs.dry_binaries.result == 'success' || (needs.prepare.outputs.chart_only_tag == '1' && needs.dry_binaries.result == 'skipped')) &&
       needs.dry_chart.result == 'success' &&
       (needs.dry_images.result == 'success' || needs.dry_images.result == 'skipped')
     runs-on: ubuntu-latest
@@ -537,6 +550,7 @@ jobs:
       - name: Checkout (for dry-run.sh inventory stage)
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: Download binaries partial
+        if: needs.dry_binaries.result == 'success'
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: dry-binaries-${{ env.VERSION }}
@@ -781,7 +795,11 @@ jobs:
   publish_chart:
     name: publish / chart
     needs: [dry_run, ci_gate]
-    if: needs.dry_run.outputs.publish == '1' && needs.dry_run.outputs.build_chart == '1'
+    # An intentionally skipped dry-run ancestor otherwise propagates an implicit
+    # success() skip to this job even when both direct gates passed.
+    if: >-
+      !cancelled() && needs.dry_run.result == 'success' && needs.ci_gate.result == 'success' &&
+      needs.dry_run.outputs.publish == '1' && needs.dry_run.outputs.build_chart == '1'
     runs-on: ubuntu-latest
     timeout-minutes: 30
     environment: release
@@ -878,10 +896,14 @@ jobs:
       needs.ci_gate.result == 'success' &&
       needs.dry_run.result == 'success' &&
       needs.dry_run.outputs.publish == '1' &&
-      needs.publish_aio.result != 'failure' && needs.publish_aio.result != 'cancelled' &&
-      needs.publish_split.result != 'failure' && needs.publish_split.result != 'cancelled' &&
-      needs.publish_probe.result != 'failure' && needs.publish_probe.result != 'cancelled' &&
-      needs.publish_chart.result != 'failure' && needs.publish_chart.result != 'cancelled'
+      ((needs.dry_run.outputs.build_aio == '1' && needs.publish_aio.result == 'success') ||
+       (needs.dry_run.outputs.build_aio != '1' && needs.publish_aio.result == 'skipped')) &&
+      ((needs.dry_run.outputs.build_split == '1' && needs.publish_split.result == 'success') ||
+       (needs.dry_run.outputs.build_split != '1' && needs.publish_split.result == 'skipped')) &&
+      ((needs.dry_run.outputs.build_probe == '1' && needs.publish_probe.result == 'success') ||
+       (needs.dry_run.outputs.build_probe != '1' && needs.publish_probe.result == 'skipped')) &&
+      ((needs.dry_run.outputs.build_chart == '1' && needs.publish_chart.result == 'success') ||
+       (needs.dry_run.outputs.build_chart != '1' && needs.publish_chart.result == 'skipped'))
     runs-on: ubuntu-latest
     timeout-minutes: 30
     environment: release

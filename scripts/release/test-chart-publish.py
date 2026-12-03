@@ -40,11 +40,11 @@ def main():
                                 "GITHUB_OUTPUT": str(outputs)})
             values = dict(line.split("=", 1) for line in outputs.read_text().splitlines())
             return [values[k] for k in ("publish", "build_chart", "build_binaries", "build_aio",
-                                        "build_split", "build_probe", "skip_docker")]
+                                        "build_split", "build_probe", "skip_docker", "chart_only_tag")]
 
-        if selection("v0.5.0-rc.1") != ["1", "1", "0", "0", "0", "0", "1"]:
+        if selection("v0.5.0-rc.1") != ["1", "1", "0", "0", "0", "0", "1", "1"]:
             raise SystemExit("independently versioned chart tag must select ONLY the chart")
-        if selection("v0.5.1") != ["1", "1", "1", "1", "1", "1", "0"]:
+        if selection("v0.5.1") != ["1", "1", "1", "1", "1", "1", "0", "0"]:
             raise SystemExit("ordinary application tag must retain full publication")
         fake_bin = temporary / "bin"
         fake_bin.mkdir()

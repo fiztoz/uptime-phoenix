@@ -22,8 +22,26 @@ permissions:
   contents: read
 
 jobs:
+  scope:
+    name: ci-scope
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      lane: ${{ steps.diff.outputs.lane }}
+      base: ${{ steps.diff.outputs.base }}
+      smoke: ${{ steps.diff.outputs.smoke }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - id: diff
+        run: python3 -B scripts/ci-chart-scope.py
+
   backend:
     name: backend
+    needs: scope
+    if: needs.scope.outputs.lane == 'full'
     runs-on: ubuntu-latest
     timeout-minutes: 60
     steps:
@@ -104,6 +122,8 @@ jobs:
 
   frontend:
     name: frontend
+    needs: scope
+    if: needs.scope.outputs.lane == 'full'
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
@@ -124,6 +144,8 @@ jobs:
 
   e2e:
     name: e2e
+    needs: scope
+    if: needs.scope.outputs.lane == 'full'
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
@@ -176,6 +198,8 @@ jobs:
 
   repository-race:
     name: repository-race-${{ matrix.shard }}
+    needs: scope
+    if: needs.scope.outputs.lane == 'full'
     runs-on: ubuntu-latest
     timeout-minutes: 50
     strategy:
@@ -255,8 +279,8 @@ jobs:
   # matrix work an explicit failure, never a skipped success-shaped aggregate.
   mariadb-contract:
     name: mariadb-contract
-    needs: repository-race
-    if: always()
+    needs: [scope, repository-race]
+    if: always() && needs.scope.outputs.lane != 'chart'
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
@@ -288,11 +312,23 @@ jobs:
 
   helm:
     name: helm
+    needs: scope
+    if: ${{ !cancelled() }}
     runs-on: ubuntu-latest
-    timeout-minutes: 10
+    timeout-minutes: 25
     steps:
+      - name: Require a verified CI lane
+        env:
+          RESULT: ${{ needs.scope.result }}
+          LANE: ${{ needs.scope.outputs.lane }}
+        run: |
+          test "$RESULT" = success
+          case "$LANE" in full|chart) ;; *) exit 1;; esac
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
       - name: Setup Helm
         uses: azure/setup-helm@2f5e7bc67f1f9972ab16657bb795f36d8f04de0e # v5.1.0
         with:
@@ -303,10 +339,24 @@ jobs:
 
       - name: helm validate (render matrix + in-release MariaDB assertions)
         run: make helm-validate
+      - name: Test chart CI policy
+        run: python3 -B scripts/test-chart-ci.py
+      - name: Chart-only install and upgrade
+        if: needs.scope.outputs.lane == 'chart'
+        env:
+          BASE: ${{ needs.scope.outputs.base }}
+        run: bash scripts/ci-chart-smoke.sh "$BASE"
+      - name: Exercise chart smoke on mixed changes
+        if: needs.scope.outputs.lane == 'full' && needs.scope.outputs.smoke == 'true'
+        env:
+          BASE: ${{ needs.scope.outputs.base }}
+        run: bash scripts/ci-chart-smoke.sh "$BASE"
 
 
   docker:
     name: docker
+    needs: scope
+    if: needs.scope.outputs.lane == 'full'
     runs-on: ubuntu-latest
     timeout-minutes: 45
     # Only this job writes: the type=gha build cache needs actions: write.

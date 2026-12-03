@@ -62,7 +62,9 @@ fi
 # Chart.yaml explicitly reserves this version for a chart with an independent
 # appVersion. Never publish images/binaries under a chart-only version.
 app_version="$(python3 scripts/release/chart-app-version.py "$version")"
+chart_only_tag=0
 if [[ "$app_version" != "$version" ]]; then
+  chart_only_tag=1
   if [[ "$EVENT_NAME" != push && "${build_aio}${build_split}${build_probe}${build_chart}${build_binaries}" != 00010 ]]; then
     echo "Chart-only version: select only build_chart, or choose a different application version." >&2
     exit 2
@@ -82,4 +84,5 @@ fi
   echo "build_probe=${build_probe}"
   echo "build_chart=${build_chart}"
   echo "build_binaries=${build_binaries}"
+  echo "chart_only_tag=${chart_only_tag}"
 } >> "$GITHUB_OUTPUT"
