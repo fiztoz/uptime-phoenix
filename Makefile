@@ -312,6 +312,7 @@ release-image-gate: ## Verify image/chart operations and local image corresponde
 	python3 scripts/release/test-chart-publish.py
 	python3 scripts/release/test-binary-sboms.py
 	python3 scripts/release/test-promote-oci-image.py
+	python3 scripts/release/test-recover-v0.6.6.py
 	python3 scripts/release/test-ci-gate.py
 
 .PHONY: build-docker

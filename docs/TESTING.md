@@ -117,8 +117,24 @@ running local Docker daemon, kind, kubectl, Helm and jq, run
 `bash scripts/ci-chart-smoke.sh <base-commit-SHA>`.
 An independently versioned chart release can use successful fast-lane evidence
 only from **one main-push CI run on the exact tag commit**. Application releases
-still require every service and MariaDB shard gate. A selected chart must
-actually reach OCI before the GitHub Release can be created.
+still require every service and MariaDB shard gate. App releases publish the
+selected images before exposing a chart that references them. A selected chart
+must actually reach OCI before the GitHub Release can be created.
+
+Image publication copies the gated OCI layout with SHA-pinned ORAS and checks
+each destination digest, both platform binaries, and then signs the index.
+The offline promoter gate covers wrapped and flat BuildKit indexes and rejects
+conflicting versioned tags. To exercise real registry transport, provide an
+installed OCI Distribution `registry` binary via
+`PHOENIX_TEST_OCI_REGISTRY_BIN` when running `python3 scripts/release/test-promote-oci-image.py`;
+the test starts an isolated registry bound only to loopback.
+
+The one-time `vrecover-0.6.6` workflow uses the existing protected release
+environment. It requires full main CI on the recovery commit, verifies the
+original release tag and retained gated artifact ZIP hash, and checks that the
+OCI chart matches that artifact. It publishes the five missing versioned image
+tags and attaches the original assets to `v0.6.6`. It does not push a chart,
+move either Git tag, rebuild artifacts, or update image `latest` aliases.
 
 The tooling gate also runs `scripts/release/test-ci-gate.py`, which exercises exact-SHA CI
 verification, pinned release-source propagation, moved-tag rejection and

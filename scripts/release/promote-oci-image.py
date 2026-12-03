@@ -4,17 +4,13 @@
 from __future__ import annotations
 
 import argparse
-import base64
 import hashlib
 import json
-import os
 from pathlib import Path, PurePosixPath
 import re
+import subprocess
 import tarfile
 import tempfile
-from urllib.error import HTTPError
-from urllib.parse import parse_qsl, quote, urlencode, urljoin, urlparse, urlunparse
-from urllib.request import Request, urlopen
 
 
 DIGEST = re.compile(r"sha256:[0-9a-f]{64}")
@@ -77,7 +73,9 @@ class OCIArchive:
 
     def __init__(self, archive: Path, expected_digest: str):
         self.temporary = tempfile.TemporaryDirectory(prefix="phoenix-oci-promote-")
-        destination = Path(self.temporary.name)
+        self.layout = Path(self.temporary.name)
+        blob_dir = self.layout / "blobs" / "sha256"
+        blob_dir.mkdir(parents=True)
         self.blobs: dict[str, Path] = {}
         metadata: dict[str, bytes] = {}
         seen: set[str] = set()
@@ -113,7 +111,7 @@ class OCIArchive:
                     if stream is None:
                         raise PromotionError("OCI archive member unavailable")
                     if blob_match:
-                        target = destination / blob_match.group(1)
+                        target = blob_dir / blob_match.group(1)
                         hasher = hashlib.sha256()
                         with stream, target.open("wb") as output:
                             while chunk := stream.read(1024 * 1024):
@@ -142,7 +140,7 @@ class OCIArchive:
                   and index.get("mediaType") in INDEX_TYPES):
                 # BuildKit may make index.json itself the exported multi-platform
                 # root instead of wrapping it in another layout descriptor.
-                root_path = destination / "layout-index-root"
+                root_path = blob_dir / expected_digest.removeprefix("sha256:")
                 root_path.write_bytes(index_bytes)
                 self.blobs[expected_digest] = root_path
                 self.root = {"digest": expected_digest, "size": len(index_bytes),
@@ -150,6 +148,11 @@ class OCIArchive:
             else:
                 raise PromotionError("gated digest is not the unique OCI layout root")
             checked_descriptor(self.root, self.blobs)
+            # Synthesize only the layout selector. Every copied object,
+            # including a flattened BuildKit root, stays byte-for-byte identical.
+            (self.layout / "oci-layout").write_bytes(metadata["oci-layout"])
+            (self.layout / "index.json").write_text(
+                json.dumps({"schemaVersion": 2, "manifests": [self.root]}), encoding="utf-8")
         except Exception:
             self.close()
             raise
@@ -164,153 +167,89 @@ class OCIArchive:
         self.close()
 
 
-class Registry:
-    """Minimal OCI Distribution client using release-job credentials."""
-
-    def __init__(self, image: str, username: str, password: str):
-        if "/" not in image or "://" in image:
-            raise PromotionError("image must include registry host and repository")
-        self.host, self.repository = image.split("/", 1)
-        if not self.host or not self.repository or self.repository.endswith("/"):
-            raise PromotionError("invalid destination image")
-        self.base = f"https://{self.host}"
-        self.basic = base64.b64encode(f"{username}:{password}".encode()).decode("ascii")
-        self.bearer: str | None = None
-
-    def _open(self, method: str, url: str, data: bytes | None, headers: dict[str, str]):
-        request_headers = dict(headers)
-        request_headers["Authorization"] = (f"Bearer {self.bearer}" if self.bearer
-                                             else f"Basic {self.basic}")
-        return urlopen(Request(url, data=data, headers=request_headers, method=method), timeout=120)
-
-    def _authenticate(self, challenge: str) -> None:
-        if not challenge.lower().startswith("bearer "):
-            raise PromotionError("registry did not offer bearer authentication")
-        values = dict(re.findall(r'(\w+)="([^"]*)"', challenge[7:]))
-        realm = values.get("realm")
-        if not realm or urlparse(realm).scheme != "https":
-            raise PromotionError("registry returned an unsafe authentication realm")
-        query = dict(parse_qsl(urlparse(realm).query))
-        query["service"] = values.get("service", self.host)
-        query["scope"] = values.get("scope", f"repository:{self.repository}:pull,push")
-        parsed = urlparse(realm)
-        token_url = urlunparse(parsed._replace(query=urlencode(query)))
-        request = Request(token_url, headers={"Authorization": f"Basic {self.basic}"})
-        try:
-            with urlopen(request, timeout=30) as response:
-                payload = strict_json(response.read(JSON_LIMIT + 1))
-        except (HTTPError, OSError) as exc:
-            raise PromotionError("registry authentication failed") from exc
-        token = payload.get("token") or payload.get("access_token")
-        if not isinstance(token, str) or not token:
-            raise PromotionError("registry authentication returned no token")
-        self.bearer = token
-
-    def request(self, method: str, path_or_url: str, data: bytes | None = None,
-                headers: dict[str, str] | None = None, allowed: set[int] | None = None):
-        url = path_or_url if "://" in path_or_url else urljoin(self.base, path_or_url)
-        if urlparse(url).scheme != "https" or urlparse(url).netloc != self.host:
-            raise PromotionError("registry upload redirected outside the trusted host")
-        try:
-            response = self._open(method, url, data, headers or {})
-        except HTTPError as exc:
-            if exc.code != 401:
-                if allowed and exc.code in allowed:
-                    return exc
-                raise PromotionError(f"registry {method} failed with HTTP {exc.code}") from exc
-            self._authenticate(exc.headers.get("WWW-Authenticate", ""))
-            try:
-                response = self._open(method, url, data, headers or {})
-            except HTTPError as retry:
-                if allowed and retry.code in allowed:
-                    return retry
-                raise PromotionError(f"registry {method} failed with HTTP {retry.code}") from retry
-        if allowed and response.status not in allowed:
-            response.close()
-            raise PromotionError(f"registry {method} returned HTTP {response.status}")
-        return response
-
-    def ensure_blob(self, digest: str, path: Path) -> None:
-        blob_path = f"/v2/{self.repository}/blobs/{quote(digest, safe=':')}"
-        response = self.request("HEAD", blob_path, allowed={200, 404})
-        status = response.code
-        response.close()
-        if status == 200:
-            return
-        start = self.request("POST", f"/v2/{self.repository}/blobs/uploads/",
-                             data=b"", allowed={202})
-        location = start.headers.get("Location", "")
-        start.close()
-        if not location:
-            raise PromotionError("registry omitted blob upload location")
-        upload_url = urljoin(self.base, location)
-        data = path.read_bytes()
-        patch = self.request("PATCH", upload_url, data=data,
-                             headers={"Content-Type": "application/octet-stream"}, allowed={202})
-        location = patch.headers.get("Location", location)
-        patch.close()
-        parsed = urlparse(urljoin(self.base, location))
-        query = parse_qsl(parsed.query, keep_blank_values=True)
-        query.append(("digest", digest))
-        finish_url = urlunparse(parsed._replace(query=urlencode(query)))
-        finish = self.request("PUT", finish_url, data=b"", allowed={201})
-        actual = finish.headers.get("Docker-Content-Digest", digest)
-        finish.close()
-        if actual != digest:
-            raise PromotionError("registry changed uploaded blob digest")
-
-    def put_manifest(self, reference: str, body: bytes, media_type: str, digest: str) -> None:
-        path = f"/v2/{self.repository}/manifests/{quote(reference, safe=':')}"
-        response = self.request("PUT", path, data=body, headers={"Content-Type": media_type},
-                                allowed={201})
-        actual = response.headers.get("Docker-Content-Digest", digest)
-        response.close()
-        if actual != digest:
-            raise PromotionError("registry changed promoted manifest digest")
-
-
-def push_descriptor(descriptor: dict, archive: OCIArchive, registry: Registry,
-                    pushed: set[str]) -> None:
+def validate_graph(descriptor: dict, archive: OCIArchive, visited: set[str]) -> None:
+    """Check descriptor sizes and references before making any registry calls."""
     digest, media_type, path = checked_descriptor(descriptor, archive.blobs)
-    if digest in pushed:
+    if digest in visited:
         return
-    # Mark before following subject/index edges so a hostile cyclic graph cannot
-    # recurse forever. Any later failure aborts the one-shot promotion process.
-    pushed.add(digest)
+    visited.add(digest)
     if media_type in INDEX_TYPES:
-        value = strict_json(path.read_bytes())
-        children = value.get("manifests")
+        children = strict_json(path.read_bytes()).get("manifests")
         if not isinstance(children, list):
             raise PromotionError("OCI index has no manifests")
         for child in children:
-            push_descriptor(child, archive, registry, pushed)
+            validate_graph(child, archive, visited)
     elif media_type in MANIFEST_TYPES:
         value = strict_json(path.read_bytes())
-        subject = value.get("subject")
-        if subject is not None:
-            push_descriptor(subject, archive, registry, pushed)
-        config = value.get("config")
+        if value.get("subject") is not None:
+            validate_graph(value["subject"], archive, visited)
         layers = value.get("layers")
         if not isinstance(layers, list):
             raise PromotionError("OCI manifest has no layers")
-        for blob in [config, *layers]:
-            blob_digest, _blob_type, blob_path = checked_descriptor(blob, archive.blobs)
-            registry.ensure_blob(blob_digest, blob_path)
-        registry.put_manifest(digest, path.read_bytes(), media_type, digest)
+        for blob in [value.get("config"), *layers]:
+            checked_descriptor(blob, archive.blobs)
     else:
         raise PromotionError(f"unsupported OCI graph media type {media_type}")
 
 
-def promote(archive: OCIArchive, registry: Registry, expected_digest: str,
+class OrasRegistry:
+    """Use ORAS for Distribution transport, with the runner's registry login."""
+
+    def __init__(self, image: str, *, plain_http: bool = False):
+        if plain_http and not image.startswith("127.0.0.1:"):
+            raise PromotionError("plain HTTP is limited to the loopback test registry")
+        self.image = image
+        self.plain_http = plain_http
+
+    def resolve(self, tag: str) -> str | None:
+        reference = f"{self.image}:{tag}"
+        transport = ["--plain-http"] if self.plain_http else []
+        result = subprocess.run(["oras", "manifest", "fetch", "--descriptor", *transport, reference],
+                                capture_output=True, text=True, timeout=120, check=False)
+        if result.returncode:
+            # Fail closed on auth, transport or unexpected registry errors.
+            absent = {
+                f"Error: {reference}: not found",
+                f'Error response from registry: failed to find "{reference}": {reference}: not found',
+            }
+            if result.stderr.strip() in absent:
+                return None
+            raise PromotionError(f"cannot verify destination manifest for {reference}")
+        digest = strict_json(result.stdout.encode()).get("digest")
+        if not isinstance(digest, str) or not DIGEST.fullmatch(digest):
+            raise PromotionError(f"registry returned invalid digest for {reference}")
+        return digest
+
+    def copy(self, layout: Path, source_digest: str, tag: str) -> None:
+        reference = f"{self.image}:{tag}"
+        transport = ["--to-plain-http"] if self.plain_http else []
+        result = subprocess.run(["oras", "copy", "--from-oci-layout", "--no-tty", *transport,
+                                 f"{layout}@{source_digest}", reference],
+                                stdout=subprocess.DEVNULL, stderr=subprocess.PIPE,
+                                timeout=1200, check=False)
+        if result.returncode:
+            # Do not print remote response text or authentication details.
+            raise PromotionError(f"ORAS copy failed for {reference}")
+
+
+def promote(archive: OCIArchive, registry: OrasRegistry, expected_digest: str,
             tags: list[str]) -> None:
-    pushed: set[str] = set()
-    push_descriptor(archive.root, archive, registry, pushed)
-    digest, media_type, path = checked_descriptor(archive.root, archive.blobs)
-    if digest != expected_digest:
+    validate_graph(archive.root, archive, set())
+    if archive.root["digest"] != expected_digest:
         raise PromotionError("archive root changed during promotion")
-    body = path.read_bytes()
+
+    # Check versioned tags before writing anything. An exact match is resumable;
+    # a different digest is never overwritten. The only mutable alias explicitly
+    # selected by ordinary releases is latest (never selected by recovery).
+    current = {tag: registry.resolve(tag) for tag in tags}
     for tag in tags:
-        registry.put_manifest(tag, body, media_type, expected_digest)
+        if tag != "latest" and current[tag] not in (None, expected_digest):
+            raise PromotionError(f"versioned destination tag already holds different bytes: {tag}")
+    for tag in tags:
+        if current[tag] != expected_digest:
+            registry.copy(archive.layout, expected_digest, tag)
+        if registry.resolve(tag) != expected_digest:
+            raise PromotionError(f"destination digest differs from the gated archive: {tag}")
 
 
 def main() -> int:
@@ -320,17 +259,15 @@ def main() -> int:
     parser.add_argument("--image", required=True)
     parser.add_argument("--tag", action="append", required=True)
     args = parser.parse_args()
-    username = os.environ.get("REGISTRY_USERNAME", "")
-    password = os.environ.get("REGISTRY_PASSWORD", "")
-    if not username or not password:
-        raise PromotionError("REGISTRY_USERNAME and REGISTRY_PASSWORD are required")
+    if not re.fullmatch(r"ghcr\.io/[a-z0-9][a-z0-9-]*/[a-z0-9][a-z0-9._-]*", args.image):
+        raise PromotionError("destination must be an untagged GHCR image repository")
     expected = args.digest_file.read_text(encoding="ascii").strip()
     if not DIGEST.fullmatch(expected):
         raise PromotionError("invalid gated digest file")
     if any(not TAG.fullmatch(tag) for tag in args.tag) or len(set(args.tag)) != len(args.tag):
         raise PromotionError("invalid or duplicate destination tag")
     with OCIArchive(args.archive, expected) as archive:
-        promote(archive, Registry(args.image, username, password), expected, args.tag)
+        promote(archive, OrasRegistry(args.image), expected, args.tag)
     print(f"Promoted {args.image}@{expected} to {', '.join(args.tag)}")
     return 0
 
