@@ -46,12 +46,13 @@
 	// Remember access code only for the in-memory session so subscribe can
 	// re-verify without re-prompting — never persisted.
 	let unlockedAccessCode = $state('');
+	let feedToken = $state('');
 
-	// Public F3.6 feeds. Protected pages append the in-session access code so a
-	// browser/reader can open them without a separate POST verify step.
+	// Protected subscriptions use the page-scoped capability returned after
+	// unlock. The reusable human access code never enters a URL.
 	let feedQuery = $derived(
-		unlockedAccessCode
-			? `?access_code=${encodeURIComponent(unlockedAccessCode)}`
+		feedToken
+			? `?feed_token=${encodeURIComponent(feedToken)}`
 			: '',
 	);
 	let atomFeedURL = $derived(slug ? `/api/status/${slug}/feed.xml${feedQuery}` : '');
@@ -163,6 +164,7 @@
 			showAccessForm = Boolean(response.status_page.has_access);
 			if (!response.status_page.has_access) {
 				unlockedAccessCode = '';
+				feedToken = '';
 			}
 		} catch {
 			data = null;
@@ -183,9 +185,11 @@
 		verifyingAccess = true;
 		accessError = '';
 		try {
-			data = await statusPagesApi.verifyAccess(currentSlug, accessCode);
+			const response = await statusPagesApi.verifyAccess(currentSlug, accessCode);
+			data = response;
 			showAccessForm = false;
 			unlockedAccessCode = accessCode;
+			feedToken = response.feed_token ?? '';
 			accessCode = '';
 		} catch (error: unknown) {
 			accessError = messageOf(error).includes('access denied')

@@ -358,6 +358,7 @@ type publicStatusView struct {
 	Monitors               []*services.PublicMonitorStatus `json:"monitors"`
 	Incidents              []*services.PublicIncidentView  `json:"incidents"`
 	SubscriptionsAvailable bool                            `json:"subscriptions_available"`
+	FeedToken              string                          `json:"feed_token,omitempty"`
 }
 
 func toPublicStatusView(resp *services.PublicStatusResponse) *publicStatusView {
@@ -366,6 +367,7 @@ func toPublicStatusView(resp *services.PublicStatusResponse) *publicStatusView {
 		Monitors:               resp.Monitors,
 		Incidents:              resp.Incidents,
 		SubscriptionsAvailable: resp.SubscriptionsAvailable,
+		FeedToken:              resp.FeedToken,
 	}
 }
 
@@ -884,6 +886,9 @@ func (h *StatusPageHandlers) ResolveDomain(c echo.Context) error {
 	sp, err := h.svc.ResolveDomain(c.Request().Context(), domainVal)
 	if err != nil {
 		return mapSPError(c, err)
+	}
+	if !sp.Published {
+		return c.JSON(http.StatusNotFound, errorBody("status page not found"))
 	}
 
 	return c.JSON(http.StatusOK, toSPView(sp))

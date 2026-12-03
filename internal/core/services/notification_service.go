@@ -36,8 +36,8 @@ type NotificationService struct {
 }
 
 // SetOutboundTrustResolver decides each delivery's outbound reach from the
-// notification's owner (AccessService). When unset, every delivery gets the
-// restricted tier.
+// notification's owner (AccessService). On-demand test sends also constrain
+// that reach by the initiating actor. When unset, every delivery is restricted.
 func (s *NotificationService) SetOutboundTrustResolver(r OutboundTrustResolver) {
 	s.outboundTrust = r
 }
@@ -428,6 +428,44 @@ func (s *NotificationService) DispatchToNotificationIDs(ctx context.Context, not
 	return errors.Join(errs...)
 }
 
+// EscalationIncludesAckURL reports whether a later escalation step has an
+// active channel configured to carry the public acknowledgement capability.
+func (s *NotificationService) EscalationIncludesAckURL(ctx context.Context, notificationIDs []int64) (bool, error) {
+	if len(notificationIDs) == 0 {
+		return false, nil
+	}
+	if s.appliedReader != nil {
+		applied, err := s.appliedReader.ReadAppliedLocal(ctx)
+		if err != nil {
+			return false, fmt.Errorf("read applied notification configuration: %w", err)
+		}
+		if applied == nil {
+			return false, fmt.Errorf("missing applied notification configuration: %w", ports.ErrConflict)
+		}
+		for _, id := range notificationIDs {
+			for _, n := range applied.Notifications {
+				if n != nil && n.ID == id && n.Active && n.IncludeAckURL {
+					return true, nil
+				}
+			}
+		}
+		return false, nil
+	}
+	for _, id := range notificationIDs {
+		n, err := s.repo.GetByID(ctx, id)
+		if errors.Is(err, ports.ErrNotFound) {
+			continue
+		}
+		if err != nil {
+			return false, err
+		}
+		if n.Active && n.IncludeAckURL {
+			return true, nil
+		}
+	}
+	return false, nil
+}
+
 // NotifyGroup dispatches an alert to the notifications attached to a monitor
 // GROUP, for a transition of that group's own derived status.
 //
@@ -523,8 +561,9 @@ func (s *NotificationService) GetByGroupID(ctx context.Context, groupID int64) (
 	return s.groupNotifRepo.ListNotificationsByGroup(ctx, groupID)
 }
 
-// SendTest dispatches a test alert through the given notification.
-func (s *NotificationService) SendTest(ctx context.Context, n *domain.Notification) error {
+// SendTest dispatches a test alert through the given notification using the
+// more restrictive outbound trust of the initiating actor and its owner.
+func (s *NotificationService) SendTest(ctx context.Context, actorUserID int64, n *domain.Notification) error {
 	sender, ok := s.senders[n.Type]
 	if !ok {
 		return fmt.Errorf("notification service: unknown sender type: %s", n.Type)
@@ -541,7 +580,7 @@ func (s *NotificationService) SendTest(ctx context.Context, n *domain.Notificati
 	if err != nil {
 		return fmt.Errorf("notification service: resolve test template: %w", err)
 	}
-	return sender.Send(notificationSendContext(ctx, s.outboundTrust, n), n.Config, notificationAlert)
+	return sender.Send(notificationTestSendContext(ctx, s.outboundTrust, actorUserID, n), n.Config, notificationAlert)
 }
 
 func (s *NotificationService) validateTemplateAssignment(ctx context.Context, n *domain.Notification) error {

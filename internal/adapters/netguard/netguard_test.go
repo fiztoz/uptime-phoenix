@@ -197,12 +197,11 @@ func TestPolicy_ClientRefusesRedirectToMetadata(t *testing.T) {
 
 // Transport() wraps http.ProxyFromEnvironment with the proxy guard. The
 // stdlib caches the proxy environment once per process, so this drives the
-// same guard with an environment-style proxy function: a restricted owner
-// cannot use the proxy to reach a blocked target (the proxy is never
-// contacted), while an admin owner can, and the proxy itself (on loopback,
-// as an in-cluster egress proxy would be on a private address) is reachable
-// by both tiers.
-func TestTransport_EnvironmentStyleProxyCannotReachBlockedTarget(t *testing.T) {
+// same guard with an environment-style proxy function. Restricted requests
+// can proxy checked IP literals, but never hand DNS names to a remote resolver;
+// the proxy endpoint must independently pass the same policy. Trusted requests
+// retain operator-selected proxy DNS behavior.
+func TestTransport_ProxyPolicyIsAuthoritative(t *testing.T) {
 	var proxyHits atomic.Int32
 	proxySrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		proxyHits.Add(1)
@@ -219,27 +218,70 @@ func TestTransport_EnvironmentStyleProxyCannotReachBlockedTarget(t *testing.T) {
 		}
 		return err
 	}
+	restrictedWithProxy := NewPolicy([]netip.Prefix{netip.MustParsePrefix("127.0.0.1/32")})
 
-	if err := get(NewPolicy(nil), "http://10.255.255.1/"); !errors.Is(err, ErrBlocked) {
+	if err := get(restrictedWithProxy, "http://10.255.255.1/"); !errors.Is(err, ErrBlocked) {
 		t.Fatalf("restricted owner via env proxy: err = %v; want ErrBlocked", err)
 	}
-	if err := get(NewPolicy(nil), "http://internal.invalid/"); !errors.Is(err, ErrBlocked) {
-		t.Fatalf("restricted owner via env proxy, unresolvable name: err = %v; want ErrBlocked", err)
+	for _, target := range []string{
+		"http://example.com/",
+		"http://93.184.216.34./",
+		"http://2130706433/",
+	} {
+		if err := get(restrictedWithProxy, target); !errors.Is(err, ErrBlocked) {
+			t.Errorf("restricted owner via env proxy to %s: err = %v; want ErrBlocked", target, err)
+		}
 	}
 	if n := proxyHits.Load(); n != 0 {
 		t.Fatalf("proxy contacted %d times for blocked targets; want 0", n)
 	}
-	if err := get(NewPolicy(nil), "http://93.184.216.34/"); err != nil {
+	if err := get(NewPolicy(nil), "http://93.184.216.34/"); !errors.Is(err, ErrBlocked) {
+		t.Fatalf("restricted owner via disallowed proxy endpoint: err = %v; want ErrBlocked", err)
+	}
+	if n := proxyHits.Load(); n != 0 {
+		t.Fatalf("disallowed proxy endpoint contacted %d times; want 0", n)
+	}
+	if err := get(restrictedWithProxy, "http://93.184.216.34/"); err != nil {
 		t.Fatalf("restricted owner via env proxy to a public address: %v", err)
 	}
 	if err := get(NewTrustedPolicy(), "http://10.255.255.1/"); err != nil {
 		t.Fatalf("admin owner via env proxy: %v", err)
 	}
+	if err := get(NewTrustedPolicy(), "http://admin-target.invalid/"); err != nil {
+		t.Fatalf("admin owner via env proxy to a proxy-resolved name: %v", err)
+	}
 	if err := get(NewTrustedPolicy(), "http://169.254.169.254/"); !errors.Is(err, ErrBlocked) {
 		t.Fatalf("admin owner via env proxy to metadata: err = %v; want ErrBlocked", err)
 	}
-	if n := proxyHits.Load(); n != 2 {
-		t.Fatalf("proxy contacted %d times; want 2", n)
+	if n := proxyHits.Load(); n != 3 {
+		t.Fatalf("proxy contacted %d times; want 3", n)
+	}
+}
+
+func TestTransport_RestrictedProxyRefusesDNSRedirect(t *testing.T) {
+	var proxyHits atomic.Int32
+	proxySrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		proxyHits.Add(1)
+		http.Redirect(w, r, "http://redirect-target.example/", http.StatusFound)
+	}))
+	defer proxySrv.Close()
+	proxyURL, _ := url.Parse(proxySrv.URL)
+	policy := NewPolicy([]netip.Prefix{netip.MustParsePrefix("127.0.0.1/32")})
+	client := &http.Client{
+		Transport: policy.transportWithProxy(http.ProxyURL(proxyURL)),
+		Timeout:   5 * time.Second,
+	}
+
+	resp, err := client.Get("http://93.184.216.34/")
+	if err == nil {
+		_ = resp.Body.Close()
+		t.Fatal("restricted proxied redirect to a DNS name succeeded; want blocked")
+	}
+	if !errors.Is(err, ErrBlocked) {
+		t.Fatalf("restricted proxied redirect: err = %v; want ErrBlocked", err)
+	}
+	if n := proxyHits.Load(); n != 1 {
+		t.Fatalf("proxy contacted %d times; want only the initial IP-literal request", n)
 	}
 }
 

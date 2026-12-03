@@ -20,8 +20,13 @@
 
 # ─── Stage 1: Frontend assets (same strategy as ./Dockerfile) ────────────────
 ARG USE_PREBUILT_WEB=0
+ARG NODE_BASE_IMAGE=node:22-alpine
+ARG ALPINE_BASE_IMAGE=alpine:3.24
+ARG GO_BASE_IMAGE=golang:1.27.4-alpine
+ARG DISTROLESS_BASE_IMAGE=gcr.io/distroless/static-debian12:nonroot
+ARG NGINX_BASE_IMAGE=nginxinc/nginx-unprivileged:1.31-alpine
 
-FROM node:22-alpine AS web-from-source
+FROM ${NODE_BASE_IMAGE} AS web-from-source
 WORKDIR /app/web
 RUN npm install -g bun@1.3.14
 COPY web/package.json web/bun.lock ./
@@ -29,7 +34,7 @@ RUN bun install --frozen-lockfile
 COPY web/ ./
 RUN npm run build; test -f dist/index.html
 
-FROM alpine:3.24 AS web-from-context
+FROM ${ALPINE_BASE_IMAGE} AS web-from-context
 COPY web/dist /app/web/dist
 RUN test -f /app/web/dist/index.html
 
@@ -40,7 +45,7 @@ FROM web-builder-${USE_PREBUILT_WEB} AS web-builder
 # ─── Stage 2: Build the Go binaries (CGO-free, static) ───────────────────────
 # Run module loading and compilation natively instead of under QEMU. Go still
 # cross-compiles each artifact for the requested TARGETOS/TARGETARCH.
-FROM --platform=$BUILDPLATFORM golang:1.27.4-alpine AS go-builder
+FROM --platform=$BUILDPLATFORM ${GO_BASE_IMAGE} AS go-builder
 
 # Multi-arch: inherit BuildKit's automatic TARGETOS/TARGETARCH. Never give
 # them defaults here: a default replaces the --platform value, so every
@@ -73,7 +78,7 @@ RUN CGO_ENABLED=0 GOOS=${TARGETOS} GOARCH=${TARGETARCH} GOMAXPROCS=2 \
       -o /uptime-phoenix-worker ./cmd/worker
 
 # ─── Target: api ─── HTTP + WebSocket front door (stateless, scale-out) ──────
-FROM gcr.io/distroless/static-debian12:nonroot AS api
+FROM ${DISTROLESS_BASE_IMAGE} AS api
 ARG VERSION=dev
 LABEL org.opencontainers.image.title="Uptime Phoenix API" \
       org.opencontainers.image.source="https://github.com/fiztoz/uptime-phoenix" \
@@ -86,7 +91,7 @@ ENTRYPOINT ["/uptime-phoenix-api"]
 
 # ─── Target: worker ─── scheduler + checkers + notifier (no HTTP port) ───────
 # IANA zones come from time/tzdata in cmd/worker, not from this base image.
-FROM gcr.io/distroless/static-debian12:nonroot AS worker
+FROM ${DISTROLESS_BASE_IMAGE} AS worker
 ARG VERSION=dev
 LABEL org.opencontainers.image.title="Uptime Phoenix Worker" \
       org.opencontainers.image.source="https://github.com/fiztoz/uptime-phoenix" \
@@ -99,7 +104,7 @@ ENTRYPOINT ["/uptime-phoenix-worker"]
 # ─── Target: web ─── nginx serving the SPA + proxying /api and /ws to api ────
 # nginx-unprivileged: runs as uid 101 and listens on 8080, so the web tier
 # never needs root or NET_BIND_SERVICE.
-FROM nginxinc/nginx-unprivileged:1.31-alpine AS web
+FROM ${NGINX_BASE_IMAGE} AS web
 ARG VERSION=dev
 LABEL org.opencontainers.image.title="Uptime Phoenix Web" \
       org.opencontainers.image.source="https://github.com/fiztoz/uptime-phoenix" \

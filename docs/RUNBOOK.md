@@ -361,8 +361,8 @@ and exits with status 1. It changes nothing, so a redeployed older image cannot 
 against a newer schema:
 
 ```text
-database schema is newer than this binary: the database has migration 095_example.up.sql
-applied, but this binary only knows migrations up to 094_example.up.sql. Refusing to start. ...
+database schema is newer than this binary: the database has migration 096_example.up.sql
+applied, but this binary only knows migrations up to 095_example.up.sql. Refusing to start. ...
 ```
 
 The fix is step 3 and 4 above (restore the backup, then redeploy), or deploy the release that
@@ -436,10 +436,12 @@ from the record a client resyncs against.
    restarted for the rest of the soak — only the API is.
 4. Create one fast-interval HTTP monitor (`interval=2`, `retry_interval=2`,
    `max_retries=1`) via `POST /api/monitors` so heartbeats and status changes are dense.
-5. Connect a WebSocket client to `GET /ws?token=<jwt>` using the **same reconnect
-   contract as the real frontend store** (`web/src/lib/stores/ws.svelte.ts`): on close,
-   back off and retry (first attempt after 1s). Log every frame with a wall-clock
-   timestamp and a running sequence number.
+5. Before each connection, send the session JWT as a Bearer credential to
+   `POST /api/auth/ws-session`, retain its `phoenix_ws_session` cookie, and connect
+   to `GET /ws` with that cookie. This is the **same reconnect contract as the real
+   frontend store** (`web/src/lib/stores/ws.svelte.ts`): on close, back off, obtain
+   a fresh cookie, and retry (first attempt after 1s). Log every frame with a
+   wall-clock timestamp and a running sequence number.
 6. Send `SIGTERM` to the API process (graceful shutdown — matches a K8s rolling update)
    while the worker keeps running, then start a new API process on the same port.
 7. After the soak window, fetch `GET /api/monitors/:id/heartbeats` and check the `id`
@@ -627,9 +629,9 @@ The **floor** is refused for every owner and cannot be allowlisted: link-local
 `100.100.100.200`, Azure WireServer `168.63.129.16`, multicast, unspecified, and the
 IPv4-mapped and NAT64 forms of these.
 
-The check runs on the address actually dialled, after DNS resolution, so hostnames that
-resolve inward, DNS rebinding and redirects are covered. Refused checks go DOWN with
-`destination address is not allowed`.
+For direct connections, the check runs on the address actually dialled, after DNS
+resolution, so hostnames that resolve inward, DNS rebinding and redirects are covered.
+Refused checks go DOWN with `destination address is not allowed`.
 
 What is guarded:
 
@@ -639,12 +641,13 @@ What is guarded:
   `resolve_server`), SNMP (the agent socket), and ping (the resolved address is checked
   before any packet is sent).
 - **Notifications:** every HTTP provider and SMTP.
-- **Proxies:** with `HTTP(S)_PROXY` or a monitor proxy, the proxy dials the target, so the
-  target host is resolved and checked **before** the request is handed to the proxy (a
-  name that cannot be resolved locally is refused for non-admin owners). The proxy
-  endpoint itself is dialled with the floor only, so an internal egress proxy keeps
-  working. A rebinding window between that check and the proxy's own lookup remains;
-  the proxy owns egress filtering beyond it.
+- **Proxies:** with `HTTP(S)_PROXY` or a monitor proxy, non-admin-owned requests may use
+  the proxy only when the target is an IP literal. This makes the address checked by
+  Phoenix authoritative for the proxy request instead of trusting a second DNS lookup.
+  The proxy endpoint is checked by the same owner policy; list an internal egress proxy
+  in `OUTBOUND_ALLOWED_CIDRS`. Admin-owned and remote-probe requests retain proxy-side
+  DNS; locally resolvable answers receive a floor pre-check, so their operator-controlled
+  proxy must enforce the same floor against different or unavailable local DNS answers.
 - **Read-back:** for non-admin-owned monitors, JSON-assertion failures name the query and
   the expected value but not the response value, and OAuth2 token errors omit the body.
   Admin-owned monitors keep the (truncated) actual value.
@@ -711,8 +714,9 @@ Common refusals:
 
 ### Dashboard data loads but WebSocket status does not update
 
-1. Inspect the browser's WebSocket handshake. An origin refusal is normally a 403/failed
-   upgrade at `/ws?token=...`.
+1. Inspect the browser's `POST /api/auth/ws-session` and credential-free `/ws`
+   handshake. A rejected session request is normally 401; an origin refusal is
+   normally a 403/failed WebSocket upgrade.
 2. Same-origin is allowed by default. If a reverse proxy or Vite serves the browser from a
    different host/port, add that host pattern to `WS_ALLOWED_ORIGINS` without `http://` or
    `https://`, then restart the API pods.

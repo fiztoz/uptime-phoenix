@@ -5,6 +5,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"sort"
@@ -406,26 +407,28 @@ func (r *notifHGroupLinkRepo) hasLink(groupID, notificationID int64) bool {
 type notifHSender struct {
 	mu    sync.Mutex
 	sends []notifHSendCall
+	err   error
 }
 
 type notifHSendCall struct {
 	Config map[string]any
 	Alert  domain.AlertContext
+	Trust  domain.OutboundTrust
 }
 
 func (s *notifHSender) Type() string { return "webhook" }
 
 func (s *notifHSender) Validate(_ map[string]any) error { return nil }
 
-func (s *notifHSender) Send(_ context.Context, config map[string]any, alert domain.AlertContext) error {
+func (s *notifHSender) Send(ctx context.Context, config map[string]any, alert domain.AlertContext) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	cp := make(map[string]any, len(config))
 	for k, v := range config {
 		cp[k] = v
 	}
-	s.sends = append(s.sends, notifHSendCall{Config: cp, Alert: alert})
-	return nil
+	s.sends = append(s.sends, notifHSendCall{Config: cp, Alert: alert, Trust: domain.OutboundTrustFrom(ctx)})
+	return s.err
 }
 
 // notifHNamedSender registers a further provider type so the service's
@@ -451,6 +454,12 @@ func (s *notifHSender) last() (notifHSendCall, bool) {
 		return notifHSendCall{}, false
 	}
 	return s.sends[len(s.sends)-1], true
+}
+
+func (s *notifHSender) setError(err error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.err = err
 }
 
 // --- Harness --------------------------------------------------------------
@@ -593,6 +602,8 @@ func newNotifHTTPHarness(t *testing.T) *notifHTTPHarness {
 	notifSvc.RegisterSender(notifHNamedSender{typ: "discord"})
 
 	accessSvc := services.NewAccessService(userRepo, permRepo, groupRepo, monitorRepo)
+	accessSvc.SetNotificationRepository(repo)
+	notifSvc.SetOutboundTrustResolver(accessSvc)
 
 	e := echo.New()
 	e.HideBanner = true
@@ -1206,6 +1217,9 @@ func TestNotificationHandlers_Test_InvokesSender(t *testing.T) {
 	if call.Alert.MonitorName != "Test Monitor" {
 		t.Errorf("MonitorName = %q; want Test Monitor (SendTest fixture)", call.Alert.MonitorName)
 	}
+	if call.Trust != domain.OutboundTrustRestricted {
+		t.Errorf("manager test trust = %v; want restricted", call.Trust)
+	}
 
 	// Denial: non-capability user must not fire a real send either.
 	before := h.sender.callCount()
@@ -1216,6 +1230,55 @@ func TestNotificationHandlers_Test_InvokesSender(t *testing.T) {
 	}
 	if h.sender.callCount() != before {
 		t.Errorf("denied Test still invoked sender: count %d → %d", before, h.sender.callCount())
+	}
+}
+
+// TestNotificationHandlers_TestUsesActorOutboundTrust pins the on-demand
+// boundary: a manager may test an admin notification, but cannot borrow its
+// private-network authority; an admin testing the same notification retains it.
+func TestNotificationHandlers_TestUsesActorOutboundTrust(t *testing.T) {
+	h := newNotifHTTPHarness(t)
+	id := h.createNotif(t, h.tokenA, "admin-test-hook")
+	path := "/api/notifications/" + strconv.FormatInt(id, 10) + "/test"
+
+	if rec := h.do(t, http.MethodPost, path, h.tokenB, nil); rec.Code != http.StatusOK {
+		t.Fatalf("manager test = %d; want 200 (%s)", rec.Code, rec.Body.String())
+	}
+	managerCall, ok := h.sender.last()
+	if !ok || managerCall.Trust != domain.OutboundTrustRestricted {
+		t.Fatalf("manager test trust = %v, recorded=%v; want restricted", managerCall.Trust, ok)
+	}
+
+	if rec := h.do(t, http.MethodPost, path, h.tokenA, nil); rec.Code != http.StatusOK {
+		t.Fatalf("admin test = %d; want 200 (%s)", rec.Code, rec.Body.String())
+	}
+	adminCall, ok := h.sender.last()
+	if !ok || adminCall.Trust != domain.OutboundTrustAdmin {
+		t.Fatalf("admin test trust = %v, recorded=%v; want admin", adminCall.Trust, ok)
+	}
+}
+
+// TestNotificationHandlers_TestHidesProviderError pins the client boundary so
+// upstream response bodies, transport details and credentials never enter JSON.
+func TestNotificationHandlers_TestHidesProviderError(t *testing.T) {
+	h := newNotifHTTPHarness(t)
+	id := h.createNotif(t, h.tokenA, "private-error-hook")
+	h.sender.setError(errors.New("webhook: error status 500: private-body secret-token"))
+
+	rec := h.do(t, http.MethodPost,
+		"/api/notifications/"+strconv.FormatInt(id, 10)+"/test", h.tokenB, nil)
+	if rec.Code != http.StatusInternalServerError {
+		t.Fatalf("failed test = %d; want 500 (%s)", rec.Code, rec.Body.String())
+	}
+	var body map[string]string
+	if err := json.Unmarshal(rec.Body.Bytes(), &body); err != nil {
+		t.Fatalf("decode error response: %v", err)
+	}
+	if body["error"] != "test send failed" {
+		t.Fatalf("error = %q; want fixed client message", body["error"])
+	}
+	if strings.Contains(rec.Body.String(), "private-body") || strings.Contains(rec.Body.String(), "secret-token") {
+		t.Fatalf("provider detail leaked in response: %s", rec.Body.String())
 	}
 }
 

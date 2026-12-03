@@ -796,7 +796,7 @@ func (c *DeliveryOutboxConsumer) resolveAckURL(ctx context.Context, delivery dom
 		return ""
 	}
 	alert, err := c.alerts.GetOpenByMonitorID(ctx, delivery.MonitorID)
-	if err == nil && alert != nil && alert.AckToken != "" {
+	if err == nil && alert != nil && alert.AckToken != "" && !alert.AckTokenExpiresAt.IsZero() && c.now().UTC().Before(alert.AckTokenExpiresAt.UTC()) {
 		return strings.TrimRight(c.cfg.PublicURL, "/") + "/ack/" + alert.AckToken
 	}
 	return ""

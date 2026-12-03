@@ -82,6 +82,7 @@ func (s *EdgeRecordingService) Record(ctx context.Context, config *domain.EdgeRe
 	if err != nil {
 		return domain.RegionalObservation{}, err
 	}
+	result.Message = domain.RedactURLCredentialsInText(result.Message, m.Config)
 	at = at.UTC()
 	for attempts := 0; attempts < 3; attempts++ {
 		before, err := s.checks.ReadEdgeEvidence(ctx, m.ID, assignment.Generation)

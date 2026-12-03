@@ -121,6 +121,24 @@ func (r *fakeAlertRepo) GetByAckToken(_ context.Context, token string) (*domain.
 	return nil, ports.ErrNotFound
 }
 
+func (r *fakeAlertRepo) RotateAckToken(_ context.Context, id int64, expectedToken, newToken string, issuedAt time.Time) (*domain.Alert, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	a, ok := r.byID[id]
+	if !ok || a.Status != domain.AlertStatusFiring || a.AckToken != expectedToken {
+		return nil, ports.ErrConflict
+	}
+	for existingID, existing := range r.byID {
+		if existingID != id && existing.AckToken == newToken {
+			return nil, ports.ErrConflict
+		}
+	}
+	a.AckToken = newToken
+	a.AckTokenExpiresAt = issuedAt.UTC().Add(domain.AlertAckTokenLifetime)
+	a.UpdatedAt = issuedAt.UTC()
+	return r.clone(a), nil
+}
+
 func (r *fakeAlertRepo) GetOpenByMonitorID(_ context.Context, monitorID int64) (*domain.Alert, error) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
@@ -255,9 +273,14 @@ func TestAlertService_OpenAckResolve(t *testing.T) {
 func TestAlertService_AcknowledgeByToken(t *testing.T) {
 	repo := newFakeAlertRepo()
 	svc := NewAlertService(repo)
-	a, err := svc.OpenOnDown(context.Background(), &domain.Monitor{ID: 1, Name: "x"}, time.Now().UTC())
+	clock := time.Date(2026, 12, 2, 10, 0, 0, 0, time.UTC)
+	svc.now = func() time.Time { return clock }
+	a, err := svc.OpenOnDown(context.Background(), &domain.Monitor{ID: 1, Name: "x"}, clock)
 	if err != nil {
 		t.Fatal(err)
+	}
+	if want := clock.Add(domain.AlertAckTokenLifetime); !a.AckTokenExpiresAt.Equal(want) {
+		t.Fatalf("ack token expiry = %v; want %v", a.AckTokenExpiresAt, want)
 	}
 	acked, err := svc.AcknowledgeByToken(context.Background(), a.AckToken)
 	if err != nil {
@@ -271,10 +294,53 @@ func TestAlertService_AcknowledgeByToken(t *testing.T) {
 	}
 
 	// After resolve, the token is spent.
-	_ = svc.ResolveOpen(context.Background(), 1, time.Now().UTC())
+	_ = svc.ResolveOpen(context.Background(), 1, clock.Add(time.Hour))
 	_, err = svc.AcknowledgeByToken(context.Background(), a.AckToken)
 	if !errors.Is(err, ports.ErrNotFound) {
 		t.Fatalf("spent token err = %v; want ErrNotFound", err)
+	}
+
+	clock = clock.Add(2 * time.Hour)
+	expiring, err := svc.OpenOnDown(context.Background(), &domain.Monitor{ID: 2, Name: "y"}, clock)
+	if err != nil {
+		t.Fatal(err)
+	}
+	clock = expiring.AckTokenExpiresAt
+	_, expiredErr := svc.AcknowledgeByToken(context.Background(), expiring.AckToken)
+	_, unknownErr := svc.AcknowledgeByToken(context.Background(), "unknown-token")
+	if !errors.Is(expiredErr, ports.ErrNotFound) || !errors.Is(unknownErr, ports.ErrNotFound) {
+		t.Fatalf("expired err = %v, unknown err = %v; want indistinguishable ErrNotFound", expiredErr, unknownErr)
+	}
+	stillOpen, err := repo.GetByID(context.Background(), expiring.ID)
+	if err != nil || stillOpen.Status != domain.AlertStatusFiring {
+		t.Fatalf("expired token changed alert: %+v, %v", stillOpen, err)
+	}
+}
+
+func TestAlertService_RotateAckTokenInvalidatesEarlierLink(t *testing.T) {
+	repo := newFakeAlertRepo()
+	svc := NewAlertService(repo)
+	clock := time.Date(2026, 12, 2, 10, 0, 0, 0, time.UTC)
+	svc.now = func() time.Time { return clock }
+	a, err := svc.OpenOnDown(context.Background(), &domain.Monitor{ID: 1, Name: "api"}, clock)
+	if err != nil {
+		t.Fatal(err)
+	}
+	oldToken := a.AckToken
+	clock = clock.Add(30 * time.Minute)
+	rotated, err := svc.RotateAckToken(context.Background(), a, clock)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if rotated.AckToken == oldToken || !rotated.AckTokenExpiresAt.Equal(clock.Add(domain.AlertAckTokenLifetime)) {
+		t.Fatalf("rotation did not replace token with fresh expiry: %+v", rotated)
+	}
+	if _, err := svc.AcknowledgeByToken(context.Background(), oldToken); !errors.Is(err, ports.ErrNotFound) {
+		t.Fatalf("old token err = %v; want ErrNotFound", err)
+	}
+	acked, err := svc.AcknowledgeByToken(context.Background(), rotated.AckToken)
+	if err != nil || acked.Status != domain.AlertStatusAcked {
+		t.Fatalf("current token acknowledgement = %+v, %v", acked, err)
 	}
 }
 

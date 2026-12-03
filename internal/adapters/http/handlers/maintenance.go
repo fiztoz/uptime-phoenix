@@ -38,6 +38,87 @@ type MaintenanceHandlers struct {
 	access *services.AccessService
 }
 
+// monitorVisibility is the caller's monitor read scope. all is true for admins
+// and can_view_all_monitors holders; otherwise ids/set are the complete
+// allowlist returned by AccessService.
+type monitorVisibility struct {
+	all bool
+	ids []int64
+	set map[int64]struct{}
+}
+
+func (h *MaintenanceHandlers) monitorVisibility(ctx context.Context, userID int64) (monitorVisibility, error) {
+	all, ids, err := h.access.VisibleMonitorIDs(ctx, userID)
+	if err != nil {
+		return monitorVisibility{}, err
+	}
+	visible := monitorVisibility{all: all, ids: ids, set: make(map[int64]struct{}, len(ids))}
+	for _, id := range ids {
+		visible.set[id] = struct{}{}
+	}
+	return visible, nil
+}
+
+// filter removes monitor IDs outside the caller's read scope while preserving
+// repository order. Privileged callers retain the complete collection.
+func (v monitorVisibility) filter(ids []int64) []int64 {
+	if v.all {
+		return ids
+	}
+	out := make([]int64, 0, len(ids))
+	for _, id := range ids {
+		if _, ok := v.set[id]; ok {
+			out = append(out, id)
+		}
+	}
+	return out
+}
+
+// preserveHidden retains existing links outside a scoped editor's visibility.
+// The editor can replace visible links, but cannot learn or accidentally remove
+// hidden ones by submitting the filtered response from the maintenance form.
+func (v monitorVisibility) preserveHidden(current, requested []int64) []int64 {
+	if v.all {
+		return requested
+	}
+	out := append([]int64(nil), requested...)
+	for _, id := range current {
+		if _, visible := v.set[id]; !visible {
+			out = append(out, id)
+		}
+	}
+	return out
+}
+
+type maintenanceReadScope struct {
+	canManage  bool
+	visibility monitorVisibility
+}
+
+func (h *MaintenanceHandlers) maintenanceReadScope(ctx context.Context, userID int64) (maintenanceReadScope, error) {
+	canManage, err := h.access.CanManageMaintenance(ctx, userID)
+	if err != nil {
+		return maintenanceReadScope{}, err
+	}
+	visibility, err := h.monitorVisibility(ctx, userID)
+	if err != nil {
+		return maintenanceReadScope{}, err
+	}
+	return maintenanceReadScope{canManage: canManage, visibility: visibility}, nil
+}
+
+func (s maintenanceReadScope) canViewWindow(monitorIDs []int64) bool {
+	if s.canManage || s.visibility.all {
+		return true
+	}
+	for _, id := range monitorIDs {
+		if _, ok := s.visibility.set[id]; ok {
+			return true
+		}
+	}
+	return false
+}
+
 // NewMaintenanceHandlers creates handlers bound to the supplied services.
 func NewMaintenanceHandlers(svc *services.MaintenanceService, access *services.AccessService) *MaintenanceHandlers {
 	return &MaintenanceHandlers{svc: svc, access: access}
@@ -75,29 +156,25 @@ func (h *MaintenanceHandlers) requireManageMaintenance(c echo.Context) (int64, e
 //
 // On rejection it has already written the 404 response; the returned error must be
 // propagated verbatim by the caller.
-func (h *MaintenanceHandlers) visibleMonitorIDs(c echo.Context, userID int64, requested []int64) ([]int64, error) {
-	if len(requested) == 0 {
-		return nil, nil
-	}
+func (h *MaintenanceHandlers) visibleMonitorIDs(c echo.Context, userID int64, requested []int64) ([]int64, monitorVisibility, error) {
 	if h.access == nil {
-		return nil, c.JSON(http.StatusForbidden, errorBody("access control unavailable"))
+		return nil, monitorVisibility{}, c.JSON(http.StatusForbidden, errorBody("access control unavailable"))
 	}
-	all, visibleIDs, err := h.access.VisibleMonitorIDs(c.Request().Context(), userID)
+	visibility, err := h.monitorVisibility(c.Request().Context(), userID)
 	if err != nil {
-		return nil, mapMaintenanceError(c, err)
+		return nil, monitorVisibility{}, mapMaintenanceError(c, err)
 	}
-	visible := make(map[int64]struct{}, len(visibleIDs))
-	for _, id := range visibleIDs {
-		visible[id] = struct{}{}
+	if len(requested) == 0 {
+		return nil, visibility, nil
 	}
 
 	seen := make(map[int64]struct{}, len(requested))
 	out := make([]int64, 0, len(requested))
 	for _, id := range requested {
-		if _, ok := visible[id]; !all && !ok {
+		if _, ok := visibility.set[id]; !visibility.all && !ok {
 			// Same message whether the monitor is missing or simply not visible to
 			// this caller — never reveal that a monitor they cannot see exists.
-			return nil, c.JSON(http.StatusNotFound, errorBody("monitor not found"))
+			return nil, monitorVisibility{}, c.JSON(http.StatusNotFound, errorBody("monitor not found"))
 		}
 		if _, dup := seen[id]; dup {
 			continue
@@ -105,7 +182,7 @@ func (h *MaintenanceHandlers) visibleMonitorIDs(c echo.Context, userID int64, re
 		seen[id] = struct{}{}
 		out = append(out, id)
 	}
-	return out, nil
+	return out, visibility, nil
 }
 
 // MaintenanceView is the wire shape of domain.MaintenanceWindow.
@@ -166,7 +243,7 @@ func toMaintenanceView(mw *domain.MaintenanceWindow, monitorIDs []int64) *Mainte
 // toMaintenanceViews resolves each window's monitor links. The per-window lookup
 // is an N+1, but a user's window count is small and bounded; if that stops being
 // true, add a batch ListByMaintenanceIDs to the link repo.
-func (h *MaintenanceHandlers) toMaintenanceViews(ctx context.Context, windows []*domain.MaintenanceWindow) []*MaintenanceView {
+func (h *MaintenanceHandlers) toMaintenanceViews(ctx context.Context, windows []*domain.MaintenanceWindow, visibility monitorVisibility) []*MaintenanceView {
 	out := make([]*MaintenanceView, 0, len(windows))
 	for _, w := range windows {
 		ids, err := h.svc.ListMonitorIDs(ctx, w.ID)
@@ -176,7 +253,7 @@ func (h *MaintenanceHandlers) toMaintenanceViews(ctx context.Context, windows []
 			slog.Warn("maintenance: list monitor links failed", "maintenance_id", w.ID, "error", err)
 			ids = nil
 		}
-		out = append(out, toMaintenanceView(w, ids))
+		out = append(out, toMaintenanceView(w, visibility.filter(ids)))
 	}
 	return out
 }
@@ -206,7 +283,7 @@ func (h *MaintenanceHandlers) Create(c echo.Context) error {
 
 	// Validate the monitor set BEFORE creating the window, so a request naming a
 	// monitor the caller cannot see doesn't leave an orphan window behind.
-	monitorIDs, err := h.visibleMonitorIDs(c, userID, req.MonitorIDs)
+	monitorIDs, _, err := h.visibleMonitorIDs(c, userID, req.MonitorIDs)
 	if err != nil {
 		return err
 	}
@@ -250,67 +327,21 @@ func (h *MaintenanceHandlers) List(c echo.Context) error {
 		return c.JSON(http.StatusForbidden, errorBody("access control unavailable"))
 	}
 
-	manage, err := h.canManage(c, userID)
+	scope, err := h.maintenanceReadScope(c.Request().Context(), userID)
 	if err != nil {
 		return mapMaintenanceError(c, err)
 	}
 
 	var windows []*domain.MaintenanceWindow
-	if manage {
+	if scope.canManage || scope.visibility.all {
 		windows, err = h.svc.ListAll(c.Request().Context())
 	} else {
-		all, visibleIDs, vErr := h.access.VisibleMonitorIDs(c.Request().Context(), userID)
-		if vErr != nil {
-			return mapMaintenanceError(c, vErr)
-		}
-		if all {
-			// all=true is admin or can_view_all_monitors. A view-all non-manager
-			// hits this branch; widen rather than silently showing nothing.
-			windows, err = h.svc.ListAll(c.Request().Context())
-		} else {
-			windows, err = h.svc.ListForMonitors(c.Request().Context(), visibleIDs)
-		}
+		windows, err = h.svc.ListForMonitors(c.Request().Context(), scope.visibility.ids)
 	}
 	if err != nil {
 		return mapMaintenanceError(c, err)
 	}
-	return c.JSON(http.StatusOK, h.toMaintenanceViews(c.Request().Context(), windows))
-}
-
-// canViewMaintenance reports whether the caller may READ one window: they can
-// manage maintenance, or the window covers a monitor they can see.
-func (h *MaintenanceHandlers) canViewMaintenance(c echo.Context, userID, maintenanceID int64) (bool, error) {
-	manage, err := h.canManage(c, userID)
-	if err != nil {
-		return false, err
-	}
-	if manage {
-		return true, nil
-	}
-	if h.access == nil {
-		return false, nil
-	}
-	all, visibleIDs, err := h.access.VisibleMonitorIDs(c.Request().Context(), userID)
-	if err != nil {
-		return false, err
-	}
-	if all {
-		return true, nil
-	}
-	linked, err := h.svc.ListMonitorIDs(c.Request().Context(), maintenanceID)
-	if err != nil {
-		return false, err
-	}
-	visible := make(map[int64]bool, len(visibleIDs))
-	for _, id := range visibleIDs {
-		visible[id] = true
-	}
-	for _, id := range linked {
-		if visible[id] {
-			return true, nil
-		}
-	}
-	return false, nil
+	return c.JSON(http.StatusOK, h.toMaintenanceViews(c.Request().Context(), windows, scope.visibility))
 }
 
 // Get handles GET /api/maintenance/:id. 404 (not 403) when the caller may not see
@@ -319,6 +350,9 @@ func (h *MaintenanceHandlers) Get(c echo.Context) error {
 	userID, ok := userIDFromContext(c)
 	if !ok {
 		return unauthenticated(c)
+	}
+	if h.access == nil {
+		return c.JSON(http.StatusForbidden, errorBody("access control unavailable"))
 	}
 	id, err := strconv.ParseInt(c.Param("id"), 10, 64)
 	if err != nil {
@@ -329,18 +363,18 @@ func (h *MaintenanceHandlers) Get(c echo.Context) error {
 	if err != nil {
 		return mapMaintenanceError(c, err)
 	}
-	allowed, err := h.canViewMaintenance(c, userID, id)
+	scope, err := h.maintenanceReadScope(c.Request().Context(), userID)
 	if err != nil {
 		return mapMaintenanceError(c, err)
-	}
-	if !allowed {
-		return c.JSON(http.StatusNotFound, errorBody(errMaintenanceNotFound))
 	}
 	monitorIDs, err := h.svc.ListMonitorIDs(c.Request().Context(), id)
 	if err != nil {
 		return mapMaintenanceError(c, err)
 	}
-	return c.JSON(http.StatusOK, toMaintenanceView(mw, monitorIDs))
+	if !scope.canViewWindow(monitorIDs) {
+		return c.JSON(http.StatusNotFound, errorBody(errMaintenanceNotFound))
+	}
+	return c.JSON(http.StatusOK, toMaintenanceView(mw, scope.visibility.filter(monitorIDs)))
 }
 
 // Update handles PUT /api/maintenance/:id. Requires can_manage_maintenance; the
@@ -376,9 +410,17 @@ func (h *MaintenanceHandlers) Update(c echo.Context) error {
 		return badRequest(c, "invalid request")
 	}
 
-	monitorIDs, err := h.visibleMonitorIDs(c, userID, req.MonitorIDs)
+	monitorIDs, visibility, err := h.visibleMonitorIDs(c, userID, req.MonitorIDs)
 	if err != nil {
 		return err
+	}
+	linkedMonitorIDs := monitorIDs
+	if !visibility.all {
+		currentMonitorIDs, err := h.svc.ListMonitorIDs(c.Request().Context(), id)
+		if err != nil {
+			return mapMaintenanceError(c, err)
+		}
+		linkedMonitorIDs = visibility.preserveHidden(currentMonitorIDs, monitorIDs)
 	}
 
 	mw := &domain.MaintenanceWindow{
@@ -397,12 +439,13 @@ func (h *MaintenanceHandlers) Update(c echo.Context) error {
 	if err := h.svc.Update(c.Request().Context(), mw); err != nil {
 		return mapMaintenanceError(c, err)
 	}
-	// The form always submits the full monitor set, so this is a replace.
-	if err := h.svc.SetMonitors(c.Request().Context(), id, monitorIDs); err != nil {
+	// Replace the caller-visible monitor set while retaining links the caller
+	// cannot see and therefore could not safely resubmit from the edit form.
+	if err := h.svc.SetMonitors(c.Request().Context(), id, linkedMonitorIDs); err != nil {
 		return mapMaintenanceError(c, err)
 	}
 	// Reschedule announcement (best-effort) after links are committed.
-	h.svc.NotifyScheduled(c.Request().Context(), mw, monitorIDs)
+	h.svc.NotifyScheduled(c.Request().Context(), mw, linkedMonitorIDs)
 	return c.JSON(http.StatusOK, toMaintenanceView(mw, monitorIDs))
 }
 
@@ -449,7 +492,7 @@ func (h *MaintenanceHandlers) AssignMonitor(c echo.Context) error {
 		return badRequest(c, "invalid request")
 	}
 	// Attaching a monitor you cannot see would let you suppress its alerts.
-	ids, err := h.visibleMonitorIDs(c, userID, []int64{req.MonitorID})
+	ids, _, err := h.visibleMonitorIDs(c, userID, []int64{req.MonitorID})
 	if err != nil {
 		return err
 	}
@@ -494,6 +537,9 @@ func (h *MaintenanceHandlers) ListMonitors(c echo.Context) error {
 	if !ok {
 		return unauthenticated(c)
 	}
+	if h.access == nil {
+		return c.JSON(http.StatusForbidden, errorBody("access control unavailable"))
+	}
 	id, err := strconv.ParseInt(c.Param("id"), 10, 64)
 	if err != nil {
 		return badRequest(c, "invalid id")
@@ -501,17 +547,18 @@ func (h *MaintenanceHandlers) ListMonitors(c echo.Context) error {
 	if _, err := h.svc.GetByID(c.Request().Context(), id); err != nil {
 		return mapMaintenanceError(c, err)
 	}
-	allowed, err := h.canViewMaintenance(c, userID, id)
+	scope, err := h.maintenanceReadScope(c.Request().Context(), userID)
 	if err != nil {
 		return mapMaintenanceError(c, err)
-	}
-	if !allowed {
-		return c.JSON(http.StatusNotFound, errorBody(errMaintenanceNotFound))
 	}
 	monitorIDs, err := h.svc.ListMonitorIDs(c.Request().Context(), id)
 	if err != nil {
 		return mapMaintenanceError(c, err)
 	}
+	if !scope.canViewWindow(monitorIDs) {
+		return c.JSON(http.StatusNotFound, errorBody(errMaintenanceNotFound))
+	}
+	monitorIDs = scope.visibility.filter(monitorIDs)
 	if monitorIDs == nil {
 		monitorIDs = []int64{}
 	}

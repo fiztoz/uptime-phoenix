@@ -43,7 +43,7 @@ func TestDatabaseDisplayTarget_NeverLeaksCredentials(t *testing.T) {
 	}
 }
 
-func TestMonitorDisplayTarget_StripsURLUserinfo(t *testing.T) {
+func TestMonitorDisplayTarget_StripsURLCredentials(t *testing.T) {
 	t.Parallel()
 	cases := []struct {
 		typ  string
@@ -51,9 +51,12 @@ func TestMonitorDisplayTarget_StripsURLUserinfo(t *testing.T) {
 		want string
 	}{
 		{"http", map[string]any{"url": "https://svc:DO-NOT-LEAK@example.com/health"}, "https://example.com/health"},
+		{"http", map[string]any{"url": "https://example.com/health?token=DO-NOT-LEAK#fragment-secret"}, "https://example.com/health"},
+		{"websocket", map[string]any{"url": "wss://example.com/socket?X-Amz-Signature=DO-NOT-LEAK"}, "wss://example.com/socket"},
 		{"rabbitmq", map[string]any{"url": "amqp://monitor:DO-NOT-LEAK@rabbitmq.internal:5672/%2F"}, "amqp://rabbitmq.internal:5672/%2F"},
 		{"mqtt", map[string]any{"broker": "tcp://u:DO-NOT-LEAK@broker:1883"}, "tcp://broker:1883"},
 		{"http", map[string]any{"url": "https://u:p%zzDO-NOT-LEAK@example.com/x"}, "https://example.com/x"},
+		{"http", map[string]any{"url": "https://example.com/x?token=DO-NOT-LEAK%zz"}, "https://example.com/x"},
 		{"tcp", map[string]any{"hostname": "db.internal"}, "db.internal"},
 		{"http", map[string]any{"url": "https://example.com/a@b"}, "https://example.com/a@b"},
 	}

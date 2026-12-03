@@ -40,9 +40,15 @@
 		/>
 	</div>
 {:else}
+	<!--
+		Extension code is operator supplied and shares Phoenix's Ingress host. Keep
+		it on an opaque sandbox origin: allow-same-origin, top navigation, or popup
+		escape would expose Phoenix DOM/storage again.
+	-->
 	<iframe
 		src={frameSrc}
 		title={extension.title}
+		sandbox="allow-scripts allow-forms allow-modals allow-popups allow-downloads"
 		class="block h-full min-h-0 w-full flex-1 border-0"
 	></iframe>
 {/if}

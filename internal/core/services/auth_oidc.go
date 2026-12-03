@@ -115,13 +115,24 @@ func (s *AuthService) OIDCEnabled() bool {
 	return s.oidc != nil && s.oidc.Enabled()
 }
 
+// OIDCBrowserBinding derives the transaction-specific value that the HTTP
+// adapter stores only in the browser that initiated the OIDC login. The
+// domain-separated HMAC keeps the binding opaque even when state is disclosed
+// in the authorization URL, while remaining stateless across API pods.
+func (s *AuthService) OIDCBrowserBinding(state string) string {
+	mac := hmac.New(sha256.New, []byte(s.oidcPolicy.StateSecret))
+	_, _ = mac.Write([]byte("uptime-phoenix:oidc-browser-binding:v1\x00"))
+	_, _ = mac.Write([]byte(state))
+	return base64.RawURLEncoding.EncodeToString(mac.Sum(nil))
+}
+
 // BeginOIDCLogin mints a signed state (nonce + PKCE code_verifier) and returns
 // the IdP authorize URL with code_challenge (S256).
 func (s *AuthService) BeginOIDCLogin(_ context.Context) (authURL, state string, err error) {
 	if !s.OIDCEnabled() {
 		return "", "", fmt.Errorf("%w", ErrOIDCNotConfigured)
 	}
-	nonce, err := randomToken(32)
+	nonce, err := randomToken()
 	if err != nil {
 		return "", "", fmt.Errorf("auth service: oidc begin: nonce: %w", err)
 	}
@@ -305,7 +316,7 @@ func (s *AuthService) resolveOIDCUser(ctx context.Context, claims *ports.OIDCCla
 
 	username := s.chooseOIDCUsername(ctx, claims)
 	// Random unusable password — local login cannot succeed until an admin sets one.
-	password, err := randomToken(32)
+	password, err := randomToken()
 	if err != nil {
 		return nil, nil, fmt.Errorf("auth service: oidc jit password: %w", err)
 	}
@@ -572,8 +583,8 @@ func (s *AuthService) verifyOIDCState(state string) (*oidcStatePayload, error) {
 	return &p, nil
 }
 
-func randomToken(n int) (string, error) {
-	b := make([]byte, n)
+func randomToken() (string, error) {
+	b := make([]byte, 32)
 	if _, err := rand.Read(b); err != nil {
 		return "", err
 	}
@@ -588,7 +599,7 @@ var pkceUnreserved = regexp.MustCompile(`^[A-Za-z0-9._~-]{43,128}$`)
 // Uses 32 random octets → 43-character base64url string (RFC 7636 recommended).
 func generateCodeVerifier() (string, error) {
 	// 32 octets base64url-encoded without padding → 43 characters.
-	return randomToken(32)
+	return randomToken()
 }
 
 // s256CodeChallenge returns BASE64URL(SHA256(verifier)) without padding (S256).

@@ -249,11 +249,14 @@ func testAlertSourceMigration(t *testing.T, f probeRegistryFixture) {
 	if _, err := f.db.ExecContext(ctx, "DELETE FROM alerts WHERE id = ?", extra.ID); err != nil {
 		t.Fatal(err)
 	}
-	// An old update timestamp exposes database-managed timestamp changes during backfill.
+	// Whole-second creation times give the 095 expiry backfill a known input
+	// on both engines. An old updated_at exposes unintended backfill writes.
+	createdAt := at.Add(-time.Hour)
 	oldUpdatedAt := time.Date(2020, 1, 2, 3, 4, 5, 0, time.UTC)
-	if _, err := f.db.ExecContext(ctx, "UPDATE alerts SET updated_at = ?", oldUpdatedAt); err != nil {
+	if _, err := f.db.ExecContext(ctx, "UPDATE alerts SET created_at = ?, updated_at = ?", createdAt, oldUpdatedAt); err != nil {
 		t.Fatal(err)
 	}
+	a.CreatedAt, b.CreatedAt = createdAt, createdAt
 	a.UpdatedAt, b.UpdatedAt = oldUpdatedAt, oldUpdatedAt
 	// Rehearse a populated 045 -> 046 migration twice. Unpublished source IDs may reset.
 	for range 2 {
@@ -280,6 +283,7 @@ func testAlertSourceMigration(t *testing.T, f probeRegistryFixture) {
 			before := *pair.before
 			before.SourceAlertID, before.TransitionVersion = got.SourceAlertID, 1
 			before.InitialNotifiedAt = got.InitialNotifiedAt
+			before.AckTokenExpiresAt = createdAt.Add(domain.AlertAckTokenLifetime)
 			if !reflect.DeepEqual(got, &before) {
 				typ := reflect.TypeOf(before)
 				oldValue, newValue := reflect.ValueOf(before), reflect.ValueOf(*got)

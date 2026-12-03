@@ -118,7 +118,7 @@ func Run(cfg Config) error {
 	jwtAuth := auth.NewJWTAuthenticator(cfg.JWTSecret, cfg.JWTExpireH, repos.user)
 	totpProvider := auth.NewTOTPProvider(cfg.TOTPIssuer)
 
-	authOpts := []services.AuthServiceOption{}
+	authOpts := []services.AuthServiceOption{services.WithFactorManagementTickets(repos.factorTickets)}
 	webAuthnProvider, waErr := auth.NewWebAuthnProvider(auth.WebAuthnConfig{
 		RPID:          cfg.WebAuthnRPID,
 		RPDisplayName: cfg.WebAuthnRPName,
@@ -227,6 +227,8 @@ func Run(cfg Config) error {
 		repos.heartbeat,
 		passwordHasher,
 	)
+	feedTokenCodec := auth.NewStatusFeedTokenCodec(cfg.JWTSecret)
+	statusPageSvc.SetFeedTokenCodec(feedTokenCodec)
 	// Public status cert expiry surface (Sprint C F2.1 public slice).
 	statusPageSvc.SetTLSInfoRepo(repos.tlsInfo)
 	statusPageSvc.SetIncidentUpdateRepo(repos.incidentUpdate)
@@ -388,6 +390,7 @@ func Run(cfg Config) error {
 	)
 	escalationSvc.SetWorkerID(cfg.WorkerID)
 	escalationSvc.SetAssignmentRepository(repos.probeAssignments)
+	escalationSvc.SetPublicURL(cfg.PublicURL)
 	notifDispatcher.SetEscalationStarter(escalationSvc)
 	alertSvc.SetEscalationCanceller(escalationSvc)
 	heartbeatSvc.SetDispatcher(notifDispatcher)
@@ -648,6 +651,7 @@ func Run(cfg Config) error {
 			)
 			sharded.SetProxyRepo(repos.proxy)
 			sharded.SetOutboundTrustResolver(accessSvc)
+			sharded.SetAccessService(accessSvc)
 			sharded.SetAssignmentRepo(repos.probeAssignments)
 			// Only sharded workers attest: they are the ones enumerable through
 			// monitors.worker_id. A local-mode worker holds no lease, so it has no
@@ -676,6 +680,7 @@ func Run(cfg Config) error {
 			)
 			local.SetProxyRepo(repos.proxy)
 			local.SetOutboundTrustResolver(accessSvc)
+			local.SetAccessService(accessSvc)
 			local.SetAssignmentRepo(repos.probeAssignments)
 			if cfg.ProbeSecretKeyFile != "" {
 				local.SetActivationRepo(repos.probeActivation)
@@ -737,6 +742,7 @@ func Run(cfg Config) error {
 		passwordHasher,
 		cfg.PublicURL,
 	)
+	feedSvc.SetFeedTokenCodec(feedTokenCodec)
 	feedHandlers := handlers.NewFeedHandlers(feedSvc)
 	wsHandlers := handlers.NewWSHandlers(hub, authSvc, handlers.WSConfig{
 		AllowedOriginPatterns:   splitAndTrim(cfg.WSAllowedOrigins),
@@ -762,7 +768,7 @@ func Run(cfg Config) error {
 	alertHandlers := handlers.NewAlertHandlers(alertSvc, accessSvc)
 	// The alert list shows each alert's ladder progress. Batched, never per row.
 	alertHandlers.SetEscalationReader(escalationSvc)
-	escalationHandlers := handlers.NewEscalationHandlers(escalationSvc)
+	escalationHandlers := handlers.NewEscalationHandlers(escalationSvc, accessSvc)
 	insightsHandlers := handlers.NewInsightsHandlers(insightsSvc)
 	extensionHandlers := handlers.NewExtensionHandlers(cfg.ExtensionsJSON)
 
@@ -1037,6 +1043,7 @@ type repoBundle struct {
 	monitorTag             ports.MonitorTagRepository
 	maintMonitor           ports.MaintenanceWindowMonitorRepository
 	webAuthnCred           ports.WebAuthnCredentialRepository
+	factorTickets          ports.FactorManagementTicketRepository
 	userPerm               ports.UserPermissionRepository
 	oidcIdentity           ports.OIDCIdentityRepository
 	configKey              ports.ConfigKeyRepository
@@ -1077,6 +1084,7 @@ func fleetLeaseLookback(cfg Config) time.Duration {
 func wireRepositories(engine string, db *bun.DB) repoBundle {
 	var b repoBundle
 	b.notificationThrottle = repo.NewNotificationThrottleStore(db)
+	b.factorTickets = repo.NewFactorManagementTicketStore(db)
 	b.probeRegistry = repo.NewProbeRegistryStore(db)
 	b.probeDiagnostics = repo.NewProbeDiagnosticsStore(db)
 	b.hubWorkerReadiness = repo.NewHubWorkerReadinessStore(db)

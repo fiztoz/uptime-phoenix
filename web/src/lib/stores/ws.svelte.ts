@@ -8,6 +8,8 @@
  */
 import { dashboardInsights } from "#lib/api/insights.js";
 import { monitorGroupsCatalog } from "#lib/api/monitorGroups.js";
+import { api } from "#lib/api/client.js";
+import { websocketURL } from "#lib/ws-url.js";
 import type { Status } from "#lib/monitor-types.js";
 import {
   createProjectionInvalidator,
@@ -367,12 +369,7 @@ function createWsStore() {
   }
 
   function getWebSocketUrl(): string {
-    if (connectUrl) return connectUrl;
-    const protocol = location.protocol === "https:" ? "wss" : "ws";
-    const base = `${protocol}://${location.host}/ws`;
-    const auth = localStorage.getItem("phoenix_jwt");
-    connectUrl = auth ? `${base}?token=${encodeURIComponent(auth)}` : base;
-    return connectUrl;
+    return websocketURL(location, connectUrl);
   }
 
   /**
@@ -645,9 +642,10 @@ function createWsStore() {
 
   function socketIsLive(): boolean {
     return (
-      ws !== null &&
-      (ws.readyState === WebSocket.OPEN ||
-        ws.readyState === WebSocket.CONNECTING)
+      status === "connecting" ||
+      (ws !== null &&
+        (ws.readyState === WebSocket.OPEN ||
+          ws.readyState === WebSocket.CONNECTING))
     );
   }
 
@@ -719,6 +717,27 @@ function createWsStore() {
     }
   }
 
+  async function openAuthenticatedSocket(
+    wsUrl: string,
+    generation: number,
+  ): Promise<void> {
+    try {
+      // Browsers cannot attach an Authorization header to a WebSocket
+      // handshake. Exchange the existing Bearer-authenticated request for a
+      // short-lived, HttpOnly cookie scoped to /ws, then open the socket.
+      await api.post<void>("/auth/ws-session");
+    } catch {
+      if (generation !== connectGeneration) return;
+      status = "disconnected";
+      lastError = "WebSocket authentication failed";
+      // ApiClient removes rejected sessions and redirects on 401. Retry only
+      // transient failures while the browser still has a session.
+      if (localStorage.getItem("phoenix_jwt")) scheduleReconnect();
+      return;
+    }
+    openSocket(wsUrl, generation);
+  }
+
   function connect(url?: string): void {
     if (url) connectUrl = url;
 
@@ -754,7 +773,7 @@ function createWsStore() {
     // rows when it lands; hydrateMonitorsFromRest also aborts itself once a
     // WS snapshot has won.
     void hydrateMonitorsFromRest();
-    openSocket(wsUrl, generation);
+    void openAuthenticatedSocket(wsUrl, generation);
   }
 
   function disconnect(): void {

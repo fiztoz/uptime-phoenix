@@ -188,9 +188,13 @@ func NewRouter(
 	if authSvc != nil {
 		protectedGroup := e.Group("/api/auth", middleware.AuthMiddleware(authSvc))
 		protectedGroup.GET("/me", authHandlers.Me)
+		protectedGroup.POST("/ws-session", authHandlers.WebSocketSession)
 		protectedGroup.POST("/setup-2fa", authHandlers.Setup2FA)
 		protectedGroup.POST("/enable-2fa", authHandlers.Enable2FA)
 		protectedGroup.POST("/disable-2fa", authHandlers.Disable2FA)
+		protectedGroup.POST("/factor-management/authorize", authHandlers.AuthorizeFactorManagementPassword, signInLimit)
+		protectedGroup.POST("/factor-management/webauthn/begin", authHandlers.FactorManagementPasskeyBegin, authBeginLimit)
+		protectedGroup.POST("/factor-management/webauthn/finish", authHandlers.FactorManagementPasskeyFinish, signInLimit)
 		// Passkey (WebAuthn) registration + management (needs a session).
 		protectedGroup.POST("/webauthn/register/begin", authHandlers.WebAuthnRegisterBegin)
 		protectedGroup.POST("/webauthn/register/finish", authHandlers.WebAuthnRegisterFinish)
@@ -323,9 +327,9 @@ func NewRouter(
 	// K8s extensions catalog. Admins always have access; non-admins need the
 	// view_extensions capability. Empty or unset PHOENIX_EXTENSIONS is []. This
 	// gates Phoenix discovery/launching; the :id/frame redirect is the launch
-	// point the iframe uses (and the only surface that releases an entry's
-	// launch credential). The extension's direct Ingress path must enforce its
-	// own authorization.
+	// point the iframe uses. Phoenix never places an extension credential in
+	// that redirect; the extension's direct Ingress path must enforce its own
+	// authorization.
 	if extensionHandlers != nil && authSvc != nil {
 		e.GET("/api/extensions", extensionHandlers.List, middleware.AuthMiddleware(authSvc), middleware.IssueSessionCookieOnBearer, requireExtensions)
 		e.GET("/api/extensions/:id/frame", extensionHandlers.Frame, middleware.BearerOrSessionCookie(authSvc), requireExtensions)
@@ -529,9 +533,9 @@ func NewRouter(
 		mtGroup.GET("", tagHandlers.ListForMonitor)
 	}
 
-	// Top-level incidents (protected).
+	// Top-level incidents are install-wide and therefore admin-only.
 	if statusPageHandlers != nil && authSvc != nil {
-		e.GET("/api/incidents", statusPageHandlers.ListAllIncidents, middleware.AuthMiddleware(authSvc))
+		e.GET("/api/incidents", statusPageHandlers.ListAllIncidents, middleware.AuthMiddleware(authSvc), requireAdmin)
 	}
 
 	// F2.2 alert lifecycle. List/get/ack are session-scoped (view RBAC in handler).
@@ -562,9 +566,9 @@ func NewRouter(
 		escGroup.GET("/:id", escalationHandlers.Get)
 		escGroup.PUT("/:id", escalationHandlers.Update)
 		escGroup.DELETE("/:id", escalationHandlers.Delete)
-		// Reverse listing (policy → monitors/groups). Same gate as List — a
-		// notification manager may see who is assigned. Writes stay admin-only
-		// on the monitor/group assignment routes below.
+		// Reverse listing (policy → monitors/groups). Same gate as List, with
+		// entity references projected through the caller's monitor/group visibility.
+		// Writes stay admin-only on the assignment routes below.
 		escGroup.GET("/:id/assignments", escalationHandlers.ListAssignments)
 
 		monEscGroup := e.Group("/api/monitors/:id/escalation-policy",
@@ -662,16 +666,16 @@ func NewRouter(
 	}
 
 	// Prometheus metrics (protected by API key middleware).
-	if metricsExporter != nil && apiKeyRepo != nil {
-		m := middleware.APIKeyMiddleware(apiKeyRepo)
+	if metricsExporter != nil && authSvc != nil && apiKeyRepo != nil {
+		m := middleware.APIKeyMiddleware(authSvc, apiKeyRepo)
 		h, _ := metricsExporter.Handler()
 		if hh, ok := h.(http.Handler); ok {
 			e.GET("/metrics", echo.WrapHandler(hh), m)
 		}
 	}
 
-	// WebSocket upgrade endpoint.
-	// Auth is handled inside the WS handler via query param token.
+	// WebSocket upgrade endpoint. The handler authenticates the short-lived,
+	// /ws-scoped HttpOnly cookie issued by POST /api/auth/ws-session.
 	if wsHandlers != nil {
 		e.GET("/ws", wsHandlers.HandleWS)
 	}

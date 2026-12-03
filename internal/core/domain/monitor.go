@@ -70,7 +70,7 @@ func S3DisplayTarget(cfg map[string]any) string {
 	bucket, _ := cfg["bucket"].(string)
 	endpoint, _ := cfg["endpoint"].(string)
 	bucket = strings.TrimSpace(bucket)
-	endpoint = strings.TrimRight(strings.TrimSpace(endpoint), "/")
+	endpoint = strings.TrimRight(stripURLCredentials(strings.TrimSpace(endpoint)), "/")
 	switch {
 	case endpoint != "" && bucket != "":
 		return endpoint + "/" + bucket

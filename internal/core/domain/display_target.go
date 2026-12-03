@@ -26,8 +26,8 @@ var displayTargetKeys = map[string][]string{
 //   - s3 shows endpoint/bucket (S3DisplayTarget);
 //   - database shows host[:port][/database] parsed out of the DSN
 //     (DatabaseDisplayTarget), never the DSN itself;
-//   - every other type shows its configured URL or host with any URL
-//     userinfo removed.
+//   - every other type shows its configured URL or host without URL userinfo,
+//     query parameters, or fragments.
 func MonitorDisplayTarget(monitorType string, cfg map[string]any) string {
 	switch monitorType {
 	case "s3":
@@ -37,10 +37,22 @@ func MonitorDisplayTarget(monitorType string, cfg map[string]any) string {
 	}
 	for _, key := range displayTargetKeys[monitorType] {
 		if v, ok := cfg[key].(string); ok && strings.TrimSpace(v) != "" {
-			return stripURLUserinfo(strings.TrimSpace(v))
+			return stripURLCredentials(strings.TrimSpace(v))
 		}
 	}
 	return ""
+}
+
+// stripURLCredentials returns the public display form of a URL. It shares the
+// config projection's URL recognition and removes every component that may
+// contain credentials instead of showing redaction markers on monitor cards.
+func stripURLCredentials(s string) string {
+	redacted := RedactURLCredentials(s)
+	parts, ok := splitCredentialURL(redacted)
+	if !ok {
+		return stripURLUserinfo(redacted)
+	}
+	return stripURLUserinfo(parts.base)
 }
 
 // stripURLUserinfo removes user:password@ from a scheme://… URL. Anything
@@ -76,7 +88,7 @@ func DatabaseDisplayTarget(cfg map[string]any) string {
 		}
 	}
 	if v, ok := cfg["hostname"].(string); ok {
-		return stripURLUserinfo(strings.TrimSpace(v))
+		return stripURLCredentials(strings.TrimSpace(v))
 	}
 	return ""
 }

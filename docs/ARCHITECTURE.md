@@ -1036,13 +1036,16 @@ still boot and get an empty list. This gate controls Phoenix discovery and
 launching only — the extension's direct Ingress path is not proxied through
 Phoenix and must enforce its own authorization.
 
-Token-guarded extensions: an optional Helm-only `uiToken` per entry (stored in
-the managed Secret with the catalog, never in the catalog response). The admin
-UI iframes `GET /api/extensions/:id/frame` — same auth + capability gates —
-which 302s into `{path}` and, when `uiToken` is set, appends it as the
-`ui_token` query parameter the extension accepts. The extension is expected to
-exchange that one-time hand-off for a session cookie so its internal links and
-form posts stay authenticated.
+Extension `path` values are clean same-origin paths without query strings,
+fragments, backslashes, or parent traversal. Both Helm validation and the
+runtime catalog parser reject unsafe forms before they can reach a redirect.
+
+The admin UI iframes `GET /api/extensions/:id/frame` behind the same auth and
+capability gates; the endpoint redirects only to `{path}` and never includes an
+extension credential. The retired Helm `uiToken` field is rejected because a
+durable shared secret in a browser-visible URL remains usable after Phoenix
+access is revoked. Private extension paths must enforce their own user-aware
+authentication and authorization.
 
 ### Example: HTTP Checker
 
@@ -1203,6 +1206,10 @@ present only for monitor DOWN alerts when `PUBLIC_URL` is configured and the
 channel has `include_ack_url` enabled (off by default). Discord renders it as a
 Link button; other providers append `Acknowledge: …` to the message. Group
 alerts, recovery alerts, and channels with the toggle off leave it empty.
+Every acknowledgement capability expires 24 hours after issuance, independent
+of the outage lifetime. A later escalation step that carries an acknowledgement
+link atomically rotates the token and starts a fresh 24-hour window; unknown,
+replaced, expired, and resolved tokens all return the same not-found response.
 The monitor target shown in sender layouts and `{{ monitor.target }}` is gated
 by the per-link `include_target` flag on `monitor_notification` (on by default).
 Two monitors sharing one channel can therefore differ: setting the link flag off
@@ -1449,13 +1456,18 @@ func (h *Hub) broadcast(event ports.Event) {
 
 ### Client Connection Lifecycle
 
-1. Client opens `wss://host/ws` with JWT in query param or header
-2. Server validates JWT, starts read/write pumps, creates `Client`, adds to `Hub`
-3. Server emits `monitor.list` with full state for rehydration. This frame waits
+1. Client sends its normal Bearer session to `POST /api/auth/ws-session`; the
+   server returns a 60-second, HttpOnly, SameSite cookie scoped to `/ws` and
+   marked Secure under HTTPS
+2. Client opens `wss://host/ws` without URL credentials; the server reads the
+   scoped cookie and validates its JWT through the normal session verifier
+3. Server starts read/write pumps, creates `Client`, and adds it to `Hub`
+4. Server emits `monitor.list` with full state for rehydration. This frame waits
    for a send-buffer slot (it is not drop-on-full). The dashboard also hydrates
    from `GET /api/monitors` so first paint does not depend on that single frame.
-4. Client subscribes to events; Svelte 5 runes update the DOM
-5. On disconnect: client removed from Hub; reconnection logic in frontend retries
+5. Client subscribes to events; Svelte 5 runes update the DOM
+6. On disconnect: client removed from Hub; reconnection obtains a fresh scoped
+   cookie before retrying
 
 ---
 
@@ -1620,9 +1632,36 @@ export const realtime = createWsStore(`${location.protocol === 'https:' ? 'wss' 
 5. **JWT verification:** Protected HTTP middleware and WebSocket admission call
    `AuthService.VerifyToken`, which verifies the JWT and loads its current user.
    Missing or inactive accounts are rejected even if the token has not expired;
-   principal-storage failures fail closed. Account changes affect subsequent
-   authenticated requests/admissions, not already-open WebSocket connections.
+   principal-storage failures fail closed. WebSocket sessions retain the signed
+   expiry and close at that deadline. They also revalidate periodically and when
+   `access.invalidate` reports a user change, so deactivation or deletion closes
+   an already-open connection while ordinary grant changes refresh its snapshot.
 6. **API keys:** `GET /metrics` and external API access use API keys (hashed in DB, shown once at creation)
+
+### Factor-management step-up
+
+An ordinary session may list its passkeys, but it cannot add or delete a
+passkey or set up/rotate TOTP. Before those mutations the client obtains a
+five-minute factor-management ticket through one of two proofs:
+
+- the current password plus a current, replay-protected TOTP code when TOTP is
+  enabled; or
+- a WebAuthn assertion from an already registered passkey.
+
+Tickets use a `phx_fm_` opaque random value and are stored only as SHA-256
+hashes in `factor_management_tickets`. The row is bound to one user and is
+atomically deleted when consumed, so a ticket is purpose-specific, single-use,
+and shared safely by multiple hub replicas. Expired, reused, cross-user, and
+session JWT values are refused. TOTP setup and passkey deletion consume the
+ticket at the mutation boundary; passkey registration consumes it before
+creating the short-lived registration challenge, which then carries that
+authorization through the existing one-use WebAuthn ceremony.
+
+Password, login-assertion, registration, and factor-management WebAuthn
+ceremonies have explicit distinct purposes in server-side challenge state.
+An OIDC-created account with an unusable local password must use an existing
+passkey or have an administrator set a local password before first-factor
+enrollment.
 
 ### TOTP replay protection (#123)
 
@@ -1775,6 +1814,11 @@ export const handle: Handle = async ({ event, resolve }) => {
 - Optional password protection through the `PasswordHasher` port (8–72-byte
   access codes, five verification attempts per client/page per minute; Redis
   shares the limiter across API pods when configured)
+- Protected Atom and iCalendar subscriptions use a purpose-bound, page-scoped
+  feed capability minted only after access-code verification. Feed tokens are
+  bound to the current bcrypt hash, so changing the page code revokes existing
+  subscriptions; human access codes are never accepted from query strings and
+  remain available to capable clients through `X-Access-Code`.
 - Unknown uptime is serialized as `null`; the public UI never converts missing
   observations or repository failures into 100% uptime
 - Custom CSS + footer text

@@ -871,6 +871,10 @@ Fail the render when extensions[] is incomplete, collides, or is not DNS-1123.
 {{- if empty $ext.image }}
 {{- fail (printf "extensions[%d].image is required" $i) }}
 {{- end }}
+{{- $uiToken := $ext.uiToken | default "" | toString | trim -}}
+{{- if ne $uiToken "" }}
+{{- fail (printf "extensions[%d].uiToken is unsupported because durable browser launch credentials are unsafe; remove uiToken and enforce authorization at the extension ingress" $i) }}
+{{- end }}
 {{- $id := $ext.id | toString -}}
 {{- $path := $ext.path | toString -}}
 {{- if or (gt (len $id) 63) (not (regexMatch "^[a-z0-9]([-a-z0-9]*[a-z0-9])?$" $id)) }}
@@ -883,8 +887,8 @@ Fail the render when extensions[] is incomplete, collides, or is not DNS-1123.
 {{- if gt (len $resName) 63 }}
 {{- fail (printf "extensions[%d] resource name %q exceeds 63 characters; shorten id or fullname" $i $resName) }}
 {{- end }}
-{{- if or (eq $path "/") (not (hasPrefix "/" $path)) }}
-{{- fail (printf "extensions[%d].path %q must start with / and must not be empty or /" $i $path) }}
+{{- if or (eq $path "/") (not (hasPrefix "/" $path)) (hasPrefix "//" $path) (contains "?" $path) (contains "#" $path) (contains "\\" $path) (contains ".." $path) }}
+{{- fail (printf "extensions[%d].path %q must be a clean same-origin path (start with one /; no query, fragment, backslash, or ..)" $i $path) }}
 {{- end }}
 {{- if not (empty $ext.icon) }}
 {{- $icon := $ext.icon | toString | trim -}}
@@ -909,11 +913,8 @@ Fail the render when extensions[] is incomplete, collides, or is not DNS-1123.
 {{- end }}
 
 {{/*
-Public catalogue JSON: [{id,title,path,icon(,uiToken)}, …] only. Never image
-or DB credentials. uiToken (optional) is the extension's UI_TOKEN launch
-credential; Phoenix releases it only through the gated /frame redirect and
-never echoes it on GET /api/extensions. The whole catalogue lives in the
-managed Secret because of it. icon defaults to {path}/icon.svg — the plugin
+Public catalogue JSON: [{id,title,path,icon}, …] only. Never image, extension
+credentials, or DB credentials. icon defaults to {path}/icon.svg — the plugin
 image must serve that file.
 Always validates extensions[] first so a bad values file fails the render.
 */}}
@@ -927,9 +928,6 @@ Always validates extensions[] first so a bad values file fails the render.
 {{- $icon = printf "%s/icon.svg" (trimSuffix "/" $path) -}}
 {{- end }}
 {{- $entry := dict "id" (.id | toString) "title" (.title | toString) "path" $path "icon" $icon -}}
-{{- with .uiToken | default "" | toString }}
-{{- $_ := set $entry "uiToken" . -}}
-{{- end }}
 {{- $catalog = append $catalog $entry -}}
 {{- end }}
 {{- $catalog | toJson -}}

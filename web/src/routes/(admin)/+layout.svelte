@@ -48,12 +48,11 @@
 
 	onMount(async () => {
 		themeStore.apply();
-		// Start the realtime pipeline in PARALLEL with /api/auth/me instead of
-		// after it: the JWT is already in localStorage and the monitor snapshot
-		// (what the dashboard/monitors skeletons wait on) should not sit behind
-		// an auth round trip. connect() is a no-op without a token, and a dead
-		// token closes the socket with 4001–4003 → the store clears auth and
-		// redirects to /login, the same outcome as the authChecked gate below.
+		// Start the realtime pipeline in PARALLEL with /api/auth/me. connect()
+		// first obtains the scoped WebSocket cookie with the JWT already in
+		// localStorage, so the monitor snapshot does not wait behind the profile
+		// request. It is a no-op without a token; rejected sessions are cleared
+		// and redirected to /login, matching the authChecked gate below.
 		if (localStorage.getItem('phoenix_jwt')) {
 			realtime.connect();
 		}

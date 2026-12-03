@@ -8,6 +8,7 @@ import (
 	"testing"
 
 	"github.com/fiztoz/uptime-phoenix/internal/core/domain"
+	"github.com/fiztoz/uptime-phoenix/internal/core/ports"
 )
 
 type fakeStatusPagePasswordHasher struct{}
@@ -23,6 +24,22 @@ func (fakeStatusPagePasswordHasher) Verify(hashed, password string) error {
 	return nil
 }
 
+type fakeStatusFeedTokenCodec struct{}
+
+func (fakeStatusFeedTokenCodec) Issue(statusPageID int64, accessHash string) (string, error) {
+	if accessHash == "" {
+		return "", ports.ErrStatusFeedToken
+	}
+	return fmt.Sprintf("feed:%d", statusPageID), nil
+}
+
+func (fakeStatusFeedTokenCodec) Verify(token string, statusPageID int64, accessHash string) error {
+	if accessHash == "" || token != fmt.Sprintf("feed:%d", statusPageID) {
+		return ports.ErrStatusFeedToken
+	}
+	return nil
+}
+
 func TestGetPublicStatus_ProtectedPageRequiresAccessCodeForContent(t *testing.T) {
 	t.Parallel()
 
@@ -30,6 +47,7 @@ func TestGetPublicStatus_ProtectedPageRequiresAccessCodeForContent(t *testing.T)
 	incidentRepo := newFakeIncidentRepo()
 	spMonitorRepo := newFakeSPMonitorRepo()
 	svc := NewStatusPageService(spRepo, incidentRepo, nil, spMonitorRepo, nil, nil, fakeStatusPagePasswordHasher{})
+	svc.SetFeedTokenCodec(fakeStatusFeedTokenCodec{})
 	ctx := context.Background()
 
 	hash, err := svc.SetPassword("correct horse")
@@ -63,6 +81,9 @@ func TestGetPublicStatus_ProtectedPageRequiresAccessCodeForContent(t *testing.T)
 	if len(anonymous.Monitors) != 0 || len(anonymous.Incidents) != 0 {
 		t.Fatalf("anonymous protected payload leaked content: monitors=%d incidents=%d", len(anonymous.Monitors), len(anonymous.Incidents))
 	}
+	if anonymous.FeedToken != "" {
+		t.Fatalf("anonymous protected payload leaked feed token %q", anonymous.FeedToken)
+	}
 
 	if _, err := svc.GetPublicStatusWithAccess(ctx, sp.Slug, "wrong horse"); !errors.Is(err, domain.ErrUnauthorized) {
 		t.Fatalf("wrong access code error = %v, want domain.ErrUnauthorized", err)
@@ -74,6 +95,9 @@ func TestGetPublicStatus_ProtectedPageRequiresAccessCodeForContent(t *testing.T)
 	}
 	if len(verified.Incidents) != 1 || verified.Incidents[0].Title != "Private incident" {
 		t.Fatalf("verified payload incidents = %+v, want private incident", verified.Incidents)
+	}
+	if verified.FeedToken == "" || strings.Contains(verified.FeedToken, "correct horse") {
+		t.Fatalf("verified feed token = %q; want a distinct non-empty capability", verified.FeedToken)
 	}
 }
 

@@ -16,13 +16,13 @@ import (
 	"github.com/fiztoz/uptime-phoenix/internal/core/services"
 )
 
-// jwtCtxKey is the typed context key carrying the JWT passed via the
-// /ws?token=... query parameter. A typed key avoids collisions with other
-// packages that might use a plain string key for the same value.
+// jwtCtxKey is the typed context key carrying the JWT read from the scoped
+// WebSocket session cookie. A typed key avoids collisions with other packages
+// that might use a plain string key for the same value.
 type jwtCtxKey struct{}
 
 // WithJWT returns a context carrying the JWT extracted from the WS upgrade
-// query string, so HandleWebSocket can read it without a shared global.
+// cookie, so HandleWebSocket can read it without a shared global.
 func WithJWT(ctx context.Context, token string) context.Context {
 	return context.WithValue(ctx, jwtCtxKey{}, token)
 }
@@ -55,6 +55,12 @@ const StatusUnauthorized websocket.StatusCode = 4001
 // bus. Worst case, a revoked user keeps receiving events for at most this long.
 // Shorten it if that window ever matters more than the extra queries.
 const visibilityTTL = 30 * time.Second
+
+// sessionRevalidationInterval bounds how long an established connection can
+// survive a missed account invalidation. JWT expiry is enforced separately by
+// an exact deadline timer; this interval covers deactivation, deletion, and
+// principal-storage failures even when no access.invalidate event is observed.
+const sessionRevalidationInterval = 30 * time.Second
 
 // clientSendBufSize is the per-client outbound queue.
 //
@@ -165,6 +171,10 @@ type Client struct {
 	ID     string
 	UserID int64
 	send   chan []byte
+	// sessionChanged wakes the connection's session guard after an account or
+	// access invalidation. It is buffered and coalesced so the EventBus fan-out
+	// path never waits on a database-backed principal check.
+	sessionChanged chan struct{}
 	// closed is set when the socket is gone so fan-out can skip this client.
 	// The send channel is intentionally NOT closed: closing it while listen()
 	// is in send() is a data race (and used to panic the process). send()
@@ -313,6 +323,9 @@ func (h *Hub) listen() {
 				// up every heartbeat behind it (see accessWorker).
 				h.access.ClearCachedPermissions(userID)
 				h.invalidateVisibility()
+				if principalChanged, _ := fields["principal_changed"].(bool); principalChanged {
+					h.requestSessionRevalidation(userID)
+				}
 				h.requestAccessRefresh(userID)
 			}
 		case ev, ok = <-commandCh:
@@ -416,6 +429,23 @@ func (h *Hub) requestAccessRefresh(userID int64) {
 	select {
 	case h.accessTrigger <- struct{}{}:
 	default:
+	}
+}
+
+// requestSessionRevalidation wakes the session guards for one user's clients.
+// The guards perform the repository-backed check outside the EventBus loop.
+func (h *Hub) requestSessionRevalidation(userID int64) {
+	if userID <= 0 {
+		return
+	}
+	for _, client := range h.snapshotClients() {
+		if client.UserID != userID {
+			continue
+		}
+		select {
+		case client.sessionChanged <- struct{}{}:
+		default:
+		}
 	}
 }
 
@@ -851,9 +881,10 @@ func (h *Hub) ActiveConnections() int {
 // exists so tests can construct a client the same way HandleWebSocket does.
 func NewClient(id string, userID int64) *Client {
 	return &Client{
-		ID:     id,
-		UserID: userID,
-		send:   make(chan []byte, clientSendBufSize),
+		ID:             id,
+		UserID:         userID,
+		send:           make(chan []byte, clientSendBufSize),
+		sessionChanged: make(chan struct{}, 1),
 	}
 }
 
@@ -861,21 +892,22 @@ func NewClient(id string, userID int64) *Client {
 func (c *Client) Outbound() <-chan []byte { return c.send }
 
 // HandleWebSocket accepts a WebSocket connection, authenticates it via the
-// JWT on the context (query param, set by the HTTP upgrade handler), creates
-// a Client, and runs read/write pumps until the connection closes.
+// session JWT on the context (read from the scoped HttpOnly cookie by the HTTP
+// upgrade handler), creates a Client, and runs read/write pumps until the
+// connection closes.
 //
 // A missing or invalid JWT closes the socket with StatusUnauthorized (4001)
 // rather than RFC 6455 1008. The dashboard only treats 4001–4003 as logout;
 // 1008 was retried and the UI never received monitor.list.
 func (h *Hub) HandleWebSocket(ctx context.Context, conn *websocket.Conn, authSvc *services.AuthService) {
-	// Extract JWT from query parameter (browsers can't set WS headers).
+	// Extract the session JWT supplied by the HTTP upgrade handler.
 	jwt := JWTFromContext(ctx)
 	if jwt == "" {
 		h.log.Warn("ws: missing JWT in connection")
 		_ = conn.Close(StatusUnauthorized, "unauthorized")
 		return
 	}
-	userID, err := authSvc.VerifyToken(ctx, jwt)
+	userID, expiresAt, err := authSvc.VerifySession(ctx, jwt)
 	if err != nil {
 		h.log.Warn("ws: invalid JWT in connection", "error", err)
 		_ = conn.Close(StatusUnauthorized, "unauthorized")
@@ -897,7 +929,7 @@ func (h *Hub) HandleWebSocket(ctx context.Context, conn *websocket.Conn, authSvc
 	defer cancel()
 
 	var wg sync.WaitGroup
-	wg.Add(2)
+	wg.Add(3)
 	go func() {
 		defer wg.Done()
 		defer cancel()
@@ -907,6 +939,11 @@ func (h *Hub) HandleWebSocket(ctx context.Context, conn *websocket.Conn, authSvc
 		defer wg.Done()
 		defer cancel()
 		h.readPump(ctx, conn, client)
+	}()
+	go func() {
+		defer wg.Done()
+		defer cancel()
+		h.sessionPump(ctx, conn, client, authSvc, jwt, expiresAt)
 	}()
 
 	h.AddClient(client)
@@ -919,6 +956,46 @@ func (h *Hub) HandleWebSocket(ctx context.Context, conn *websocket.Conn, authSvc
 	h.RemoveClient(client)
 	_ = conn.Close(websocket.StatusNormalClosure, "")
 	h.log.Info("ws client disconnected", "client_id", client.ID, "user_id", userID)
+}
+
+// sessionPump binds an established connection to its JWT deadline and current
+// principal state. Expiry closes at the signed deadline; account/access events
+// trigger an immediate recheck, with periodic checks as a missed-event backstop.
+func (h *Hub) sessionPump(
+	ctx context.Context,
+	conn *websocket.Conn,
+	client *Client,
+	authSvc *services.AuthService,
+	token string,
+	expiresAt time.Time,
+) {
+	expiry := time.NewTimer(time.Until(expiresAt))
+	defer expiry.Stop()
+	revalidate := time.NewTicker(sessionRevalidationInterval)
+	defer revalidate.Stop()
+
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-expiry.C:
+			h.closeUnauthorized(conn, client, "session expired")
+			return
+		case <-revalidate.C:
+		case <-client.sessionChanged:
+		}
+
+		if _, err := authSvc.VerifyToken(ctx, token); err != nil {
+			h.log.Warn("ws: established session is no longer authorized", "client_id", client.ID, "user_id", client.UserID, "error", err)
+			h.closeUnauthorized(conn, client, "unauthorized")
+			return
+		}
+	}
+}
+
+func (h *Hub) closeUnauthorized(conn *websocket.Conn, client *Client, reason string) {
+	client.closed.Store(true)
+	_ = conn.Close(StatusUnauthorized, reason)
 }
 
 // writePump writes messages from the client's send channel to the WebSocket connection.

@@ -303,6 +303,40 @@ func TestUserHandlers_APIKeyAuth_WriteScope_Success(t *testing.T) {
 	}
 }
 
+// TestUserHandlers_APIKeyAuth_InactiveAdminCannotReactivate verifies that
+// deactivation revokes an administrator's existing API key before the update
+// handler can use that credential to reactivate the account.
+func TestUserHandlers_APIKeyAuth_InactiveAdminCannotReactivate(t *testing.T) {
+	h := newUserHarness(t)
+	adminID, _ := h.bootstrapAdmin(t)
+
+	ctx := context.Background()
+	plaintext, _, err := h.svc.CreateAPIKey(ctx, adminID, "stale admin key", []string{"write"}, nil)
+	if err != nil {
+		t.Fatalf("CreateAPIKey: %v", err)
+	}
+	inactive := false
+	if _, err := h.svc.UpdateUser(ctx, adminID, nil, &inactive, nil, nil, nil, services.CapabilityUpdate{}); err != nil {
+		t.Fatalf("deactivate admin: %v", err)
+	}
+
+	rec := h.doWithHeaders(t, http.MethodPut, "/api/users/"+strconv.FormatInt(adminID, 10), map[string]any{
+		"active": true,
+	}, map[string]string{
+		"Authorization": "ApiKey " + plaintext,
+	})
+	if rec.Code != http.StatusUnauthorized {
+		t.Fatalf("status = %d; want 401; body=%s", rec.Code, rec.Body.String())
+	}
+	admin, err := h.svc.GetUser(ctx, adminID)
+	if err != nil {
+		t.Fatalf("GetUser: %v", err)
+	}
+	if admin.Active {
+		t.Fatal("inactive admin reactivated itself with a stale API key")
+	}
+}
+
 // TestUserHandlers_APIKeyAuth_MissingScope verifies an API key without the
 // "write" scope is rejected (falls through to the generic 401, since the
 // credential itself is valid but does not satisfy the scope requirement).

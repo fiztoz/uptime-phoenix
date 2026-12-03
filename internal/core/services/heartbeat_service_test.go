@@ -5,6 +5,7 @@ import (
 	"errors"
 	"math"
 	"strconv"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -769,6 +770,28 @@ func TestHeartbeatService_Record_WritesLocalRegionalState(t *testing.T) {
 	state, err := regional.GetState(context.Background(), 9, domain.LocalProbeID)
 	if err != nil || state.Status != domain.StatusDown || state.Seq != 2 {
 		t.Fatalf("state: %+v %v", state, err)
+	}
+}
+
+func TestHeartbeatService_Record_RedactsURLCredentialsFromMessage(t *testing.T) {
+	repo := newFakeHeartbeatRepo()
+	svc := NewHeartbeatService(repo, newFakeBus())
+	target := "https://example.com/health?api_key=query-secret#fragment-secret"
+	monitor := &domain.Monitor{ID: 10, Type: "http", Config: map[string]any{"url": target}}
+	result := ports.CheckResult{Status: domain.StatusDown, Message: `request failed for ` + target + `: timeout`}
+
+	if err := svc.Record(context.Background(), monitor, result); err != nil {
+		t.Fatalf("Record: %v", err)
+	}
+	latest, err := repo.GetLatest(context.Background(), monitor.ID)
+	if err != nil {
+		t.Fatalf("GetLatest: %v", err)
+	}
+	if strings.Contains(latest.Msg, "query-secret") || strings.Contains(latest.Msg, "fragment-secret") {
+		t.Fatalf("stored heartbeat leaked URL credentials: %q", latest.Msg)
+	}
+	if !strings.Contains(latest.Msg, domain.SecretConfigPlaceholder) {
+		t.Fatalf("stored heartbeat did not retain a masked diagnostic: %q", latest.Msg)
 	}
 }
 

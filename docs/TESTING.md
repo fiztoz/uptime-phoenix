@@ -85,15 +85,18 @@ Or, in one shot:
 make gate-full
 ```
 
-The gate also runs `make release-image-gate`: nine fake-Docker cases check image
-build, extraction and architecture failure handling; two fake-Helm cases check
-the actual chart-publish workflow; four cases check standalone binary SBOMs.
+The gate also runs `make release-image-gate`: ten fake-Docker cases check image
+build, immutable base resolution, gated OCI export, extraction and architecture
+failure handling; four OCI-promotion cases verify exact-digest uploads and
+publish-only promotion wiring; two
+fake-Helm cases check the actual chart-publish workflow; four cases check
+standalone binary SBOMs.
 It also runs `scripts/release/test-ci-gate.py`, which exercises exact-SHA CI
 verification, pinned release-source propagation, moved-tag rejection and
 fail-closed publication dependencies using temporary repositories and a fake
 GitHub API. `make helm-validate` runs
-`scripts/issue67-ext-token-checksum.sh` to prove deterministic, per-extension
-pod-template changes when a chart-managed UI token rotates.
+`scripts/issue67-ext-token-checksum.sh` to assert tokenless extensions still
+render while the retired static browser launch credential is rejected.
 `make m6-backend-harness-gate` checks that the database-test result parser rejects
 missing coverage, failures and unexpected skips. These are portable tooling
 regressions, not actual image builds or database execution. Before a release,
@@ -172,12 +175,15 @@ The added direct/private/proxied cases exercise that boundary explicitly.
 
 The account-state tests use the same issued token after deactivation/deletion,
 including Bearer, session-cookie, optional-auth and WebSocket admission paths.
+WebSocket lifecycle tests also hold an admitted connection through its signed
+expiry and deactivate a connected user through the production invalidation hook;
+both paths must close with the frontend's unauthorized status.
 SMTP tests cover decoded/native recipient arrays, malformed lists and actual SMTP
 recipients. The local snapshot tests include the credential representation created
 by `MonitorService`, not just the separate `PushToken` field.
 
 ```sh
-go test -race -count=1 ./internal/core/services ./internal/adapters/http/middleware ./internal/adapters/ws ./internal/adapters/notifier ./internal/adapters/probe -run 'AuthSessionRevocation|SessionPrincipalRevocation|RevokedSession|SMTPRecipientValidation|SMTPSender_Send_MultipleRecipients|LocalConfigPushCredential|LocalConfigSMTPRecipientArray|LocalDeliveryChannelComparison|DeliveryConfigReadFailure'
+go test -race -count=1 ./internal/core/services ./internal/adapters/http/middleware ./internal/adapters/ws ./internal/adapters/notifier ./internal/adapters/probe -run 'AuthSessionRevocation|SessionPrincipalRevocation|RevokedSession|ExpiredSession|SMTPRecipientValidation|SMTPSender_Send_MultipleRecipients|LocalConfigPushCredential|LocalConfigSMTPRecipientArray|LocalDeliveryChannelComparison|DeliveryConfigReadFailure'
 
 # Destructive repository fixtures: use ONLY an owned disposable MariaDB database.
 : "${TEST_MARIADB_DSN:?Set an owned disposable MariaDB test database}"
@@ -188,8 +194,8 @@ Require all **32 scenario leaves** (16 SQLite, 16 MariaDB), with no engine skips
 They exercise source creation, capture/refresh, persisted heartbeats, original
 queued identity, harmless changes, recovery, pause/unlink, channel rotation and
 restore, damaged retained ciphertext, decoder refusal and final DB authorization.
-These local regressions do not establish remote-edge compatibility, termination
-of already-open WebSockets, or aggregate-delivery runtime acceptance.
+These local regressions do not establish remote-edge compatibility or
+aggregate-delivery runtime acceptance.
 
 ### TOTP replay protection (#123, migration 090)
 
@@ -215,6 +221,20 @@ go test -race -count=1 -json ./internal/adapters/repository -run '^TestTOTPRepla
 Require all **18 scenario leaves** (9 SQLite, 9 MariaDB), with no engine skips.
 The 9 MariaDB leaves are in `REQUIRED` in `scripts/m6_dual_engine_gate.py`, so the
 `mariadb-contract` CI job fails if any of them is skipped or missing.
+
+### Factor-management step-up
+
+`TestFactorManagementPasswordProofProtectsTOTPRotation` asserts that a bearer
+session, wrong password, missing current TOTP, cross-user ticket, and replayed
+ticket cannot rotate TOTP. `TestFactorManagementTicketExpiresBeforeMutation`
+pins expiry without changing credential state.
+`TestPasskey_FactorManagementProofIsPurposeBoundAndSingleUse` asserts that a
+login assertion challenge cannot mint factor-management authority, while an
+existing passkey can authorize one registration. The handler contract
+`TestAuthHandlers_FactorMutationsRequireRecentProof` covers the HTTP boundary
+for session-only TOTP setup and passkey enrollment. The dual-engine TOTP
+contract issues a ticket through one connection and consumes it through
+another, covering the shared database replay fence used by multiple hubs.
 
 ### Aggregate delivery restart recovery (#213)
 

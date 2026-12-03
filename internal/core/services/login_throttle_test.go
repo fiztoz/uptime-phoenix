@@ -110,7 +110,7 @@ func TestLogin_OldFailuresExpire(t *testing.T) {
 func enableTOTPForAlice(t *testing.T, svc *AuthService, totp *fakeTOTP) {
 	t.Helper()
 	ctx := context.Background()
-	if _, _, err := svc.SetupTOTP(ctx, 1); err != nil {
+	if _, _, err := svc.SetupTOTP(ctx, 1, authorizeFactorManagementForTest(t, svc, "")); err != nil {
 		t.Fatalf("SetupTOTP: %v", err)
 	}
 	// Enroll with a code of its own: the confirmation consumes its time

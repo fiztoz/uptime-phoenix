@@ -156,6 +156,13 @@ func TestOIDCLogin_Redirects(t *testing.T) {
 	if fake.state == "" || fake.nonce == "" {
 		t.Fatal("expected state and nonce")
 	}
+	cookie := findOIDCBindingCookie(t, rec)
+	if cookie.Value == "" || cookie.Value == fake.state {
+		t.Fatal("OIDC browser binding must be non-empty and opaque from authorization state")
+	}
+	if cookie.Path != "/" || cookie.Domain != "" || !cookie.Secure || !cookie.HttpOnly || cookie.SameSite != http.SameSiteLaxMode {
+		t.Fatalf("OIDC binding cookie has unsafe attributes: %+v", cookie)
+	}
 }
 
 func TestOIDCLogin_NotConfigured(t *testing.T) {
@@ -191,6 +198,7 @@ func TestOIDCCallback_SuccessRedirect(t *testing.T) {
 	}
 
 	req := httptest.NewRequest(http.MethodGet, "/api/auth/oidc/callback?code=abc&state="+state, nil)
+	req.AddCookie(findOIDCBindingCookie(t, loginRec))
 	rec := httptest.NewRecorder()
 	if err := h.OIDCCallback(e.NewContext(req, rec)); err != nil {
 		t.Fatal(err)
@@ -204,6 +212,59 @@ func TestOIDCCallback_SuccessRedirect(t *testing.T) {
 	}
 	if fake.verifier == "" {
 		t.Fatal("expected PKCE code_verifier to be passed into Exchange")
+	}
+	if cleared := findOIDCBindingCookie(t, rec); cleared.Value != "" || cleared.MaxAge >= 0 {
+		t.Fatalf("OIDC binding cookie was not deleted: %+v", cleared)
+	}
+}
+
+func TestOIDCCallback_RejectsStateFromDifferentBrowser(t *testing.T) {
+	tests := []struct {
+		name   string
+		cookie *http.Cookie
+	}{
+		{name: "missing cookie"},
+		{
+			name: "different cookie",
+			cookie: &http.Cookie{
+				Name:  "__Host-phoenix_oidc_binding",
+				Value: "state-from-another-login",
+			},
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			fake := &oidcFake{
+				enabled: true,
+				claims: &ports.OIDCClaims{
+					Issuer:  "https://idp.example.com",
+					Subject: "transferred-callback",
+				},
+			}
+			h := newOIDCHandler(t, fake, services.OIDCPolicy{JITEnabled: true})
+			e := echo.New()
+			loginReq := httptest.NewRequest(http.MethodGet, "/api/auth/oidc/login", nil)
+			loginRec := httptest.NewRecorder()
+			if err := h.OIDCLogin(e.NewContext(loginReq, loginRec)); err != nil {
+				t.Fatal(err)
+			}
+
+			req := httptest.NewRequest(http.MethodGet, "/api/auth/oidc/callback?code=abc&state="+fake.state, nil)
+			if tc.cookie != nil {
+				req.AddCookie(tc.cookie)
+			}
+			rec := httptest.NewRecorder()
+			if err := h.OIDCCallback(e.NewContext(req, rec)); err != nil {
+				t.Fatal(err)
+			}
+			if !strings.Contains(rec.Header().Get("Location"), "oidc_error=invalid_state") {
+				t.Fatalf("location %q", rec.Header().Get("Location"))
+			}
+			if fake.verifier != "" {
+				t.Fatal("callback from another browser reached the OIDC code exchange")
+			}
+		})
 	}
 }
 
@@ -222,4 +283,15 @@ func TestOIDCCallback_ErrorRedirect(t *testing.T) {
 	if !strings.Contains(rec.Header().Get("Location"), "oidc_error=access_denied") {
 		t.Fatalf("location %q", rec.Header().Get("Location"))
 	}
+}
+
+func findOIDCBindingCookie(t *testing.T, rec *httptest.ResponseRecorder) *http.Cookie {
+	t.Helper()
+	for _, cookie := range rec.Result().Cookies() {
+		if cookie.Name == "__Host-phoenix_oidc_binding" {
+			return cookie
+		}
+	}
+	t.Fatal("OIDC binding cookie not found")
+	return nil
 }

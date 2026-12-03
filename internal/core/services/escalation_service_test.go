@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"sort"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -348,19 +349,25 @@ func (r *escFakeStateRepo) CancelByAlertID(_ context.Context, alertID int64) err
 type escSend struct {
 	ids     []int64
 	message string
+	ackURL  string
 }
 
 type escFakeNotifier struct {
-	mu    sync.Mutex
-	sends []escSend
-	err   error
+	mu            sync.Mutex
+	sends         []escSend
+	err           error
+	includeAckURL bool
 }
 
 func (n *escFakeNotifier) DispatchToNotificationIDs(_ context.Context, ids []int64, alert domain.AlertContext) error {
 	n.mu.Lock()
 	defer n.mu.Unlock()
-	n.sends = append(n.sends, escSend{ids: append([]int64(nil), ids...), message: alert.Message})
+	n.sends = append(n.sends, escSend{ids: append([]int64(nil), ids...), message: alert.Message, ackURL: alert.AckURL})
 	return n.err
+}
+
+func (n *escFakeNotifier) EscalationIncludesAckURL(_ context.Context, _ []int64) (bool, error) {
+	return n.includeAckURL, nil
 }
 
 func (n *escFakeNotifier) count() int {
@@ -745,6 +752,57 @@ func TestEscalationRun_ExactlyDueSendsTheStepsChannels(t *testing.T) {
 	}
 	if len(sends[0].ids) != 2 || sends[0].ids[0] != 100 || sends[0].ids[1] != 101 {
 		t.Fatalf("dispatched to %v; want exactly [100 101]", sends[0].ids)
+	}
+}
+
+func TestEscalationRun_RotatesAcknowledgementLink(t *testing.T) {
+	h := newEscHarness(t)
+	h.svc.SetPublicURL("https://status.example.test/")
+	h.notifier.includeAckURL = true
+	m := h.monitor(nil)
+	p := h.policies.seed(true, step(1, 5, 100))
+	_ = h.assign.AssignMonitor(context.Background(), m.ID, p.ID)
+	a := h.openFiringAlert(t, m)
+	oldToken := a.AckToken
+
+	h.clock = h.clock.Add(5 * time.Minute)
+	if sent := h.runDue(t); sent != 1 {
+		t.Fatalf("sent = %d; want 1", sent)
+	}
+	rotated, err := h.alerts.GetByID(context.Background(), a.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantURL := "https://status.example.test/ack/" + rotated.AckToken
+	sends := h.notifier.all()
+	if rotated.AckToken == oldToken || !rotated.AckTokenExpiresAt.Equal(h.clock.Add(domain.AlertAckTokenLifetime)) {
+		t.Fatalf("escalation token was not rotated with a fresh expiry: %+v", rotated)
+	}
+	if len(sends) != 1 || sends[0].ackURL != wantURL || !strings.Contains(sends[0].message, "Acknowledge: "+wantURL) {
+		t.Fatalf("escalation acknowledgement link = %+v; want %q", sends, wantURL)
+	}
+	if _, err := h.alertSvc.AcknowledgeByToken(context.Background(), oldToken); !errors.Is(err, ports.ErrNotFound) {
+		t.Fatalf("old escalation token err = %v; want ErrNotFound", err)
+	}
+}
+
+func TestEscalationRun_HiddenAcknowledgementLinkDoesNotRotate(t *testing.T) {
+	h := newEscHarness(t)
+	h.svc.SetPublicURL("https://status.example.test")
+	m := h.monitor(nil)
+	p := h.policies.seed(true, step(1, 5, 100))
+	_ = h.assign.AssignMonitor(context.Background(), m.ID, p.ID)
+	a := h.openFiringAlert(t, m)
+
+	h.clock = h.clock.Add(5 * time.Minute)
+	h.runDue(t)
+	stored, err := h.alerts.GetByID(context.Background(), a.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sends := h.notifier.all()
+	if stored.AckToken != a.AckToken || len(sends) != 1 || sends[0].ackURL != "" {
+		t.Fatalf("hidden acknowledgement link changed capability: alert=%+v sends=%+v", stored, sends)
 	}
 }
 
