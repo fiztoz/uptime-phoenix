@@ -237,6 +237,14 @@ endpoint answers 501 `watchdog_unavailable`; `PROBES_ENABLED=false` answers 503
 config pipeline prepares a new revision from them, and the probe detail
 watchdog diagnostics report when the probe applies it.
 
+`lost_after_seconds` counts from the last healthy application-health frame, not
+from the transport disconnect. A disconnect or a degraded health frame does not
+restart it. With 15-second health frames and a 5-second idle check, a network
+cut is usually detected 75 to 95 seconds later at the 90-second default, and later
+under load. Keep the
+value comfortably above 20 seconds. See
+[PROTOCOL.md](PROTOCOL.md) for the exact deadline rules.
+
 Channel deletion removes its saved reference and changes the next complete
 snapshot without requiring a settings edit. Disabled channels and watchdog-only
 templates remain in the complete dependency graph, even with zero assigned
