@@ -102,7 +102,6 @@ on:
     tags:
       - "v*"
       - "!vchart-*"  # chart-release.yml owns these; do not start two publishers.
-      - "!vrecover-*"  # Recovery attaches verified artifacts to an existing release tag.
 
 permissions:
   contents: read

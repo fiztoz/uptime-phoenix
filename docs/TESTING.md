@@ -129,12 +129,10 @@ installed OCI Distribution `registry` binary via
 `PHOENIX_TEST_OCI_REGISTRY_BIN` when running `python3 scripts/release/test-promote-oci-image.py`;
 the test starts an isolated registry bound only to loopback.
 
-The one-time `vrecover-0.6.6` workflow uses the existing protected release
-environment. It requires full main CI on the recovery commit, verifies the
-original release tag and retained gated artifact ZIP hash, and checks that the
-OCI chart matches that artifact. It publishes the five missing versioned image
-tags and attaches the original assets to `v0.6.6`. It does not push a chart,
-move either Git tag, rebuild artifacts, or update image `latest` aliases.
+Do not recover the incomplete `v0.6.6` release from its old build artifact.
+It contains the DOMPurify version blocked by the updated advisory gate. Keep
+the tag and chart as historical records and publish a new patch with the
+corrected lockfile.
 
 The tooling gate also runs `scripts/release/test-ci-gate.py`, which exercises exact-SHA CI
 verification, pinned release-source propagation, moved-tag rejection and
