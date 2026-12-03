@@ -396,24 +396,27 @@ func runAlertScopeMigration(t *testing.T, f probeRegistryFixture, direction stri
 // same order a real rollback and upgrade would run them.
 func runAlertSourceMigration(t *testing.T, f probeRegistryFixture, direction string) error {
 	t.Helper()
-	const later = "093_alert_initial_notified"
+	migrations := []string{"046_alert_source_identity", "093_alert_initial_notified", "095_alert_ack_token_expiry"}
 	if direction == "down" {
-		if err := runAlertMigration(t, f, later, direction); err != nil {
-			return err
-		}
-		if err := runAlertMigration(t, f, "046_alert_source_identity", direction); err != nil {
-			// A refused downgrade leaves the operator on the current schema.
-			if upErr := runAlertMigration(t, f, later, "up"); upErr != nil {
-				t.Fatalf("restore %s after refused downgrade: %v", later, upErr)
+		for i := len(migrations) - 1; i >= 0; i-- {
+			if err := runAlertMigration(t, f, migrations[i], direction); err != nil {
+				// Restore only the migrations that were successfully rolled back.
+				for _, name := range migrations[i+1:] {
+					if upErr := runAlertMigration(t, f, name, "up"); upErr != nil {
+						t.Fatalf("restore %s after refused downgrade: %v", name, upErr)
+					}
+				}
+				return err
 			}
-			return err
 		}
 		return nil
 	}
-	if err := runAlertMigration(t, f, "046_alert_source_identity", direction); err != nil {
-		return err
+	for _, name := range migrations {
+		if err := runAlertMigration(t, f, name, direction); err != nil {
+			return err
+		}
 	}
-	return runAlertMigration(t, f, later, direction)
+	return nil
 }
 
 func runAlertMigration(t *testing.T, f probeRegistryFixture, name, direction string) error {

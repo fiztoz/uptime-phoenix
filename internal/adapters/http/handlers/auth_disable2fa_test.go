@@ -32,7 +32,7 @@ func TestAuthHandlers_Disable2FA_RequiresAFreshCode(t *testing.T) {
 	if err := json.Unmarshal(register.Body.Bytes(), &reg); err != nil {
 		t.Fatalf("decode register: %v", err)
 	}
-	factorTicket := h.authorizeFactorManagement(t, reg.Token, "supersecret", "")
+	factorTicket := h.authorizeFactorManagementWithPassword(t, reg.Token, "supersecret")
 	setup := h.doWithFactorTicket(t, http.MethodPost, "/api/auth/setup-2fa", nil, reg.Token, factorTicket)
 	if setup.Code != http.StatusOK {
 		t.Fatalf("setup-2fa status = %d; body=%s", setup.Code, setup.Body.String())

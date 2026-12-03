@@ -36,7 +36,7 @@ func TestAuthHandlers_FactorMutationsRequireRecentProof(t *testing.T) {
 		t.Fatalf("wrong password authorization status = %d; want 403", wrong.Code)
 	}
 
-	ticket := h.authorizeFactorManagement(t, session.Token, "supersecret", "")
+	ticket := h.authorizeFactorManagementWithPassword(t, session.Token, "supersecret")
 	setup := h.doWithFactorTicket(t, http.MethodPost, "/api/auth/setup-2fa", nil, session.Token, ticket)
 	if setup.Code != http.StatusOK {
 		t.Fatalf("authorized TOTP setup status = %d; body=%s", setup.Code, setup.Body.String())
@@ -58,7 +58,7 @@ func TestAuthHandlers_FactorMutationsRequireRecentProof(t *testing.T) {
 		t.Fatalf("replayed ticket rotated TOTP generation from %d to %d", generation, user.TOTPGeneration)
 	}
 
-	registrationTicket := h.authorizeFactorManagement(t, session.Token, "supersecret", "")
+	registrationTicket := h.authorizeFactorManagementWithPassword(t, session.Token, "supersecret")
 	begin := h.doWithFactorTicket(t, http.MethodPost, "/api/auth/webauthn/register/begin", nil, session.Token, registrationTicket)
 	if begin.Code != http.StatusOK {
 		t.Fatalf("authorized passkey registration status = %d; body=%s", begin.Code, begin.Body.String())
