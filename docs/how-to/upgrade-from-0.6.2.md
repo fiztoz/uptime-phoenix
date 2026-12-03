@@ -245,8 +245,8 @@ export PHOENIX_IMAGE=ghcr.io/fiztoz/uptime-phoenix
 export PHOENIX_TAG=0.6.4
 docker pull "$PHOENIX_IMAGE:$PHOENIX_TAG"
 
-# charts/uptime-phoenix/Chart.yaml is still version/appVersion 0.6.2;
-# --set image.tag=0.6.4 overrides the fallback and rolls the app onto 0.6.4.
+# charts/uptime-phoenix/Chart.yaml is version/appVersion 0.6.4; --set
+# image.tag=0.6.4 pins the image explicitly and rolls the app onto 0.6.4.
 helm upgrade "$RELEASE" ./charts/uptime-phoenix \
   --namespace "$NAMESPACE" \
   --reuse-values \

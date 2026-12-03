@@ -45,7 +45,7 @@ results. The numeric targets were not changed.
   change to locking or isolation are deferred to v0.6.5. The issue stays open
   for that work, and one clean run is not treated as a fix.
 - **A probe sample taken in the same clock tick as its evaluation can read as
-  unknown (follow-up to #302).** Replay now compares a sample's observation time
+  unknown (follow-up to [#302](https://github.com/fiztoz/uptime-phoenix/issues/302)).** Replay now compares a sample's observation time
   with the database clock at the clock's precision (milliseconds on SQLite,
   microseconds on MariaDB). The health evaluation still checks
   `observedAt.After(now)` at full nanosecond precision:
@@ -185,7 +185,13 @@ The following were not validated for v0.6.4:
 
 ### Fixed
 
-- **SQLite no longer drops same-millisecond probe replay samples from current state (#302).**
+- **The probe watchdog's `--lost-after-seconds` help and docs now say when the
+  deadline starts ([#258](https://github.com/fiztoz/uptime-phoenix/issues/258)).** It counts from the last healthy
+  application-health frame, not from the disconnect, so with the 90-second
+  default a network cut is usually detected 75 to 95 seconds later. The CLI help,
+  `docs/multi-region/PROTOCOL.md` and the M2 operator guide say so. The timer
+  itself is unchanged.
+- **SQLite no longer drops same-millisecond probe replay samples from current state ([#302](https://github.com/fiztoz/uptime-phoenix/issues/302)).**
   Replay compared the sample's observation time, which has nanosecond precision,
   with the database clock, which SQLite reports in milliseconds. A sample taken
   in the same millisecond as its ingest therefore looked like future evidence:
