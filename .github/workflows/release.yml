@@ -25,8 +25,8 @@
 #     environment only allows tags matching v*. GitHub evaluates that policy
 #     against github.ref (the dispatched ref), not the tag the job later checks
 #     out. Dispatch-from-main fails the publish jobs in ~1s with empty steps.
-#   - v* tag push: normally publish all artifacts. A matching Chart.yaml version
-#     with a different appVersion reserves the tag for chart-only publication.
+#   - vX.Y.Z is an application release. Helm-only vchart-X.Y.Z tags enter via
+#     chart-release.yml and never create an application tag or publish an image.
 #
 # Integrity rules (unchanged — now enforced per parallel job via the
 # ./.github/actions/bind-release-ref composite):
@@ -56,6 +56,7 @@
 name: Release
 
 on:
+  workflow_call: {}  # Helm-only entry point reuses the exact same release gates.
   workflow_dispatch:
     inputs:
       version:
@@ -100,6 +101,7 @@ on:
   push:
     tags:
       - "v*"
+      - "!vchart-*"  # chart-release.yml owns these; do not start two publishers.
 
 permissions:
   contents: read
@@ -435,10 +437,10 @@ jobs:
       - name: Package Helm chart
         env:
           VERSION: ${{ env.VERSION }}
-          STAGES: chart
+          TAG_NAME: ${{ needs.prepare.outputs.tag_name }}
         run: |
           set -euo pipefail
-          ./scripts/release/dry-run.sh
+          bash scripts/release/prepare-chart-package.sh
           ls -1 "dist/release-${VERSION}/charts"/uptime-phoenix-*.tgz >/dev/null
       - name: Upload chart partial
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -845,45 +847,27 @@ jobs:
         run: |
           set -euo pipefail
           app_version="$(python3 scripts/release/chart-app-version.py "$VERSION")"
-          # Prefer the dry-run stamped chart package if present; otherwise re-package.
+          # Only publish the archive that traversed the dry-run and artifact gates.
           CHART_TGZ="dist/release-${VERSION}/charts/uptime-phoenix-${VERSION}.tgz"
-          if [ ! -f "${CHART_TGZ}" ]; then CHART_TGZ=""; fi
-          if [ -z "${CHART_TGZ}" ]; then
-            echo "No chart tgz in dry-run artifact; packaging from charts/uptime-phoenix"
-            CHART_SRC="$(mktemp -d)/uptime-phoenix"
-            cp -R charts/uptime-phoenix "${CHART_SRC}"
-            python3 - "${CHART_SRC}/Chart.yaml" "${VERSION}" "${app_version}" <<'PY'
-          import pathlib, sys, re
-          path = pathlib.Path(sys.argv[1])
-          version, app_version = sys.argv[2:]
-          text = path.read_text(encoding="utf-8")
-          text2, vn = re.subn(r'(?m)^version:\s*.*$', f'version: "{version}"', text, count=1)
-          text2, an = re.subn(r'(?m)^appVersion:\s*.*$', f'appVersion: "{app_version}"', text2, count=1)
-          if vn != 1 or an != 1:
-              raise SystemExit(f"failed to stamp chart version metadata in {path}")
-          path.write_text(text2, encoding="utf-8")
-          PY
-            mkdir -p "dist/release-${VERSION}/charts"
-            helm package "${CHART_SRC}" --version "${VERSION}" --app-version "${app_version}" --destination "dist/release-${VERSION}/charts"
-            CHART_TGZ=""
-            for f in "dist/release-${VERSION}/charts"/uptime-phoenix-*.tgz; do
-              if [ -f "$f" ]; then
-                CHART_TGZ="$f"
-                break
-              fi
-            done
-          fi
-          if [ -z "${CHART_TGZ}" ]; then
-            echo "ERROR: no Helm chart package found to push" >&2
-            exit 1
-          fi
+          test -f "${CHART_TGZ}"
           metadata="$(helm show chart "${CHART_TGZ}")"
           grep -Fx "version: ${VERSION}" <<<"${metadata}" >/dev/null
           grep -Fx "appVersion: ${app_version}" <<<"${metadata}" >/dev/null
-          echo "Pushing ${CHART_TGZ} to oci://ghcr.io/${IMAGE_OWNER}/charts"
-          # Helm OCI: package lands as ghcr.io/<owner>/charts/uptime-phoenix:<chartVersion>
-          # A selected chart must publish successfully before the release fan-in.
-          helm push "${CHART_TGZ}" "oci://ghcr.io/${IMAGE_OWNER}/charts"
+          repo="oci://ghcr.io/${IMAGE_OWNER}/charts"
+          ref="${repo}/uptime-phoenix"
+          checkdir="$(mktemp -d)"
+          trap 'rm -rf "$checkdir"' EXIT
+          # A retry may encounter our own completed push. Never replace other bytes,
+          # or treat a network/auth error as proof the tag is free.
+          if helm pull "$ref" --version "$VERSION" --destination "$checkdir" 2>"$checkdir/error"; then
+            cmp "$CHART_TGZ" "$checkdir/uptime-phoenix-${VERSION}.tgz"
+          else
+            grep -Eiq 'manifest[_ ]unknown|not found|404' "$checkdir/error" || { echo "Cannot verify OCI tag availability" >&2; exit 1; }
+            helm push "$CHART_TGZ" "$repo"
+            helm pull "$ref" --version "$VERSION" --destination "$checkdir"
+            cmp "$CHART_TGZ" "$checkdir/uptime-phoenix-${VERSION}.tgz"
+          fi
+          echo "Verified published OCI chart ${VERSION} against the gated archive."
 
   # ── create GitHub Release (fan-in) ──────────────────────────────────────────
   # Attaches binaries/chart/INVENTORY to the tag's Release. Runs only when every
@@ -953,8 +937,8 @@ jobs:
       - name: Create GitHub Release
         uses: softprops/action-gh-release@8a0cd651e5b2365bd640854a3fa5dfc70e4875f3 # v3.0.4
         with:
-          tag_name: v${{ env.VERSION }}
-          name: Uptime Phoenix v${{ env.VERSION }}
+          tag_name: ${{ env.TAG_NAME }}
+          name: ${{ startsWith(env.TAG_NAME, 'vchart-') && format('Uptime Phoenix Helm chart {0}', env.VERSION) || format('Uptime Phoenix v{0}', env.VERSION) }}
           # Only attaches to an existing tag (checked above). Does not create a
           # new commit on main. If the release already exists, files are updated.
           draft: false

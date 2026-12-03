@@ -91,6 +91,15 @@ failure handling; four OCI-promotion cases verify exact-digest uploads and
 publish-only promotion wiring; two
 fake-Helm cases check the actual chart-publish workflow; four cases check
 standalone binary SBOMs.
+**Independent chart publication:** Keep application tags as `vX.Y.Z`. After
+the chart PR merges and CI passes for that exact commit on `main`, push
+`vchart-X.Y.Z` for the version declared in `charts/uptime-phoenix/Chart.yaml`.
+The Helm-only workflow uses the existing protected `release` environment. It
+publishes no application images or binaries and verifies a real OCI pull against
+the gated archive. For `vchart-0.6.5` it promotes the original GitHub Release
+archive byte-for-byte, without moving `v0.6.5` or creating an app tag.
+Argo CD uses the numeric chart version, not the Git tag.
+
 **Chart-only CI:** A pull request or main push whose entire verified diff is
 inside `charts/uptime-phoenix/` can skip application suites. Changing
 `appVersion`, dependency metadata or vendored charts, application code, CI or

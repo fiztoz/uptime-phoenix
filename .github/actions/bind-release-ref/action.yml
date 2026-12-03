@@ -30,7 +30,7 @@ inputs:
   version_regex:
     description: "SemVer-compatible validation regex for the version."
     required: false
-    default: '^v?[0-9]+\.[0-9]+\.[0-9]+([.-][0-9A-Za-z.-]+)?$'
+    default: '^(vchart-|v)?[0-9]+\.[0-9]+\.[0-9]+([.-][0-9A-Za-z.-]+)?$'
 
 runs:
   using: composite

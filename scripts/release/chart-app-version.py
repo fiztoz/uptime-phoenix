@@ -5,7 +5,11 @@ import re
 import sys
 
 semver = r"[0-9]+[.][0-9]+[.][0-9]+(?:-[0-9A-Za-z-]+(?:[.][0-9A-Za-z-]+)*)?"
-version, = sys.argv[1:]
+args = sys.argv[1:]
+require_chart = len(args) == 2 and args[1] == "--require-chart-version"
+if len(args) != 1 and not require_chart:
+    sys.exit("usage: chart-app-version.py VERSION [--require-chart-version]")
+version = args[0]
 if not re.fullmatch(semver, version):
     sys.exit("invalid release version")
 chart = Path("charts/uptime-phoenix/Chart.yaml").read_text()
@@ -22,4 +26,6 @@ def field(key):
 declared, app = field("version"), field("appVersion")
 # A matching declared chart version may keep an older existing app image.
 # Other release tags retain normal all-artifact version stamping.
+if require_chart and declared != version:
+    sys.exit("chart tag must match Chart.yaml version")
 print(app if declared == version else version)
