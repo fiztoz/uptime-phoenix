@@ -179,8 +179,11 @@ class RepositoryShardTest(unittest.TestCase):
         ci = (shards.ROOT / ".github/workflows/ci.yml").read_text()
         self.assertIn("shard: [0, 1, 2, 3, 4, 5]", ci)
         self.assertIn("fail-fast: false", ci)
-        self.assertIn("needs: repository-race\n    if: always()", ci)
-        self.assertIn('run: test "$MATRIX_RESULT" = success', ci)
+        matrix = ci.split("\n  repository-race:\n", 1)[1].split("\n  mariadb-contract:", 1)[0]
+        aggregate = ci.split("\n  mariadb-contract:\n", 1)[1].split("\n  helm:", 1)[0]
+        self.assertIn("needs: scope\n    if: needs.scope.outputs.lane == 'full'", matrix)
+        self.assertIn("needs: [scope, repository-race]\n    if: always() && needs.scope.outputs.lane != 'chart'\n", aggregate)
+        self.assertIn('run: test "$MATRIX_RESULT" = success', aggregate)
         self.assertIn("TEST_MARIADB_DSN:", ci)
         self.assertIn("if-no-files-found: error", ci)
         self.assertIn("--count 6 --source-sha", ci)
