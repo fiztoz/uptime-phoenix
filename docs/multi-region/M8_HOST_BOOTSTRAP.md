@@ -176,8 +176,23 @@ The probe container privilege model is untouched: root + `--cap-drop ALL
   decoding and by `x/crypto/ssh`'s string-typed password callbacks cannot be zeroed;
   they become unreachable when the request returns (the same best-effort limit as the
   installer's `private_key`).
-- **Frontend.** The probes page's "Prepare host (SSH password)" form clears the
-  password and key fields when the request settles, whatever the outcome.
+- **Frontend.** The Probes page's **Set up probe** flow uses this endpoint first,
+  then the systemd install and activation APIs. It clears editable password and
+  key fields as soon as a request starts, and does not persist credentials.
+  Polling only reads receipts; a resumed install does not re-run bootstrap.
+
+### Staged setup profile (admin only)
+
+`GET /api/probe-setup/profile` returns `helper` and `runtime`, each with `version`,
+`architecture`, `sha256`, and `size`. The chart's init container writes
+`setup-profile.json` into the artifact directory **after** both downloads pass
+size and checksum verification. The hub reads that read-only profile at startup;
+legacy artifact directories with no profile still serve the existing explicit-pin
+APIs, but cannot start a wizard-driven install. The wizard fills the existing
+API fields from this profile. It cannot bypass the install handlers' normal
+artifact verification, SSH fingerprint check, key requirements or endpoint policy.
+Profile metadata is not inferred from the application version or computed by the
+browser. Any new release pins must come from the built artifacts.
 
 ## Verification
 

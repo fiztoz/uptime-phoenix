@@ -125,11 +125,49 @@ export interface ProbeHostBootstrapView {
   stage_authority: "installed" | "unchanged";
   authorized_key: "added" | "unchanged";
 }
+export interface ProbeSetupArtifact {
+  version: string;
+  architecture: "amd64" | "arm64";
+  sha256: string;
+  size: number;
+}
+export interface ProbeSetupProfile {
+  helper: ProbeSetupArtifact;
+  runtime: ProbeSetupArtifact;
+}
+export interface ProbeInstallInput {
+  operation_id: string;
+  mode: "systemd";
+  ssh_address: string;
+  ssh_user: "root";
+  host_key_fingerprint: string;
+  private_key: string;
+  binary_version: string;
+  binary_architecture: ProbeSetupArtifact["architecture"];
+  binary_sha256: string;
+  binary_size: number;
+}
+export interface ProbeActivationInput {
+  private_key: string;
+  probe_key: string;
+  name: string;
+  location: string;
+  listen_port: 8443;
+}
+/** Common fields in the install and activation journal receipts. */
+export interface ProbeSetupReceipt {
+  operation_id: string;
+  status: string;
+  failed_phase: string | null;
+  error: { code: string; message: string } | null;
+  probe_id?: string | null;
+}
 export interface ProbePage {
   items: ProbeView[];
   next_cursor: string | null;
 }
 const probePath = (id: string) => `/probes/${encodeURIComponent(id)}`;
+const installPath = (id: string) => `/probe-installs/${encodeURIComponent(id)}`;
 export const probesApi = {
   list(cursor?: string): Promise<ProbePage> {
     return api.get("/probes", { limit: 100, ...(cursor ? { cursor } : {}) });
@@ -192,6 +230,27 @@ export const probesApi = {
     input: ProbeHostBootstrapInput,
   ): Promise<ProbeHostBootstrapView> {
     return api.post("/probe-host-bootstraps", input);
+  },
+  setupProfile(signal?: AbortSignal): Promise<ProbeSetupProfile> {
+    return api.get("/probe-setup/profile", undefined, signal);
+  },
+  install(input: ProbeInstallInput): Promise<ProbeSetupReceipt> {
+    return api.post("/probe-installs", input);
+  },
+  installStatus(id: string, signal?: AbortSignal): Promise<ProbeSetupReceipt> {
+    return api.get(installPath(id), undefined, signal);
+  },
+  activate(
+    id: string,
+    input: ProbeActivationInput,
+  ): Promise<ProbeSetupReceipt> {
+    return api.post(`${installPath(id)}/activate`, input);
+  },
+  activationStatus(
+    id: string,
+    signal?: AbortSignal,
+  ): Promise<ProbeSetupReceipt> {
+    return api.get(`${installPath(id)}/activation`, undefined, signal);
   },
 };
 

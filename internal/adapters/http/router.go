@@ -57,6 +57,7 @@ type RouterOptions struct {
 	// the restricted-key installer. Nil keeps the authenticated route
 	// registered with typed unavailability.
 	ProbeHostBootstraps *handlers.ProbeHostBootstrapHandlers
+	ProbeSetup          *handlers.ProbeSetupHandlers
 	// TrustedProxyCIDRs is an explicit allow-list of forwarding proxies.
 	// Empty trusts only the socket peer. Invalid or catch-all prefixes fail
 	// closed to direct extraction; bootstrap rejects them before startup.
@@ -277,6 +278,13 @@ func NewRouter(
 		preflightGroup.POST("", preflights.Submit)
 		preflightGroup.GET("/:operation_id", preflights.Observe)
 		preflightGroup.POST("/:operation_id/cancel", preflights.Cancel)
+
+		setup := opts.ProbeSetup
+		if setup == nil {
+			setup = handlers.NewProbeSetupHandlers(nil)
+		}
+		e.GET("/api/probe-setup/profile", setup.Profile,
+			middleware.SessionOrAPIKey(authSvc, apiKeyRepo, "write"), requireAdmin)
 
 		installs := opts.ProbeInstalls
 		if installs == nil {

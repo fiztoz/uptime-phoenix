@@ -11,6 +11,18 @@ at the bottom.
 
 ## [Unreleased]
 
+## [0.6.6]
+
+### Added
+
+- **Probes → Set up probe** guides administrators through SSH host preparation,
+  systemd runtime installation, and activation/enrollment. It can skip
+  preparation for an existing host or resume an installation by operation ID.
+- The Helm SSH installer publishes the verified helper and runtime metadata
+  for the wizard. Operators no longer enter versions, architecture, checksums,
+  or sizes. This chart continues to stage the validated 0.6.4 Linux amd64 probe
+  artifacts unless the operator chooses a different pinned profile.
+
 ## [0.6.4] — 2026-12-03
 
 ### Known limitations

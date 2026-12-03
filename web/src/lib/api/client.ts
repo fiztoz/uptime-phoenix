@@ -72,6 +72,7 @@ class ApiClient {
   async get<T>(
     path: string,
     params?: Record<string, string | number | boolean>,
+    signal?: AbortSignal,
   ): Promise<T> {
     let url = `${API_BASE}${path}`;
     if (params) {
@@ -80,7 +81,11 @@ class ApiClient {
         if (v != null) qs.append(k, String(v));
       if (qs.toString()) url += `?${qs}`;
     }
-    const res = await fetch(url, { method: "GET", headers: this.getHeaders() });
+    const res = await fetch(url, {
+      method: "GET",
+      headers: this.getHeaders(),
+      signal,
+    });
     return this.handleResponse<T>(res);
   }
 

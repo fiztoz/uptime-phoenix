@@ -30,6 +30,12 @@ type ProbeBinaryPin struct {
 	Size         int64
 }
 
+// ProbeSetupProfile describes the two locally staged artifacts used by the setup wizard.
+type ProbeSetupProfile struct {
+	Helper  ProbeBinaryPin
+	Runtime ProbeBinaryPin
+}
+
 // Valid follows the release filename/version grammar and requires an exact pin.
 func (p ProbeBinaryPin) Valid() bool {
 	if len(p.Version) > 64 || !probeReleaseVersion.MatchString(p.Version) ||
