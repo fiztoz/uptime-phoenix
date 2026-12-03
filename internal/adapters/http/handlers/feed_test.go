@@ -218,9 +218,9 @@ func feedHandlersWith(
 	return NewFeedHandlers(svc)
 }
 
-func feedEchoContext(method, path, slug string) (echo.Context, *httptest.ResponseRecorder) {
+func feedEchoContext(path, slug string) (echo.Context, *httptest.ResponseRecorder) {
 	e := echo.New()
-	req := httptest.NewRequest(method, path, nil)
+	req := httptest.NewRequest(http.MethodGet, path, nil)
 	rec := httptest.NewRecorder()
 	c := e.NewContext(req, rec)
 	c.SetPath("/api/status/:slug/feed.xml")
@@ -231,7 +231,7 @@ func feedEchoContext(method, path, slug string) (echo.Context, *httptest.Respons
 
 func TestFeedAtom_UnknownSlugNotFound(t *testing.T) {
 	h := feedHandlersWith(newFeedFakeSPRepo(), newFeedFakeIncidentRepo(), newFeedFakeSPMonitorRepo(), nil, nil, nil)
-	c, rec := feedEchoContext(http.MethodGet, "/api/status/missing/feed.xml", "missing")
+	c, rec := feedEchoContext("/api/status/missing/feed.xml", "missing")
 	if err := h.Atom(c); err != nil {
 		t.Fatalf("handler error: %v", err)
 	}
@@ -255,7 +255,7 @@ func TestFeedAtom_ProtectedWithoutAccessForbidden(t *testing.T) {
 	})
 
 	h := feedHandlersWith(spRepo, incRepo, newFeedFakeSPMonitorRepo(), nil, hasher, nil)
-	c, rec := feedEchoContext(http.MethodGet, "/api/status/locked/feed.xml", "locked")
+	c, rec := feedEchoContext("/api/status/locked/feed.xml", "locked")
 	if err := h.Atom(c); err != nil {
 		t.Fatalf("handler error: %v", err)
 	}
@@ -288,7 +288,7 @@ func TestFeedAtom_IncludesActiveIncidentTitleNoPasswordHash(t *testing.T) {
 	})
 
 	h := feedHandlersWith(spRepo, incRepo, newFeedFakeSPMonitorRepo(), nil, nil, nil)
-	c, rec := feedEchoContext(http.MethodGet, "/api/status/acme/feed.xml", "acme")
+	c, rec := feedEchoContext("/api/status/acme/feed.xml", "acme")
 	if err := h.Atom(c); err != nil {
 		t.Fatalf("handler error: %v", err)
 	}
@@ -373,7 +373,7 @@ func TestFeedAtom_FeedTokenQueryUnlocks(t *testing.T) {
 	})
 
 	h := feedHandlersWith(spRepo, incRepo, newFeedFakeSPMonitorRepo(), nil, feedPasswordHasher{}, feedTokenCodec{})
-	c, rec := feedEchoContext(http.MethodGet, "/api/status/gate/feed.xml?feed_token=issued-feed-token", "gate")
+	c, rec := feedEchoContext("/api/status/gate/feed.xml?feed_token=issued-feed-token", "gate")
 	if err := h.Atom(c); err != nil {
 		t.Fatalf("handler error: %v", err)
 	}

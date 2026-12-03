@@ -59,7 +59,7 @@ func (s *AuthService) AuthorizeFactorManagementWithPassword(ctx context.Context,
 }
 
 func (s *AuthService) issueFactorManagementTicket(ctx context.Context, userID int64) (string, error) {
-	random, err := randomToken(32)
+	random, err := randomToken()
 	if err != nil {
 		return "", fmt.Errorf("auth service: issue factor-management ticket: %w", err)
 	}

@@ -273,12 +273,12 @@ func (p *Policy) CheckHost(ctx context.Context, host string) error {
 	}
 	host = strings.TrimSuffix(host, ".")
 	addrs, err := net.DefaultResolver.LookupNetIP(ctx, "ip", host)
-	if err != nil || len(addrs) == 0 {
-		return nil
-	}
-	for _, addr := range addrs {
-		if err := p.Check(addr); err != nil {
-			return fmt.Errorf("%s resolves to a destination that is not allowed: %w", host, err)
+	// For trusted proxies, check the local DNS answers only when available.
+	if err == nil {
+		for _, addr := range addrs {
+			if err := p.Check(addr); err != nil {
+				return fmt.Errorf("%s resolves to a destination that is not allowed: %w", host, err)
+			}
 		}
 	}
 	return nil

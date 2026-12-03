@@ -303,7 +303,8 @@ func TestAuthHandlers_Login_Requires2FA(t *testing.T) {
 	}
 
 	// Setup 2FA (does not require a valid TOTP code, just generates).
-	setup := h.do(t, http.MethodPost, "/api/auth/setup-2fa", nil, regResp.Token)
+	factorTicket := h.authorizeFactorManagement(t, regResp.Token, "supersecret", "")
+	setup := h.doWithFactorTicket(t, http.MethodPost, "/api/auth/setup-2fa", nil, regResp.Token, factorTicket)
 	if setup.Code != http.StatusOK {
 		t.Fatalf("setup-2fa status = %d; want 200; body=%s", setup.Code, setup.Body.String())
 	}
@@ -470,7 +471,8 @@ func TestWebAuthn_RegisterBegin_ReturnsOptions(t *testing.T) {
 	h := newHarness(t)
 	token := h.registerAndLogin(t)
 
-	rec := h.do(t, http.MethodPost, "/api/auth/webauthn/register/begin", nil, token)
+	factorTicket := h.authorizeFactorManagement(t, token, "supersecret", "")
+	rec := h.doWithFactorTicket(t, http.MethodPost, "/api/auth/webauthn/register/begin", nil, token, factorTicket)
 	if rec.Code != http.StatusOK {
 		t.Fatalf("status = %d; body=%s", rec.Code, rec.Body.String())
 	}

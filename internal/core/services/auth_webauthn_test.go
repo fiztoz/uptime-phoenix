@@ -281,13 +281,13 @@ func TestPasskey_FactorManagementProofIsPurposeBoundAndSingleUse(t *testing.T) {
 	}
 	ticket, err := svc.FinishFactorManagementPasskey(ctx, userID, proofSession, []byte(`{}`))
 	if err != nil || ticket == "" {
-		t.Fatalf("passkey factor proof = %q, %v", ticket, err)
+		t.Fatalf("passkey factor proof failed (empty=%t): %v", ticket == "", err)
 	}
 	_, registrationSession, err := svc.BeginPasskeyRegistration(ctx, userID, ticket)
 	if err != nil {
 		t.Fatalf("authorized registration begin: %v", err)
 	}
-	if _, err := svc.BeginPasskeyRegistration(ctx, userID, ticket); !errors.Is(err, ErrFactorManagementAuthorization) {
+	if _, _, err := svc.BeginPasskeyRegistration(ctx, userID, ticket); !errors.Is(err, ErrFactorManagementAuthorization) {
 		t.Fatalf("replayed registration ticket = %v; want authorization rejection", err)
 	}
 	if _, err := svc.FinishPasskeyRegistration(ctx, userID, registrationSession, "new key", []byte(`{}`)); err != nil {
