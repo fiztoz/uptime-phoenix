@@ -25,7 +25,7 @@ matches the release workflow (`scripts/release/image-tags.sh` prints
 `<image>:<version>` from a version string without a leading `v`; the git tag
 is `v<version>`). The `v0.6.4` git tag and the `0.6.4` GHCR images are
 published with the release. Until they exist, `git checkout v0.6.4` and
-`docker pull …:0.6.4` will fail; the tested candidate was `v0.6.4-rc.4`. This
+`docker pull …:0.6.4` will fail; the tested candidate was `v0.6.4-rc.5`. This
 page is written for the published v0.6.4 artifacts.
 
 Helm examples use the release and namespace from `make helm-install-mariadb`.
@@ -46,7 +46,7 @@ export APP_SELECTOR="app.kubernetes.io/instance=${RELEASE},app.kubernetes.io/nam
    migration files added after v0.6.2
    (`internal/adapters/repository/mariadb/migrations/`). The `v0.6.2` tag
    contains 89 `*.up.sql` files, ending at
-   `089_probe_docker_host_actions.up.sql`. Current `main` and the `v0.6.4-rc.4`
+   `089_probe_docker_host_actions.up.sql`. Current `main` and the `v0.6.4-rc.5`
    tag contain 94, adding these five files that a v0.6.4 process applies at
    startup, before it reports ready:
 
