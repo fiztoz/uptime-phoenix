@@ -2141,6 +2141,13 @@ OpenTelemetry SDK spans: API → WS → worker → checker → notification. Exp
 
 ## 15. Deployment (K8s + Helm)
 
+The optional public-host SSH installer (`probes.sshInstall.enabled`) adds two
+API/all-only init containers. One copies the operator's signing seed to private
+tmpfs; a separate digest-pinned curl image downloads size- and SHA-256-pinned
+release artifacts into per-Pod storage without mounting that seed. Neither is
+part of normal hub, worker, or default single-Pod startup. See the
+[chart's operator guide](../charts/uptime-phoenix/README.md#prepare-a-public-linux-x86_64-probe-over-ssh-optional).
+
 ### Helm Chart Structure
 
 ```

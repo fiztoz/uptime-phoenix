@@ -264,7 +264,7 @@ secret:
 # Enabling opts the worker role (the all-in-one pod is its own worker) into
 # remote connector ownership: PROBES_ENABLED=true plus PROBE_SECRET_KEY_FILE
 # mounted from an operator-owned Secret. The API tier never runs connector
-# workers and never receives the key. The chart never generates, stores or
+# workers, but needs the same key for administration. The chart never generates, stores or
 # rotates the installation key — see docs/multi-region/KEY_PROVISIONING.md for
 # provisioning and permissions, and docs/multi-region/M2_OPERATOR_GUIDE.md for
 # enrollment.
@@ -275,6 +275,23 @@ probes:
   secretName: ""
   # Key inside that Secret; it becomes the mounted file name.
   secretKey: installation-key
+  # Public-host SSH preparation + systemd install (API/all only). Off by default.
+  # See values-probe-ssh-public-amd64.yaml for a complete pinned release profile.
+  sshInstall:
+    enabled: false
+    stageSecretName: ""       # Separate existing Secret; must contain stage.key.
+    downloadImage: curlimages/curl:8.20.0@sha256:b3f1fb2a51d923260350d21b8654bbc607164a987e2f7c84a0ac199a67df812a
+    release:
+      # Trusted public v0.6.4 release files; inert unless sshInstall.enabled=true.
+      # When selecting a different version/architecture, replace BOTH pins.
+      version: "0.6.4"
+      architecture: amd64    # Remote host, not Kubernetes node architecture.
+      helper:
+        sha256: "49d8d14d7f51e9b704dec8443a4e0a732d7bf325015d9b0a35f270f66b5cb7aa"
+        bytes: 51744928
+      probe:
+        sha256: "ee4870359a804da2e12b2379e8178fc5829d207a1e5c2562e872122a33c3d050"
+        bytes: 48259232
 
 # ── Redis EventBus (opt-in, only needed for multi-pod modes) ───────────────────
 redis:

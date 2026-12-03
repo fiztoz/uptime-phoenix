@@ -399,6 +399,45 @@ helm upgrade uptime-phoenix ./charts/uptime-phoenix --reuse-values \
   `docs/multi-region/M4_DEPLOYMENT_COMPAT.md`. The same assertions run in
   `make helm-validate` (`scripts/helm-probes-check.sh`).
 
+#### Prepare a public Linux x86_64 probe over SSH (optional)
+
+**Use a chart revision containing this feature. The already published chart 0.6.4
+does not implement it.** Keep your working Helm values; add
+[`values-probe-ssh-public-amd64.yaml`](values-probe-ssh-public-amd64.yaml) as
+the **last** values file (in Argo CD: `spec.source.helm.valueFiles`, relative
+to the chart). Chart **0.6.5** defaults to the verified **v0.6.4 Linux amd64** helper
+and probe pins; omit the `release` block unless overriding both artifacts.
+You do not need a PVC or another Secret for artifacts.
+
+1. In the release namespace, keep the original `phx-probe-key` /
+   `installation-key`. Supply a separate existing `phx-probe-stage` Secret with
+   `stage.key` (exactly 32 raw bytes). The chart never creates or rotates either.
+   Back them up securely; do not paste key material into values.
+2. Remove manual probe installer / policy entries from `config.env`. Do **not**
+   set `PROBE_ENDPOINT_POLICY_FILE`: the public-only default is intentional.
+   Permit API Pod HTTPS egress to GitHub Releases (including release-asset
+   redirects), API → target SSH (normally TCP 22) and hub → target probe listener
+   (normally TCP 8443). If using egress NetworkPolicies, add destination-specific
+   allows; this overlay does not broaden them.
+3. Render with your real base values followed by the overlay, review the diff,
+   then sync. API/all Pods privately copy the stage key to tmpfs and download
+   the two pinned release files into a per-Pod emptyDir (~96 MiB for this profile).
+   Allow for that ephemeral storage on **each** API replica. Failure of HTTPS,
+   size or SHA-256 verification stops the init container; a Pod will not
+   start an API with unverified files. The app mounts both directories read-only. Workers receive only the
+   installation key; they never mount the signer or run the downloader.
+4. Once the API rollout is Ready, open **Probes → Prepare host (SSH password)**.
+   Use the helper version, architecture, SHA-256 and byte count from the
+   chart defaults under `probes.sshInstall.release` (use the `helper` pin, not `probe`). Verify the SSH host
+   fingerprint from a trusted host console. Host preparation and the subsequent
+   systemd probe install are separate operations. See
+   [the bootstrap contract](../../docs/multi-region/M8_HOST_BOOTSTRAP.md).
+
+Turning off `probes.sshInstall.enabled` removes installer wiring on rollout;
+leave `probes.enabled` on to keep existing probe connections. Nothing uninstalls
+a remote host. Private endpoint policy and Docker/OCI artifact provisioning
+are outside this **public, systemd** profile.
+
 ### Application data claims when upgrading split deployments
 
 Only `mode: all` mounts the application `<fullname>-data` claim at `/data`.

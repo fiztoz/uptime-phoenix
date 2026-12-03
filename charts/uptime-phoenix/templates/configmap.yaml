@@ -1,3 +1,4 @@
+{{- include "phoenix.validateProbeInstaller" . -}}
 apiVersion: v1
 kind: ConfigMap
 metadata:

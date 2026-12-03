@@ -96,7 +96,10 @@ verification, pinned release-source propagation, moved-tag rejection and
 fail-closed publication dependencies using temporary repositories and a fake
 GitHub API. `make helm-validate` runs
 `scripts/issue67-ext-token-checksum.sh` to assert tokenless extensions still
-render while the retired static browser launch credential is rejected.
+render while the retired static browser launch credential is rejected. It also runs
+`scripts/helm-probes-check.sh` for offline all/API/split-worker renders and
+rejected installer settings, and `scripts/test-helm-probe-installer.py` for the
+chart’s release-fetch script against valid and corrupt fixtures. This gate does not connect to an SSH host or deploy to Kubernetes.
 `make m6-backend-harness-gate` checks that the database-test result parser rejects
 missing coverage, failures and unexpected skips. These are portable tooling
 regressions, not actual image builds or database execution. Before a release,
