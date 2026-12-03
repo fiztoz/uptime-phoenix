@@ -13,7 +13,7 @@
   } from "#lib/api/probes.js";
   import { probeEventMatches } from "#lib/probe-detail-events.js";
   import ProbeStatus from "#lib/components/ProbeStatus.svelte";
-  import ProbeHostBootstrap from "#lib/components/ProbeHostBootstrap.svelte";
+  import ProbeSetup from "#lib/components/ProbeSetup.svelte";
   import EmptyState from "#lib/components/EmptyState.svelte";
   import * as m from "#lib/paraglide/messages.js";
   let items = $state<ProbeView[]>([]);
@@ -135,7 +135,7 @@
           class="inline-flex items-center gap-2 rounded-lg border border-border px-4 py-2 text-sm hover:bg-accent"
           onclick={() => (bootstrapping = !bootstrapping)}
           aria-expanded={bootstrapping}
-          ><KeyRound class="h-4 w-4" />{m.probes_bootstrap_open()}</button
+          ><KeyRound class="h-4 w-4" />{m.probes_setup_title()}</button
         ><button
           class="inline-flex items-center gap-2 rounded-lg bg-primary px-4 py-2 text-sm font-medium text-primary-foreground hover:bg-primary/90"
           onclick={() => (creating = !creating)}
@@ -151,8 +151,9 @@
       {m.probes_admin_only()}
     </p>
   {:else}
-    {#if bootstrapping}<ProbeHostBootstrap
+    {#if bootstrapping}<ProbeSetup
         onclose={() => (bootstrapping = false)}
+        onactive={() => void load()}
       />{/if}
     {#if creating}<form
         onsubmit={create}

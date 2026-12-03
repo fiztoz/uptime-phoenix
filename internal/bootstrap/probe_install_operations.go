@@ -11,6 +11,7 @@ import (
 	"github.com/fiztoz/uptime-phoenix/internal/adapters/probe"
 	"github.com/fiztoz/uptime-phoenix/internal/adapters/provisioning"
 	"github.com/fiztoz/uptime-phoenix/internal/adapters/repository"
+	"github.com/fiztoz/uptime-phoenix/internal/core/domain"
 	"github.com/fiztoz/uptime-phoenix/internal/core/services"
 )
 
@@ -39,10 +40,18 @@ type probeInstallOperations struct {
 	activation *services.ProbeActivationOperationService
 	cleanup    *services.ProbeCleanupOperationService
 	factory    *provisioning.SSHProbeInstallSessionFactory
+	profile    *domain.ProbeSetupProfile
 	// bootstrap is the one-time SSH-password host preparation; bootstrapper
 	// holds its own artifact directory handle.
 	bootstrap    *services.ProbeHostBootstrapService
 	bootstrapper *provisioning.SSHProbeHostBootstrapper
+}
+
+func (o *probeInstallOperations) setupProfile() *domain.ProbeSetupProfile {
+	if o == nil {
+		return nil
+	}
+	return o.profile
 }
 
 // bootstrapService returns the handler-facing host bootstrap service, or nil.
@@ -108,6 +117,10 @@ func newProbeInstallOperations(ctx context.Context, cfg Config, db *bun.DB, admi
 	if !cfg.ProbeSSHInstallEnabled || cfg.Mode == "worker" {
 		return nil, nil
 	}
+	profile, err := provisioning.LoadProbeSetupProfile(cfg.ProbeInstallArtifactDir)
+	if err != nil {
+		return nil, fmt.Errorf("loading probe setup profile: %w", err)
+	}
 	policy, err := probe.LoadEndpointPolicy(cfg.ProbeEndpointPolicyFile)
 	if err != nil {
 		return nil, err
@@ -157,7 +170,7 @@ func newProbeInstallOperations(ctx context.Context, cfg Config, db *bun.DB, admi
 		_ = factory.Close()
 		return nil, err
 	}
-	ops := &probeInstallOperations{svc: svc, activation: activation, cleanup: cleanup, factory: factory}
+	ops := &probeInstallOperations{svc: svc, activation: activation, cleanup: cleanup, factory: factory, profile: profile}
 	// The host bootstrap installs the same stage-authority PUBLIC key the
 	// signer above signs with, so a bootstrapped host trusts this hub.
 	bootstrapper, err := provisioning.NewSSHProbeHostBootstrapper(cfg.ProbeInstallArtifactDir, policy, signer.PublicKey())

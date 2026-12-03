@@ -849,6 +849,7 @@ func Run(cfg Config) error {
 		ProbeActivations:    handlers.NewProbeActivationHandlers(installOperations.activationService(), cfg.ProbeSSHInstallEnabled && cfg.Mode != "worker"),
 		ProbeCleanups:       handlers.NewProbeCleanupHandlers(installOperations.cleanupService(), cfg.ProbeSSHInstallEnabled && cfg.Mode != "worker"),
 		ProbeHostBootstraps: handlers.NewProbeHostBootstrapHandlers(installOperations.bootstrapService(), cfg.ProbeSSHInstallEnabled && cfg.Mode != "worker"),
+		ProbeSetup:          handlers.NewProbeSetupHandlers(installOperations.setupProfile()),
 		Production:          cfg.Production,
 		TrustedProxyCIDRs:   trustedProxyCIDRs,
 		RateLimit: middleware.RateLimitConfig{

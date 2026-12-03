@@ -680,14 +680,19 @@ monitors. The chart NetworkPolicy (when enabled) allows HTTP(S) to in-cluster Po
 The admin installer (`PROBE_SSH_INSTALL_ENABLED=true`) logs in only with a restricted
 root key forced to `phoenix-probe-admin authorized-dispatch`. Prepare each host once:
 
-- **Password bootstrap (recommended).** Probes page → *Prepare host (SSH password)*, or
-  `POST /api/probe-host-bootstraps`.
+- **Guided setup (recommended).** Open **Probes → Set up probe** with a chart and
+  app that support the staged setup profile. The hub supplies the release pins;
+  no version, checksum or byte count is entered in the form.
   - Enter the host, port, SSH user and password.
   - Enter the host-key fingerprint, verified on the host:
-    `ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub`.
-  - Paste the deployment private key you will use for installs.
-  - Pin the `phoenix-probe-admin_<version>_linux_<arch>` release placed in
-    `PROBE_INSTALL_ARTIFACT_DIR`.
+    `ssh-keygen -E sha256 -lf /etc/ssh/ssh_host_ed25519_key.pub`.
+  - Enter the dedicated deployment private key you will use for installs.
+  - After **Prepare host** verifies the restricted key, use **Install runtime**
+    and **Activate and enroll**. If you lose the page, resume with the install
+    operation ID. Do not create a second registration for that activation.
+
+  Legacy hubs can still call `POST /api/probe-host-bootstraps` with the explicit
+  helper pin for the binary staged in `PROBE_INSTALL_ARTIFACT_DIR`.
 
   A non-root user must be able to `sudo` with the same password, without a TTY. The
   password is used once and never stored, logged or returned. The hub installs the

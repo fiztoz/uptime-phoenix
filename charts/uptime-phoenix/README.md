@@ -426,12 +426,20 @@ You do not need a PVC or another Secret for artifacts.
    size or SHA-256 verification stops the init container; a Pod will not
    start an API with unverified files. The app mounts both directories read-only. Workers receive only the
    installation key; they never mount the signer or run the downloader.
-4. Once the API rollout is Ready, open **Probes → Prepare host (SSH password)**.
-   Use the helper version, architecture, SHA-256 and byte count from the
-   chart defaults under `probes.sshInstall.release` (use the `helper` pin, not `probe`). Verify the SSH host
-   fingerprint from a trusted host console. Host preparation and the subsequent
-   systemd probe install are separate operations. See
-   [the bootstrap contract](../../docs/multi-region/M8_HOST_BOOTSTRAP.md).
+4. With **chart 0.6.6 and app 0.6.6 or later**, wait for the API rollout to be
+   Ready, then open **Probes → Set up probe**. The init container
+   writes `setup-profile.json` only after verifying both downloads. The hub
+   reads it from the read-only artifact mount, so the operator sees the actual
+   versions and architecture and never types hashes or byte counts. Verify the
+   SSH host fingerprint out of band on a trusted console, use a dedicated
+   deployment key, then follow **Prepare host → Install runtime → Activate and enroll**.
+   Use **Host already prepared** to skip the password step, or **Resume an install**
+   with an operation ID to read an existing receipt without submitting it again.
+   Activation creates the registration; do not create one separately.
+
+   The published chart 0.6.5 and app 0.6.4 do not include this guided flow. Their
+   independent pinned admin APIs remain supported. See the
+   [bootstrap contract](../../docs/multi-region/M8_HOST_BOOTSTRAP.md).
 
 Turning off `probes.sshInstall.enabled` removes installer wiring on rollout;
 leave `probes.enabled` on to keep existing probe connections. Nothing uninstalls
