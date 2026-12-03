@@ -83,4 +83,49 @@ for mode in api worker split; do
   grep -q 'claimName: uptime-phoenix-mariadb' <<<"$out" || fail "$mode does not mount MariaDB storage"
 done
 
+echo "==> upgrading old hub values without an sshInstall map stays valid"
+render --set probes.sshInstall=null --set mode=api >/dev/null
+
+echo "==> the public SSH profile supplies its file paths only to API/all Pods"
+profile="$chart/values-probe-ssh-public-amd64.yaml"
+split=(--set mode=split,database.engine=mariadb,mariadb.enabled=true,valkey.enabled=true)
+for template in deployment-api deployment; do
+  opts=(--set mode=all)
+  if [[ $template == deployment-api ]]; then opts=("${split[@]}"); fi
+  out=$(render --show-only "templates/$template.yaml" "${opts[@]}" -f "$profile")
+  for needle in 'name: prepare-stage-key' 'name: fetch-probe-release' 'secretName: "phx-probe-stage"' \
+    'name: PROBE_SSH_INSTALL_ENABLED' 'value: /etc/phoenix-installer/private/stage.key' \
+    'mountPath: /etc/phoenix-installer/private' 'value: /opt/phoenix-installer/artifacts' \
+    'mountPath: /opt/phoenix-installer/artifacts' 'workingDir: /artifacts' 'mountPath: /artifacts'; do
+    grep -Fq "$needle" <<<"$out" || fail "$template missing $needle"
+  done
+  for pin in '0.6.4' amd64 49d8d14d7f51e9b704dec8443a4e0a732d7bf325015d9b0a35f270f66b5cb7aa \
+    51744928 ee4870359a804da2e12b2379e8178fc5829d207a1e5c2562e872122a33c3d050 48259232; do
+    grep -Fq "value: \"$pin\"" <<<"$out" || fail "public profile missing default release pin: $pin"
+  done
+  if grep -q PROBE_ENDPOINT_POLICY_FILE <<<"$out"; then fail "public profile must use the default endpoint policy"; fi
+done
+out=$(render --show-only templates/deployment-worker.yaml "${split[@]}" -f "$profile")
+grep -q PROBE_SECRET_KEY_FILE <<<"$out" || fail "worker lost the installation key"
+if grep -Eq 'phx-probe-stage|prepare-stage-key|probe-stage-key|probe-install-artifacts|fetch-probe-release|PROBE_SSH_INSTALL_ENABLED|PROBE_ENDPOINT_POLICY_FILE' <<<"$out"; then
+  fail "installer wiring leaked into the worker"
+fi
+out=$(render --show-only templates/deployment.yaml --set probes.enabled=true,probes.secretName=phx-probe-key)
+if grep -Eq 'prepare-stage-key|fetch-probe-release|PROBE_SSH_INSTALL_ENABLED' <<<"$out"; then fail "installer is not opt-in"; fi
+
+reject() {
+  local override=$1 expected=$2
+  if out=$(render -f "$profile" --set "$override" 2>&1); then fail "accepted invalid setting: $override"; fi
+  grep -Fq "$expected" <<<"$out" || fail "wrong validation error for $override"
+}
+reject 'probes.enabled=false' 'requires probes.enabled=true'
+reject 'probes.sshInstall.stageSecretName=' 'separate existing Secret'
+reject 'probes.sshInstall.stageSecretName=phx-probe-key' 'separate existing Secret'
+reject 'mode=worker,database.engine=mariadb,mariadb.enabled=true' 'requires an API workload'
+reject 'probes.sshInstall.downloadImage=example:latest' 'digest-pinned'
+reject 'probes.sshInstall.release.version=../invalid' 'release.version'
+reject 'probes.sshInstall.release.architecture=x86_64' 'release.architecture'
+reject 'probes.sshInstall.release.helper.sha256=invalid' 'SHA-256'
+reject 'probes.sshInstall.release.probe.bytes=134217729' 'positive integer'
+reject 'config.env[0].name=PROBE_ENDPOINT_POLICY_FILE' 'remove PROBE_ENDPOINT_POLICY_FILE'
 echo "helm-probes-check: ok"

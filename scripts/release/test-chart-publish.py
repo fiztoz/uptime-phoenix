@@ -2,6 +2,7 @@
 """Verify the actual release workflow blocks fan-in when chart publication fails."""
 
 import os
+import shutil
 from pathlib import Path
 import subprocess
 import tempfile
@@ -23,13 +24,35 @@ def main():
     os.umask(0o077)
     with tempfile.TemporaryDirectory(prefix="phoenix-chart-publish-") as directory:
         temporary = Path(directory)
+        helper = Path("scripts/release/chart-app-version.py")
+        (temporary / helper.parent).mkdir(parents=True)
+        shutil.copyfile(root / helper, temporary / helper)
+        metadata = temporary / "charts/uptime-phoenix/Chart.yaml"
+        metadata.parent.mkdir(parents=True)
+        metadata.write_text('version: 0.5.0-rc.1\nappVersion: "0.4.9"\n')
+        def selection(tag):
+            outputs = temporary / "outputs"
+            outputs.write_text("")
+            subprocess.run(["bash", str(root / "scripts/release/resolve-selection.sh")],
+                           cwd=temporary, check=True, capture_output=True, timeout=10,
+                           env={**os.environ, "EVENT_NAME": "push", "REF_NAME": tag, "REPO_OWNER": "fixture",
+                                "VERSION_REGEX": r"^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$",
+                                "GITHUB_OUTPUT": str(outputs)})
+            values = dict(line.split("=", 1) for line in outputs.read_text().splitlines())
+            return [values[k] for k in ("publish", "build_chart", "build_binaries", "build_aio",
+                                        "build_split", "build_probe", "skip_docker")]
+
+        if selection("v0.5.0-rc.1") != ["1", "1", "0", "0", "0", "0", "1"]:
+            raise SystemExit("independently versioned chart tag must select ONLY the chart")
+        if selection("v0.5.1") != ["1", "1", "1", "1", "1", "1", "0"]:
+            raise SystemExit("ordinary application tag must retain full publication")
         fake_bin = temporary / "bin"
         fake_bin.mkdir()
         helm = fake_bin / "helm"
         helm.write_text(
             "#!/usr/bin/env bash\nset -euo pipefail\n"
             "if [[ ${1:-} == show && ${2:-} == chart ]]; then\n"
-            "  printf 'version: 0.5.0-rc.1\\nappVersion: 0.5.0-rc.1\\n'\n"
+            "  printf 'version: 0.5.0-rc.1\\nappVersion: 0.4.9\\n'\n"
             "elif [[ ${1:-} == push && ${3:-} == oci://ghcr.io/fixture/charts ]]; then\n"
             "  printf 'push\\n' >> \"$PUSH_LOG\"\n"
             "  exit \"$PUSH_EXIT\"\n"

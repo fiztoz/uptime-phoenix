@@ -201,22 +201,23 @@ CHART_SRC="${OUT_DIR}/chart-src"
 rm -rf "$CHART_SRC"
 cp -R charts/uptime-phoenix "$CHART_SRC"
 # Portable in-place appVersion stamp.
-python3 - "$CHART_SRC/Chart.yaml" "$VERSION" <<'PY'
+app_version="$(python3 scripts/release/chart-app-version.py "$VERSION")"
+python3 - "$CHART_SRC/Chart.yaml" "$VERSION" "$app_version" <<'PY'
 import pathlib, sys, re
 path = pathlib.Path(sys.argv[1])
-version = sys.argv[2]
+version, app_version = sys.argv[2:]
 text = path.read_text(encoding="utf-8")
 text2, version_count = re.subn(r'(?m)^version:\s*.*$', f'version: "{version}"', text, count=1)
-text2, app_count = re.subn(r'(?m)^appVersion:\s*.*$', f'appVersion: "{version}"', text2, count=1)
+text2, app_count = re.subn(r'(?m)^appVersion:\s*.*$', f'appVersion: "{app_version}"', text2, count=1)
 if version_count != 1 or app_count != 1:
     raise SystemExit(f"failed to stamp version metadata in {path}")
 path.write_text(text2, encoding="utf-8")
-print(f"stamped version={version} appVersion={version}")
+print(f"stamped version={version} appVersion={app_version}")
 PY
 
 if command -v helm >/dev/null 2>&1; then
   helm lint "$CHART_SRC"
-  helm package "$CHART_SRC" --version "$VERSION" --app-version "$VERSION" --destination "$CHART_DIR"
+  helm package "$CHART_SRC" --version "$VERSION" --app-version "$app_version" --destination "$CHART_DIR"
   helm template uptime-phoenix "$CHART_SRC" > "${OUT_DIR}/helm-template.yaml"
 else
   echo "    helm not installed; skipped package/lint/template" >&2

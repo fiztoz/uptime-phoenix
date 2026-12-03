@@ -25,7 +25,8 @@
 #     environment only allows tags matching v*. GitHub evaluates that policy
 #     against github.ref (the dispatched ref), not the tag the job later checks
 #     out. Dispatch-from-main fails the publish jobs in ~1s with empty steps.
-#   - push of tags matching v*: dry-run then publish ALL artifacts for that tag.
+#   - v* tag push: normally publish all artifacts. A matching Chart.yaml version
+#     with a different appVersion reserves the tag for chart-only publication.
 #
 # Integrity rules (unchanged — now enforced per parallel job via the
 # ./.github/actions/bind-release-ref composite):
@@ -825,6 +826,7 @@ jobs:
           IMAGE_OWNER: ${{ env.IMAGE_OWNER }}
         run: |
           set -euo pipefail
+          app_version="$(python3 scripts/release/chart-app-version.py "$VERSION")"
           # Prefer the dry-run stamped chart package if present; otherwise re-package.
           CHART_TGZ="dist/release-${VERSION}/charts/uptime-phoenix-${VERSION}.tgz"
           if [ ! -f "${CHART_TGZ}" ]; then CHART_TGZ=""; fi
@@ -832,19 +834,19 @@ jobs:
             echo "No chart tgz in dry-run artifact; packaging from charts/uptime-phoenix"
             CHART_SRC="$(mktemp -d)/uptime-phoenix"
             cp -R charts/uptime-phoenix "${CHART_SRC}"
-            python3 - "${CHART_SRC}/Chart.yaml" "${VERSION}" <<'PY'
+            python3 - "${CHART_SRC}/Chart.yaml" "${VERSION}" "${app_version}" <<'PY'
           import pathlib, sys, re
           path = pathlib.Path(sys.argv[1])
-          version = sys.argv[2]
+          version, app_version = sys.argv[2:]
           text = path.read_text(encoding="utf-8")
           text2, vn = re.subn(r'(?m)^version:\s*.*$', f'version: "{version}"', text, count=1)
-          text2, an = re.subn(r'(?m)^appVersion:\s*.*$', f'appVersion: "{version}"', text2, count=1)
+          text2, an = re.subn(r'(?m)^appVersion:\s*.*$', f'appVersion: "{app_version}"', text2, count=1)
           if vn != 1 or an != 1:
               raise SystemExit(f"failed to stamp chart version metadata in {path}")
           path.write_text(text2, encoding="utf-8")
           PY
             mkdir -p "dist/release-${VERSION}/charts"
-            helm package "${CHART_SRC}" --version "${VERSION}" --app-version "${VERSION}" --destination "dist/release-${VERSION}/charts"
+            helm package "${CHART_SRC}" --version "${VERSION}" --app-version "${app_version}" --destination "dist/release-${VERSION}/charts"
             CHART_TGZ=""
             for f in "dist/release-${VERSION}/charts"/uptime-phoenix-*.tgz; do
               if [ -f "$f" ]; then
@@ -859,7 +861,7 @@ jobs:
           fi
           metadata="$(helm show chart "${CHART_TGZ}")"
           grep -Fx "version: ${VERSION}" <<<"${metadata}" >/dev/null
-          grep -Fx "appVersion: ${VERSION}" <<<"${metadata}" >/dev/null
+          grep -Fx "appVersion: ${app_version}" <<<"${metadata}" >/dev/null
           echo "Pushing ${CHART_TGZ} to oci://ghcr.io/${IMAGE_OWNER}/charts"
           # Helm OCI: package lands as ghcr.io/<owner>/charts/uptime-phoenix:<chartVersion>
           # A selected chart must publish successfully before the release fan-in.
@@ -935,6 +937,8 @@ jobs:
           # new commit on main. If the release already exists, files are updated.
           draft: false
           prerelease: ${{ contains(env.VERSION, '-') }}
+          # A chart-only patch must not displace the latest application download.
+          make_latest: ${{ needs.dry_run.outputs.build_chart == '1' && needs.dry_run.outputs.build_binaries == '0' && needs.dry_run.outputs.build_split == '0' && needs.dry_run.outputs.build_probe == '0' && needs.dry_run.outputs.build_aio == '0' && 'false' || 'legacy' }}
           generate_release_notes: true
           fail_on_unmatched_files: false
           files: |

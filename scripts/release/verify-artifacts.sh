@@ -94,7 +94,8 @@ if [[ -f "$chart" ]]; then
   chart_version="$(awk '$0 ~ /^version: / {sub(/^version: /, ""); print; exit}' <<<"$chart_metadata")"
   chart_app_version="$(awk '$0 ~ /^appVersion: / {sub(/^appVersion: /, ""); print; exit}' <<<"$chart_metadata")"
   [[ "$chart_version" == "$version" ]] || { echo "Chart version does not match ${version}" >&2; exit 1; }
-  [[ "$chart_app_version" == "$version" ]] || { echo "Chart appVersion does not match ${version}" >&2; exit 1; }
+  expected_app="$(python3 scripts/release/chart-app-version.py "$version")"
+  [[ "$chart_app_version" == "$expected_app" ]] || { echo "Chart appVersion does not match ${expected_app}" >&2; exit 1; }
 fi
 
 echo "Release artifacts verified for ${version}"

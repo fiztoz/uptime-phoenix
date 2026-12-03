@@ -1,0 +1,7 @@
+# Overlay on your existing split/DB/auth values. Uses the chart's default pins.
+probes:
+  enabled: true
+  secretName: phx-probe-key
+  sshInstall:
+    enabled: true
+    stageSecretName: phx-probe-stage

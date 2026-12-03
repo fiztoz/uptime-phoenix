@@ -22,7 +22,7 @@ if [[ "$EVENT_NAME" == "push" ]]; then
   build_chart=1
   build_binaries=1
   skip_docker=0
-  echo "tag_push: full release version=${version} tag=${tag_name} (publish after dry-run if Environment approves)"
+  echo "tag_push: resolving artifacts for ${tag_name} (publish after CI and Environment approval)"
 else
   version="${RAW_VERSION#v}"
   if [[ -z "$version" ]]; then
@@ -57,6 +57,18 @@ fi
 if ! printf '%s' "$version" | grep -Eq "$VERSION_REGEX"; then
   echo "ERROR: version '${version}' is not supported SemVer (expected X.Y.Z or X.Y.Z-prerelease)." >&2
   exit 2
+fi
+
+# Chart.yaml explicitly reserves this version for a chart with an independent
+# appVersion. Never publish images/binaries under a chart-only version.
+app_version="$(python3 scripts/release/chart-app-version.py "$version")"
+if [[ "$app_version" != "$version" ]]; then
+  if [[ "$EVENT_NAME" != push && "${build_aio}${build_split}${build_probe}${build_chart}${build_binaries}" != 00010 ]]; then
+    echo "Chart-only version: select only build_chart, or choose a different application version." >&2
+    exit 2
+  fi
+  build_aio=0; build_split=0; build_probe=0; build_chart=1; build_binaries=0; skip_docker=1
+  echo "Chart-only release: chart ${version}, existing app ${app_version}."
 fi
 
 {

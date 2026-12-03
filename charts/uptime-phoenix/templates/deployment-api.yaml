@@ -1,4 +1,5 @@
 {{- if or (eq .Values.mode "api") (eq .Values.mode "split") }}
+{{- $installer := .Values.probes.sshInstall | default dict }}
 apiVersion: apps/v1
 kind: Deployment
 metadata:
@@ -31,6 +32,9 @@ spec:
       {{- if or $waitForDeps .Values.probes.enabled }}
       initContainers:
         {{- include "phoenix.probeKeyInitContainer" . | nindent 8 }}
+        {{- if $installer.enabled }}
+        {{- include "phoenix.probeInstallerInitContainers" . | nindent 8 }}
+        {{- end }}
         {{- $waitForDeps | nindent 8 }}
       {{- end }}
       containers:
@@ -58,6 +62,9 @@ spec:
                   key: db-dsn
             {{- include "phoenix.eventBusEnv" . | nindent 12 }}
             {{- include "phoenix.probeEnv" . | nindent 12 }}
+            {{- if $installer.enabled }}
+            {{- include "phoenix.probeInstallerEnv" . | nindent 12 }}
+            {{- end }}
             - name: JWT_SECRET
               valueFrom:
                 secretKeyRef:
@@ -109,6 +116,9 @@ spec:
             - name: tmp
               mountPath: /tmp
             {{- include "phoenix.probeVolumeMounts" . | nindent 12 }}
+            {{- if $installer.enabled }}
+            {{- include "phoenix.probeInstallerMounts" . | nindent 12 }}
+            {{- end }}
           startupProbe:
             {{- toYaml .Values.startupProbe | nindent 12 }}
           livenessProbe:
@@ -127,4 +137,7 @@ spec:
         - name: tmp
           emptyDir: {}
         {{- include "phoenix.probeVolumes" . | nindent 8 }}
+        {{- if $installer.enabled }}
+        {{- include "phoenix.probeInstallerVolumes" . | nindent 8 }}
+        {{- end }}
 {{- end }}
