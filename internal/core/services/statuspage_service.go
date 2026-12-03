@@ -1178,8 +1178,8 @@ func (s *StatusPageService) ListCNAMEs(ctx context.Context, statusPageID int64) 
 
 // ResolveDomain looks up a published status page by its custom domain. Returns
 // ErrNotFound when the matching page is unpublished.
-func (s *StatusPageService) ResolveDomain(ctx context.Context, domain string) (*domain.StatusPage, error) {
-	cname, err := s.cnameRepo.GetByDomain(ctx, domain)
+func (s *StatusPageService) ResolveDomain(ctx context.Context, hostname string) (*domain.StatusPage, error) {
+	cname, err := s.cnameRepo.GetByDomain(ctx, hostname)
 	if err != nil {
 		return nil, fmt.Errorf("status page service: resolve domain: %w", err)
 	}
