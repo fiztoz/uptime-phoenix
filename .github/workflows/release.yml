@@ -630,12 +630,12 @@ jobs:
           password: ${{ secrets.GITHUB_TOKEN }}
       - name: Install cosign
         uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
+      - name: Install pinned ORAS
+        run: bash scripts/release/setup-oras.sh
       - name: Promote and sign gated multi-arch all-in-one image
         env:
           VERSION: ${{ env.VERSION }}
           IMAGE_OWNER: ${{ env.IMAGE_OWNER }}
-          REGISTRY_USERNAME: ${{ github.actor }}
-          REGISTRY_PASSWORD: ${{ secrets.GITHUB_TOKEN }}
         run: |
           set -euo pipefail
           IMAGE="ghcr.io/${IMAGE_OWNER}/uptime-phoenix"
@@ -701,13 +701,13 @@ jobs:
           password: ${{ secrets.GITHUB_TOKEN }}
       - name: Install cosign
         uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
+      - name: Install pinned ORAS
+        run: bash scripts/release/setup-oras.sh
       - name: Promote and sign gated multi-arch split image
         env:
           VERSION: ${{ env.VERSION }}
           IMAGE_OWNER: ${{ env.IMAGE_OWNER }}
           TARGET: ${{ matrix.target }}
-          REGISTRY_USERNAME: ${{ github.actor }}
-          REGISTRY_PASSWORD: ${{ secrets.GITHUB_TOKEN }}
         run: |
           set -euo pipefail
           IMAGE="ghcr.io/${IMAGE_OWNER}/uptime-phoenix-${TARGET}"
@@ -770,12 +770,12 @@ jobs:
           password: ${{ secrets.GITHUB_TOKEN }}
       - name: Install cosign
         uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
+      - name: Install pinned ORAS
+        run: bash scripts/release/setup-oras.sh
       - name: Promote and sign gated multi-arch probe image
         env:
           VERSION: ${{ env.VERSION }}
           IMAGE_OWNER: ${{ env.IMAGE_OWNER }}
-          REGISTRY_USERNAME: ${{ github.actor }}
-          REGISTRY_PASSWORD: ${{ secrets.GITHUB_TOKEN }}
         run: |
           set -euo pipefail
           IMAGE="ghcr.io/${IMAGE_OWNER}/uptime-phoenix-probe"
@@ -796,12 +796,15 @@ jobs:
 
   publish_chart:
     name: publish / chart
-    needs: [dry_run, ci_gate]
-    # An intentionally skipped dry-run ancestor otherwise propagates an implicit
-    # success() skip to this job even when both direct gates passed.
+    needs: [dry_run, ci_gate, publish_aio, publish_split, publish_probe]
+    # Chart-only releases intentionally skip the image jobs. For an app release
+    # do not expose a chart pointing at images whose publication failed.
     if: >-
       !cancelled() && needs.dry_run.result == 'success' && needs.ci_gate.result == 'success' &&
-      needs.dry_run.outputs.publish == '1' && needs.dry_run.outputs.build_chart == '1'
+      needs.dry_run.outputs.publish == '1' && needs.dry_run.outputs.build_chart == '1' &&
+      (needs.dry_run.outputs.build_aio != '1' || needs.publish_aio.result == 'success') &&
+      (needs.dry_run.outputs.build_split != '1' || needs.publish_split.result == 'success') &&
+      (needs.dry_run.outputs.build_probe != '1' || needs.publish_probe.result == 'success')
     runs-on: ubuntu-latest
     timeout-minutes: 30
     environment: release

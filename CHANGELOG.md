@@ -11,7 +11,21 @@ at the bottom.
 
 ## [Unreleased]
 
-## [0.6.6]
+## [0.6.7]
+
+### Security
+
+- Update the locked DOMPurify version to 3.4.18 for
+  [GHSA-qm7q-q8h9-jg8q](https://github.com/advisories/GHSA-qm7q-q8h9-jg8q).
+
+### Fixed
+
+- Promote gated OCI images with a pinned registry client, verify the published
+  digests, and publish app charts only after the selected image jobs succeed.
+- Includes the guided probe setup introduced in 0.6.6. The 0.6.6 release did
+  not publish its application images; upgrade the chart directly to 0.6.7.
+
+## [0.6.6] — image publication incomplete
 
 ### Added
 

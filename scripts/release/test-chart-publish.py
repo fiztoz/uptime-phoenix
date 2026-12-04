@@ -12,6 +12,13 @@ import textwrap
 def main():
     root = Path(__file__).resolve().parents[2]
     lines = (root / ".github/workflows/release.yml").read_text().splitlines()
+    chart_job = "\n".join(lines[lines.index("  publish_chart:"):lines.index("  create_release:")])
+    if "needs: [dry_run, ci_gate, publish_aio, publish_split, publish_probe]" not in chart_job:
+        raise SystemExit("chart publication must depend on the selected app image jobs")
+    for family in ("aio", "split", "probe"):
+        guard = f"(needs.dry_run.outputs.build_{family} != '1' || needs.publish_{family}.result == 'success')"
+        if guard not in chart_job:
+            raise SystemExit("chart publication must refuse a failed selected image family: " + family)
     header = lines.index("      - name: Package and push Helm chart to OCI")
     start = lines.index("        run: |", header) + 1
     end = start
