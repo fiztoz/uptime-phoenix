@@ -10,8 +10,9 @@ import (
 	"os"
 	"path"
 
-	"github.com/fiztoz/uptime-phoenix/internal/core/domain"
 	"golang.org/x/sys/unix"
+
+	"github.com/fiztoz/uptime-phoenix/internal/core/domain"
 )
 
 // InspectSystemdFiles compares only the fixed helper, identity-derived unit,

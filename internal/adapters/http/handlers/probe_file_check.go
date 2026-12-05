@@ -7,10 +7,11 @@ import (
 	"io"
 	"net/http"
 
+	"github.com/labstack/echo/v4"
+
 	"github.com/fiztoz/uptime-phoenix/internal/core/domain"
 	"github.com/fiztoz/uptime-phoenix/internal/core/ports"
 	"github.com/fiztoz/uptime-phoenix/internal/core/services"
-	"github.com/labstack/echo/v4"
 )
 
 // ProbeFileCheckHandlers serves both recorded-install and enrolled-probe views.

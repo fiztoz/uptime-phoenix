@@ -8,9 +8,10 @@ import (
 	"errors"
 	"strings"
 
+	"golang.org/x/crypto/ssh"
+
 	"github.com/fiztoz/uptime-phoenix/internal/adapters/probe"
 	"github.com/fiztoz/uptime-phoenix/internal/core/domain"
-	"golang.org/x/crypto/ssh"
 )
 
 // SSHProbeCheckFilesCommand is an exact forced-command selector, not a shell template.
