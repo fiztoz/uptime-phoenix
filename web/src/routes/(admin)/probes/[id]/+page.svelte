@@ -1,5 +1,6 @@
 <script lang="ts">
   import { probeBacklogDisplay } from "#lib/probe-backlog.js";
+  import ProbeFileCheck from "#lib/components/ProbeFileCheck.svelte";
   import { onMount, untrack } from "svelte";
   import { realtime } from "#lib/stores/ws.svelte.js";
   import { page } from "$app/state";
@@ -272,6 +273,7 @@
             onUpdate={updateReceipt}
           />{/key}{/if}
       {#if remote}
+        {#key probe.id}<ProbeFileCheck kind="probe" id={probe.id} />{/key}
         <form
           onsubmit={save}
           class="space-y-4 rounded-xl border border-border bg-card p-5"

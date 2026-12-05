@@ -40,6 +40,7 @@ type probeInstallOperations struct {
 	activation *services.ProbeActivationOperationService
 	cleanup    *services.ProbeCleanupOperationService
 	factory    *provisioning.SSHProbeInstallSessionFactory
+	inspection *services.ProbeSystemdInspectionService
 	profile    *domain.ProbeSetupProfile
 	// bootstrap is the one-time SSH-password host preparation; bootstrapper
 	// holds its own artifact directory handle.
@@ -76,6 +77,13 @@ func (o *probeInstallOperations) activationService() *services.ProbeActivationOp
 		return nil
 	}
 	return o.activation
+}
+
+func (o *probeInstallOperations) inspectionService() *services.ProbeSystemdInspectionService {
+	if o == nil {
+		return nil
+	}
+	return o.inspection
 }
 
 // cleanupService returns the handler-facing cleanup service, or nil.
@@ -171,6 +179,13 @@ func newProbeInstallOperations(ctx context.Context, cfg Config, db *bun.DB, admi
 		return nil, err
 	}
 	ops := &probeInstallOperations{svc: svc, activation: activation, cleanup: cleanup, factory: factory, profile: profile}
+	if profile != nil {
+		ops.inspection, err = services.NewProbeSystemdInspectionService(journal, repository.NewProbeInstallActivationStore(db), provisioning.SSHSystemdFileInspector{Policy: policy}, *profile, probeInstallCapacity)
+		if err != nil {
+			_ = ops.Close(ctx)
+			return nil, err
+		}
+	}
 	// The host bootstrap installs the same stage-authority PUBLIC key the
 	// signer above signs with, so a bootstrapped host trusts this hub.
 	bootstrapper, err := provisioning.NewSSHProbeHostBootstrapper(cfg.ProbeInstallArtifactDir, policy, signer.PublicKey())

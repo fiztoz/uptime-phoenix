@@ -93,9 +93,11 @@ class ApiClient {
     path: string,
     body?: unknown,
     headers?: Record<string, string>,
+    signal?: AbortSignal,
   ): Promise<T> {
     const res = await fetch(`${API_BASE}${path}`, {
       method: "POST",
+      signal,
       headers: this.getHeaders(headers),
       body: body ? JSON.stringify(body) : undefined,
     });

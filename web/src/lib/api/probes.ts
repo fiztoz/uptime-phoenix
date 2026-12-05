@@ -157,12 +157,25 @@ export interface ProbeActivationInput {
 }
 /** Common fields in the install and activation journal receipts. */
 export interface ProbeSetupReceipt {
+  mode?: "systemd" | "docker"; // Present on install receipts, not activations.
   listen_port?: number; // Absent on legacy install receipts (always 8443).
   operation_id: string;
   status: string;
   failed_phase: string | null;
   error: { code: string; message: string } | null;
   probe_id?: string | null;
+}
+export type ProbeFileState = "verified" | "missing" | "mismatch";
+export interface ProbeFileReport {
+  operation_id: string;
+  install_version: string;
+  staged_version: string;
+  staged_architecture: string;
+  architecture: string;
+  helper: ProbeFileState;
+  runtime: ProbeFileState;
+  marker: ProbeFileState;
+  unit: ProbeFileState;
 }
 export interface ProbePage {
   items: ProbeView[];
@@ -171,6 +184,20 @@ export interface ProbePage {
 const probePath = (id: string) => `/probes/${encodeURIComponent(id)}`;
 const installPath = (id: string) => `/probe-installs/${encodeURIComponent(id)}`;
 export const probesApi = {
+  checkFiles(
+    kind: "probe" | "install",
+    id: string,
+    key: string,
+    signal: AbortSignal,
+  ): Promise<ProbeFileReport> {
+    const base = kind === "probe" ? probePath(id) : installPath(id);
+    return api.post(
+      `${base}/check-files`,
+      { private_key: key },
+      undefined,
+      signal,
+    );
+  },
   list(cursor?: string): Promise<ProbePage> {
     return api.get("/probes", { limit: 100, ...(cursor ? { cursor } : {}) });
   },

@@ -457,6 +457,14 @@ func TestM8InstallActivationStore(t *testing.T) {
 				if _, err := e.store.FinishActivation(t.Context(), m8InstallOp1, m8InstallOwnerA, m8ActFinish(domain.ProbeActivationFailed, "runtime_unverified")); err != nil {
 					t.Fatal(err)
 				}
+				stored, err := e.store.ObserveActivation(t.Context(), m8InstallOp1)
+				if err != nil {
+					t.Fatal(err)
+				}
+				found, err := e.store.FindProbeInstall(t.Context(), stored.Facts.ProbeID)
+				if err != nil || found != m8InstallOp1 {
+					t.Fatalf("could not locate failed enrollment's install: %s %v", found, err)
+				}
 				history, fresh, err := e.store.CreateActivation(t.Context(), id, m8InstallOwnerB)
 				if err != nil || fresh || history.Identity != id || history.State != domain.ProbeActivationFailed || history.ErrorCode != "runtime_unverified" || history.Steps[3].ErrorCode != "not_started" {
 					t.Fatalf("retry did not return stored pre-send failure: fresh=%v err=%v", fresh, err)
