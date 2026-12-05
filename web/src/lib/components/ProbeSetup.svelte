@@ -48,7 +48,8 @@
   let receipt = $state<ProbeSetupReceipt | null>(null);
   let pending = $state<SetupOperation | null>(null);
   let prepared = $state(false);
-  let systemdReceipt = $state(false);
+  let mode = $state<"systemd" | "docker">("systemd");
+  let receiptMode = $state<ProbeSetupReceipt["mode"]>();
   let lifetime: AbortController;
 
   onMount(() => {
@@ -118,7 +119,7 @@
     const signal = lifetime.signal;
     if (signal.aborted) return;
     const id = operationID;
-    if (kind === "install") systemdReceipt = first.mode === "systemd";
+    if (kind === "install") receiptMode = first.mode;
     const final = await observeProbeSetup(
       first,
       (s) =>
@@ -146,23 +147,37 @@
 
   function install(event: SubmitEvent) {
     event.preventDefault();
-    const artifact = profile?.runtime;
-    if (!artifact || pending) return;
+    if (!profile || pending) return;
+    const { runtime, image } = profile;
+    const selection =
+      mode === "systemd"
+        ? {
+            mode,
+            binary_version: runtime.version,
+            binary_architecture: runtime.architecture,
+            binary_sha256: runtime.sha256,
+            binary_size: runtime.size,
+          }
+        : image && {
+            mode,
+            image_repository: image.repository,
+            image_version: image.version,
+            image_architecture: image.architecture,
+            image_index_sha256: image.index_sha256,
+            image_index_size: image.index_size,
+          };
+    if (!selection) return;
     return inStep(async () => {
       operationID ||= crypto.randomUUID();
       pending = "install";
       const request = probesApi.install({
         operation_id: operationID,
-        mode: "systemd",
+        ...selection,
         ...(listenPort !== 8443 && { listen_port: listenPort }),
         ssh_address: probeSetupAddress(host, port),
         ssh_user: "root",
         host_key_fingerprint: fingerprint.trim(),
         private_key: privateKey,
-        binary_version: artifact.version,
-        binary_architecture: artifact.architecture,
-        binary_sha256: artifact.sha256,
-        binary_size: artifact.size,
       });
       privateKey = "";
       await poll("install", await request);
@@ -289,6 +304,13 @@
         {m.probes_setup_operation()}
         <code class="break-all">{operationID}</code>
       </span>
+      {#if receiptMode}
+        <span>
+          {receiptMode === "docker"
+            ? m.probes_setup_mode_docker()
+            : m.probes_setup_mode_systemd()}
+        </span>
+      {/if}
       {#if step !== "active"}
         <button
           type="button"
@@ -301,7 +323,7 @@
       {/if}
     </div>
   {/if}
-  {#if operationID && systemdReceipt && (receipt || step === "activate" || step === "active")}
+  {#if operationID && receiptMode === "systemd" && (receipt || step === "activate" || step === "active")}
     {#key operationID}<ProbeFileCheck kind="install" id={operationID} />{/key}
   {/if}
   {#if receipt}
@@ -380,6 +402,36 @@
     >
       <fieldset disabled={busy} class="space-y-4">
         {#if step === "prepare" || step === "install"}
+          <fieldset class="space-y-2 text-sm" disabled={!!operationID}>
+            <legend class="font-medium">{m.probes_setup_mode()}</legend>
+            <div class="flex flex-wrap gap-x-5 gap-y-2">
+              <label class="inline-flex items-center gap-2">
+                <input
+                  type="radio"
+                  name="probe-install-mode"
+                  value="systemd"
+                  bind:group={mode}
+                />{m.probes_setup_mode_systemd()}
+              </label>
+              <label class="inline-flex items-center gap-2">
+                <input
+                  type="radio"
+                  name="probe-install-mode"
+                  value="docker"
+                  bind:group={mode}
+                  disabled={!profile?.image}
+                  aria-describedby="probe-docker-help"
+                />{m.probes_setup_mode_docker()}
+              </label>
+            </div>
+            <p id="probe-docker-help" class="text-muted-foreground">
+              {#if profile?.image}{m.probes_setup_docker_image({
+                  image: profile.image.repository,
+                  version: profile.image.version,
+                  arch: profile.image.architecture,
+                })}{:else}{m.probes_setup_docker_unavailable()}{/if}
+            </p>
+          </fieldset>
           <div class="grid gap-4 sm:grid-cols-2">
             <label class="space-y-1 text-sm">
               {m.probes_bootstrap_host()}

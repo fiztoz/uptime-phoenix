@@ -131,23 +131,45 @@ export interface ProbeSetupArtifact {
   sha256: string;
   size: number;
 }
+export interface ProbeSetupImage {
+  repository: string;
+  version: string;
+  architecture: ProbeSetupArtifact["architecture"];
+  index_sha256: string;
+  index_size: number;
+}
 export interface ProbeSetupProfile {
+  image?: ProbeSetupImage;
   helper: ProbeSetupArtifact;
   runtime: ProbeSetupArtifact;
 }
-export interface ProbeInstallInput {
+interface ProbeInstallCommon {
   operation_id: string;
-  mode: "systemd";
   listen_port?: number;
   ssh_address: string;
   ssh_user: "root";
   host_key_fingerprint: string;
   private_key: string;
-  binary_version: string;
-  binary_architecture: ProbeSetupArtifact["architecture"];
-  binary_sha256: string;
-  binary_size: number;
 }
+
+export type ProbeInstallInput = ProbeInstallCommon &
+  (
+    | {
+        mode: "systemd";
+        binary_version: string;
+        binary_architecture: ProbeSetupArtifact["architecture"];
+        binary_sha256: string;
+        binary_size: number;
+      }
+    | {
+        mode: "docker";
+        image_repository: string;
+        image_version: string;
+        image_architecture: ProbeSetupImage["architecture"];
+        image_index_sha256: string;
+        image_index_size: number;
+      }
+  );
 export interface ProbeActivationInput {
   private_key: string;
   probe_key: string;

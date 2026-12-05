@@ -280,6 +280,7 @@ probes:
   sshInstall:
     enabled: false
     stageSecretName: ""       # Separate existing Secret; must contain stage.key.
+    dockerArtifactClaim: ""   # Optional existing PVC with setup-docker.json and a pinned OCI layout.
     downloadImage: curlimages/curl:8.20.0@sha256:b3f1fb2a51d923260350d21b8654bbc607164a987e2f7c84a0ac199a67df812a
     release:
       # Linux profile for the remote host, not the Kubernetes node. Inert unless enabled.

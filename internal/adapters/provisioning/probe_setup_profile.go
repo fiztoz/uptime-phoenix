@@ -1,6 +1,7 @@
 package provisioning
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -26,32 +27,19 @@ type probeSetupManifest struct {
 	Runtime      probeSetupPins `json:"runtime"`
 }
 
-// LoadProbeSetupProfile loads the pins written after the provisioner verifies both
-// artifacts. No manifest means a legacy/API-only installation. The existing SSH
-// operations still verify full bytes at submission; this is not authorization.
-func LoadProbeSetupProfile(dir string) (*domain.ProbeSetupProfile, error) {
+// LoadProbeSetupProfile reads the staged binary pins and verifies the optional
+// Docker layout before advertising it. No setup manifest means legacy/API-only.
+// The installer re-verifies the selected artifacts; the profile is not authorization.
+func LoadProbeSetupProfile(ctx context.Context, dir string) (*domain.ProbeSetupProfile, error) {
 	root, err := os.OpenRoot(dir)
 	if err != nil {
 		return nil, fmt.Errorf("opening probe setup artifact directory: %w", err)
 	}
 	defer func() { _ = root.Close() }()
-	info, err := root.Lstat(probeSetupProfileFile)
-	if errors.Is(err, fs.ErrNotExist) {
-		return nil, nil
-	}
-	if err != nil || !info.Mode().IsRegular() || info.Size() > maxProbeSetupProfileBytes {
-		return nil, errors.New("invalid probe setup manifest file")
-	}
-	f, err := root.Open(probeSetupProfileFile)
-	if err != nil {
-		return nil, fmt.Errorf("opening probe setup manifest: %w", err)
-	}
-	defer func() { _ = f.Close() }()
-	dec := json.NewDecoder(io.LimitReader(f, maxProbeSetupProfileBytes+1))
-	dec.DisallowUnknownFields()
 	var m probeSetupManifest
-	if err := dec.Decode(&m); err != nil || dec.Decode(new(json.RawMessage)) != io.EOF {
-		return nil, errors.New("invalid probe setup manifest JSON")
+	found, err := readSetupManifest(root, probeSetupProfileFile, &m)
+	if err != nil || !found {
+		return nil, err
 	}
 	pin := func(p probeSetupPins) domain.ProbeBinaryPin {
 		return domain.ProbeBinaryPin{Version: m.Version, Architecture: m.Architecture, SHA256: p.SHA256, Size: p.Size}
@@ -69,5 +57,48 @@ func LoadProbeSetupProfile(dir string) (*domain.ProbeSetupProfile, error) {
 			return nil, errors.New("probe setup manifest does not match staged artifacts")
 		}
 	}
+	var image struct {
+		Repository  string `json:"repository"`
+		IndexSHA256 string `json:"index_sha256"`
+		IndexSize   int64  `json:"index_size"`
+	}
+	found, err = readSetupManifest(root, "setup-docker.json", &image)
+	if err != nil {
+		return nil, err
+	}
+	if found {
+		ip := domain.ProbeImagePin{Repository: image.Repository, Version: m.Version, Architecture: m.Architecture, IndexSHA256: image.IndexSHA256, IndexSize: image.IndexSize}
+		inputs, err := openProbeImageLayout(root, ip)
+		if err != nil {
+			return nil, errors.New("invalid staged Docker setup layout")
+		}
+		// Read only the operator-provisioned layout; never resolve a registry tag.
+		// The verifier owns and closes all inputs. Install re-verifies before SSH.
+		if _, err := NewProbeImageContentVerifier().VerifyImageContent(ctx, ip, inputs); err != nil {
+			return nil, errors.New("staged Docker setup image does not match its pin")
+		}
+		p.Image = &ip
+	}
 	return p, nil
+}
+
+func readSetupManifest(root *os.Root, name string, dst any) (bool, error) {
+	info, err := root.Lstat(name)
+	if errors.Is(err, fs.ErrNotExist) {
+		return false, nil
+	}
+	if err != nil || !info.Mode().IsRegular() || info.Size() > maxProbeSetupProfileBytes {
+		return false, errors.New("invalid probe setup manifest file")
+	}
+	f, err := root.Open(name)
+	if err != nil {
+		return false, fmt.Errorf("opening probe setup manifest: %w", err)
+	}
+	defer func() { _ = f.Close() }()
+	dec := json.NewDecoder(io.LimitReader(f, maxProbeSetupProfileBytes+1))
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(dst); err != nil || dec.Decode(new(json.RawMessage)) != io.EOF {
+		return false, errors.New("invalid probe setup manifest JSON")
+	}
+	return true, nil
 }

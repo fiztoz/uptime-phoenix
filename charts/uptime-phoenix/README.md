@@ -461,8 +461,30 @@ port; upgrading the chart alone does not change an existing VM's listener.
 
 Turning off `probes.sshInstall.enabled` removes installer wiring on rollout;
 leave `probes.enabled` on to keep existing probe connections. Nothing uninstalls
-a remote host. Private endpoint policy and Docker/OCI artifact provisioning
-are outside this **public, systemd** profile.
+a remote host. Private endpoint policy is outside this public profile.
+
+#### Docker installation (opt-in)
+
+In **Probes → Set up probe → Installation method**,
+choose **Systemd service** (default) or **Docker container**. The hub never pulls
+a mutable image or asks the browser for a digest. To enable Docker, set
+`probes.sshInstall.dockerArtifactClaim` to an **existing**, readable PVC in the
+same namespace. At the volume root, stage both:
+
+- `uptime-phoenix-probe_<release.version>_oci/blobs/sha256/`, containing the
+  pinned index blob and its manifest, config and layers for the remote Linux
+  architecture; see the [Docker install contract](../../docs/multi-region/M8_DOCKER_INSTALL.md).
+- `setup-docker.json`, a JSON object with `repository` (fully qualified,
+  without a tag), `index_sha256` (64 lowercase hex digits from the trusted
+  release), and `index_size` (exact positive integer byte count). Version and
+  architecture come from the same staged setup profile as the helper.
+
+The API pod mounts these inputs read-only. A rollout loads and verifies the image
+before advertising it; install verifies it again. A configured but invalid Docker
+profile fails startup rather than silently switching to systemd. The remote host needs Docker
+Engine running and the configured host port reachable from the hub. Without the
+optional profile, Docker is shown as unavailable and systemd still works. This
+choice installs a new container; it does not replace or upgrade a running one.
 
 ### Application data claims when upgrading split deployments
 

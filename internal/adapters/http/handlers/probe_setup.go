@@ -15,7 +15,16 @@ type probeSetupArtifactView struct {
 	Size         int64  `json:"size"`
 }
 
+type probeSetupImageView struct {
+	Repository   string `json:"repository"`
+	Version      string `json:"version"`
+	Architecture string `json:"architecture"`
+	IndexSHA256  string `json:"index_sha256"`
+	IndexSize    int64  `json:"index_size"`
+}
+
 type probeSetupProfileView struct {
+	Image   *probeSetupImageView   `json:"image,omitempty"`
 	Helper  probeSetupArtifactView `json:"helper"`
 	Runtime probeSetupArtifactView `json:"runtime"`
 }
@@ -40,5 +49,9 @@ func (h *ProbeSetupHandlers) Profile(c echo.Context) error {
 	view := func(p domain.ProbeBinaryPin) probeSetupArtifactView {
 		return probeSetupArtifactView{Version: p.Version, Architecture: p.Architecture, SHA256: p.SHA256, Size: p.Size}
 	}
-	return c.JSON(http.StatusOK, probeSetupProfileView{Helper: view(h.profile.Helper), Runtime: view(h.profile.Runtime)})
+	out := probeSetupProfileView{Helper: view(h.profile.Helper), Runtime: view(h.profile.Runtime)}
+	if p := h.profile.Image; p != nil {
+		out.Image = &probeSetupImageView{Repository: p.Repository, Version: p.Version, Architecture: p.Architecture, IndexSHA256: p.IndexSHA256, IndexSize: p.IndexSize}
+	}
+	return c.JSON(http.StatusOK, out)
 }
