@@ -731,6 +731,31 @@ func TestSystemdUpgradeApplyWrongMainPIDRefusesAndRestartsOntoPrevious(t *testin
 	}
 }
 
+// A Type=simple launcher can be active before exec. Only a later observation
+// of the target inode, never the launcher, permits confirmation.
+func TestSystemdUpgradeApplyWaitsForExec(t *testing.T) {
+	upgradeRequireProcExe(t)
+	h := newUpgradeHost(t, upgradeFixtureBinary(t, upgradeTestPreviousVersion), upgradeFixtureBinary(t, upgradeTestTargetVersion))
+	systemdUpgradeWait = 3 * time.Second // restored by the fixture
+	calls := 0
+	h.systemctl.mainPID = func() string {
+		calls++
+		if calls == 1 {
+			return strconv.Itoa(os.Getpid())
+		}
+		return h.systemctl.spawnRuntime()
+	}
+	state := h.run(t, bytes.NewReader(h.target), func(context.Context) bool {
+		if calls < 2 {
+			t.Fatal("confirmed the launcher")
+		}
+		return true
+	})
+	if state != ProbeUpgradeVerified || calls < 2 {
+		t.Fatalf("got %s after %d observations", state, calls)
+	}
+}
+
 // An active label without a usable executable identity is not a verified rollback.
 func TestSystemdUpgradeApplyUnverifiableMainPIDStaysUnknown(t *testing.T) {
 	previous := upgradeFixtureBinary(t, upgradeTestPreviousVersion)

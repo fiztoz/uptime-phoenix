@@ -19,11 +19,12 @@ import (
 	"github.com/fiztoz/uptime-phoenix/internal/core/domain"
 )
 
-type acceptanceSystemctl struct{}
+type acceptanceSystemctl struct{ t *testing.T }
 
-func (acceptanceSystemctl) Run(ctx context.Context, args ...string) (string, int, error) {
+func (s acceptanceSystemctl) Run(ctx context.Context, args ...string) (string, int, error) {
 	cmd := exec.CommandContext(ctx, "/usr/bin/systemctl", args...)
 	b, err := cmd.Output()
+	s.t.Logf("systemd fixture: %s ok=%t", args[0], err == nil)
 	if err != nil {
 		return "", -1, err
 	}
@@ -128,7 +129,7 @@ func TestDisposableSystemdUpgrade(t *testing.T) {
 		t.Fatalf("initializing fixture: %v", err)
 	}
 	write(filepath.Join(data, "acceptance-sentinel"), []byte("preserved"), 0600)
-	system := acceptanceSystemctl{}
+	system := acceptanceSystemctl{t: t}
 	manage := func(args ...string) {
 		if _, _, err := system.Run(ctx, args...); err != nil {
 			t.Fatal(err)
@@ -176,8 +177,14 @@ func TestDisposableSystemdUpgrade(t *testing.T) {
 	if s, code, e := system.Run(ctx, "is-active", unit); e != nil || code != 0 || s != "active\n" {
 		t.Fatalf("fixture: systemd unit not active (exit %d)", code)
 	}
-	if ok, _ := systemdUpgradeMainPID(ctx, system, unit, previous); !ok {
-		t.Fatal("fixture: systemd did not boot with recorded executable inode")
+	for deadline := time.Now().Add(10 * time.Second); ; {
+		if systemdUpgradeMainPID(ctx, system, unit, previous) {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("fixture: systemd did not boot with recorded executable inode")
+		}
+		time.Sleep(50 * time.Millisecond)
 	}
 	for _, commit := range []bool{false, true} {
 		want := "rolled_back"

@@ -526,13 +526,12 @@ func systemdUpgradeRestart(ctx context.Context, systemctl ProbeSystemctl, layout
 		return false
 	}
 	deadline := time.Now().Add(systemdUpgradeWait)
-	for {
+	for ctx.Err() == nil && time.Now().Before(deadline) {
 		state, code, err := systemctl.Run(ctx, "is-active", layout.unitName)
 		if err == nil && code == 0 && state == "active\n" {
 			// Never declare rollback/switch from an active label alone.
-			if ok, observed := systemdUpgradeMainPID(ctx, systemctl, layout.unitName, want); observed {
-				// A known foreign executable is a mismatch, not startup latency.
-				return ok
+			if systemdUpgradeMainPID(ctx, systemctl, layout.unitName, want) {
+				return true
 			}
 		}
 		if ctx.Err() != nil || !time.Now().Before(deadline) {
@@ -541,29 +540,30 @@ func systemdUpgradeRestart(ctx context.Context, systemctl ProbeSystemctl, layout
 		select {
 		case <-ctx.Done():
 			return false
-		case <-time.After(systemdUpgradePoll):
+		// Type=simple becomes active at fork, before systemd's launcher execs
+		// the target. Poll to the deadline; never accept a different inode.
+		case <-time.After(min(time.Until(deadline), systemdUpgradePoll)):
 		}
 	}
+	return false
 }
 
 // systemdUpgradeMainPID asks systemd for the unit's MainPID and compares that
-// process's actual executable inode with want. It answers observed=false when
-// systemd reports no usable pid or /proc cannot be read, so a restart is never
-// failed on something this helper could not see.
-func systemdUpgradeMainPID(ctx context.Context, systemctl ProbeSystemctl, unitName string, want unix.Stat_t) (ok, observed bool) {
+// process's actual executable inode with want. Unobservable is never a match.
+func systemdUpgradeMainPID(ctx context.Context, systemctl ProbeSystemctl, unitName string, want unix.Stat_t) bool {
 	out, code, err := systemctl.Run(ctx, "show", "-p", "MainPID", "--value", unitName)
 	if err != nil || code != 0 || len(out) > systemdUpgradeMainPIDMax {
-		return false, false
+		return false
 	}
 	pid, err := strconv.Atoi(strings.TrimSpace(out))
 	if err != nil || pid <= 0 {
-		return false, false
+		return false
 	}
 	var st unix.Stat_t
 	if err := unix.Stat("/proc/"+strconv.Itoa(pid)+"/exe", &st); err != nil {
-		return false, false
+		return false
 	}
-	return sameStat(st, want), true
+	return sameStat(st, want)
 }
 
 // systemdUpgradeRollbackOutcome restores the previous bytes and reports what it
