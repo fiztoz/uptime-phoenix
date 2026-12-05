@@ -30,12 +30,11 @@ install journal (migrations 084–086, real-MariaDB accepted) stays unchanged.
 | 3 | `service_start` | host (authorized) | unit name | `systemctl start <unit>`; applied only when `is-active` reports `active` within 20 s |
 | 4 | `enrollment` | hub | endpoint | `EnrollSource(probeID, token, streamID)`; applied only when the operation succeeds |
 
-The endpoint is `wss://<install SSH host>:<listen_port>/ws/probe/v1`. The installed
-unit runs the probe on its default listener with no `--listen` override, so
-`listen_port` must be 0 (the default) or exactly 8443. Any other value is refused
-(400): it would register an endpoint nothing listens on. Before this check, such an
-activation could only end in failure at readiness. The probe must be reachable from
-the hub on 8443.
+The endpoint is `wss://<install SSH host>:<listen_port>/ws/probe/v1`. Send `listen_port: 0`
+to use the stored install port, or send that exact port. A mismatch returns 400.
+The hub must be able to reach that port, independently of SSH access. If readiness
+fails before the enrollment token is sent, the parent reports `runtime_unverified`;
+the enrollment step remains `not_started` and earlier applied steps remain recorded.
 
 ## Storage — migration `087_probe_install_activations` (both engines)
 

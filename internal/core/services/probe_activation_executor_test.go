@@ -305,7 +305,7 @@ func TestProbeActivationExecutorEnrollmentWaitsForReadinessBeforeSendingToken(t 
 		t.Fatal(err)
 	}
 	actExecApply(t, e, actExecReceipt(t, 0), domain.ProbeActivationProbeInit)
-	if outcome, _ := actExecApply(t, e, actExecReceipt(t, 3), domain.ProbeActivationEnrollment); outcome != actNotStarted {
+	if outcome, facts, err := e.ApplyStep(t.Context(), actExecReceipt(t, 3), domain.ProbeActivationEnrollment); outcome != actNotStarted || facts != (domain.ProbeActivationFacts{}) || err != ports.ErrProbeEndpointNotReady {
 		t.Fatalf("unready enrollment: %+v", outcome)
 	}
 	if len(admin.enrolls) != 0 || e.token != "" {

@@ -1118,7 +1118,9 @@ func TestProbeInstallOperationServiceFreshCreateDispatchesExactlyOneRun(t *testi
 	env.setRunners(func(int) *opInstallRunner { return held })
 
 	request := opInstallSubmission(opInstallID, 7)
+	request.ListenPort = 9443
 	wantIdentity := opInstallIdentityFor(request, opInstallClientFingerprint)
+	wantIdentity.ListenPort = 9443
 	operation, err := env.svc.Submit(t.Context(), request)
 	if err != nil || operation == nil {
 		t.Fatalf("operation=%+v error=%v", operation, err)
@@ -1283,6 +1285,8 @@ func TestProbeInstallOperationServiceExactRetryReturnsStoredReceiptWithoutDispat
 			request := opInstallSubmission(opInstallID, 7)
 			stored := env.journal.seed(opInstallIdentityFor(request, opInstallClientFingerprint), opInstallOwnerB, state)
 
+			// Explicit and omitted default ports identify the same historical operation.
+			request.ListenPort = domain.ProbeActivationDefaultPort
 			// Repeated retries never consume the single slot.
 			for attempt := 0; attempt < 3; attempt++ {
 				operation, err := env.svc.Submit(t.Context(), request)

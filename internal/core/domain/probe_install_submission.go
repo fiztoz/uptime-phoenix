@@ -23,6 +23,7 @@ type ProbeInstallSubmission struct {
 	Host               ProbeSSHHost
 	HostKeyFingerprint string
 	PrivateKey         []byte
+	ListenPort         int
 	Mode               string
 	Binary             ProbeBinaryPin
 	Image              ProbeImagePin
@@ -41,7 +42,7 @@ func (s ProbeInstallSubmission) InstallMode() string {
 // the pin of the chosen mode and a bounded non-empty key. It proves nothing
 // about the host or the key.
 func (s ProbeInstallSubmission) Valid() bool {
-	if !ValidProbeOperationID(s.OperationID) || !s.Host.Valid() || s.Host.User != "root" ||
+	if !validProbeListenPort(s.ListenPort) || !ValidProbeOperationID(s.OperationID) || !s.Host.Valid() || s.Host.User != "root" ||
 		!ValidSSHKeyFingerprint(s.HostKeyFingerprint) || s.RequestedBy <= 0 ||
 		len(s.PrivateKey) == 0 || len(s.PrivateKey) > MaxProbeInstallPrivateKeySize {
 		return false

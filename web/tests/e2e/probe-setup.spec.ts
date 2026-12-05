@@ -59,6 +59,7 @@ test("probe setup uses hub-staged pins and waits for install and enrollment", as
       expect(id).toMatch(/^[a-f0-9-]{36}$/);
       expect(body).toMatchObject({
         mode: "systemd",
+        listen_port: 9443,
         ssh_user: "root",
         host_key_fingerprint: fingerprint,
         binary_version: pins.runtime.version,
@@ -69,7 +70,9 @@ test("probe setup uses hub-staged pins and waits for install and enrollment", as
       await route.fulfill({ status: 202, json: receipt("queued", id) });
     } else if (path === `/api/probe-installs/${id}` && method === "GET") {
       calls.push("observe install");
-      await route.fulfill({ json: receipt("resources_ready", id) });
+      await route.fulfill({
+        json: { ...receipt("resources_ready", id), listen_port: 9443 },
+      });
     } else if (
       path === `/api/probe-installs/${id}/activate` &&
       method === "POST"
@@ -79,7 +82,7 @@ test("probe setup uses hub-staged pins and waits for install and enrollment", as
         probe_key: "edge-01",
         name: "Edge East",
         location: "East",
-        listen_port: 8443,
+        listen_port: 9443,
       });
       await route.fulfill({ status: 202, json: receipt("queued", id) });
     } else if (
@@ -123,6 +126,7 @@ test("probe setup uses hub-staged pins and waits for install and enrollment", as
   );
   await expect(wizard.getByLabel("Deployment private key")).toHaveValue("");
   await wizard.getByLabel("Deployment private key").fill("mock-input-only");
+  await wizard.getByLabel("Probe listen port").fill("9443");
   await wizard
     .getByRole("button", { name: "Install runtime", exact: true })
     .click();
@@ -142,6 +146,50 @@ test("probe setup uses hub-staged pins and waits for install and enrollment", as
     "activate",
     "observe activation",
   ]);
+});
+
+test("resuming a ready install uses its stored port, without redispatching install", async ({
+  page,
+}) => {
+  await loginViaUI(page);
+  const methods: string[] = [];
+  await page.route("**/api/probe-setup/profile", (route) =>
+    route.fulfill({ json: pins }),
+  );
+  await page.route(/\/api\/probe-installs(?:\/.*)?$/, async (route) => {
+    const path = new URL(route.request().url()).pathname;
+    methods.push(route.request().method());
+    if (path.endsWith("/activation")) {
+      await route.fulfill({
+        status: 404,
+        json: { code: "activation_not_found" },
+      });
+    } else if (path.endsWith("/activate")) {
+      expect(route.request().postDataJSON().listen_port).toBe(10443);
+      await route.fulfill({ json: receipt("active", op) });
+    } else {
+      await route.fulfill({
+        json: { ...receipt("resources_ready", op), listen_port: 10443 },
+      });
+    }
+  });
+  await page.goto(`${BASE_URL}/probes`);
+  await page.getByRole("button", { name: "Set up probe", exact: true }).click();
+  const wizard = page.getByRole("region", { name: "Set up probe" });
+  await wizard.getByRole("button", { name: "Resume an install" }).click();
+  await wizard.getByLabel("Install operation ID").fill(op);
+  await wizard.getByRole("button", { name: "Check status" }).click();
+  await expect(wizard.getByText(/TCP port 10443/)).toBeVisible();
+  expect(methods).toEqual(["GET", "GET"]);
+  await wizard.getByLabel("Unique probe key").fill("edge-01");
+  await wizard.getByLabel("Display name").fill("East");
+  await wizard.getByLabel("Location").fill("East");
+  await wizard.getByLabel("Deployment private key").fill("mock-input-only");
+  await wizard
+    .getByRole("button", { name: "Activate and enroll", exact: true })
+    .click();
+  await expect(wizard.getByText("Probe is active and enrolled.")).toBeVisible();
+  expect(methods).toEqual(["GET", "GET", "POST"]);
 });
 
 test("an install can be resumed without a profile or repeat SSH submission", async ({

@@ -442,6 +442,23 @@ You do not need a PVC or another Secret for artifacts.
    0.6.6 release: its matching application images were not published. See the
    [bootstrap contract](../../docs/multi-region/M8_HOST_BOOTSTRAP.md).
 
+**Custom listen port (0.6.8).** Upgrade the chart and app to 0.6.8. The chart
+retains the 0.6.4 pins for default-port installs. For a different port, set
+`probes.sshInstall.release.version: "0.6.8"`, choose the **remote** architecture,
+and set both `helper.{sha256,bytes}` and `probe.{sha256,bytes}` under that release
+block. Read the two exact sizes and SHA-256 digests from the published assets
+(example for Linux amd64):
+
+```sh
+gh release view v0.6.8 --repo fiztoz/uptime-phoenix --json assets \
+  --jq '.assets[] | select(.name == "phoenix-probe-admin_0.6.8_linux_amd64" or .name == "uptime-phoenix-probe_0.6.8_linux_amd64") | [.name, .size, .digest] | @tsv'
+```
+
+Use the 64 hex characters after `sha256:`. Wait for the API rollout, then use
+**Prepare host** to install the matching helper before choosing the listen port.
+An old helper rejects the custom-port request. Allow the hub to connect to that
+port; upgrading the chart alone does not change an existing VM's listener.
+
 Turning off `probes.sshInstall.enabled` removes installer wiring on rollout;
 leave `probes.enabled` on to keep existing probe connections. Nothing uninstalls
 a remote host. Private endpoint policy and Docker/OCI artifact provisioning

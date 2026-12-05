@@ -138,6 +138,7 @@ export interface ProbeSetupProfile {
 export interface ProbeInstallInput {
   operation_id: string;
   mode: "systemd";
+  listen_port?: number;
   ssh_address: string;
   ssh_user: "root";
   host_key_fingerprint: string;
@@ -152,10 +153,11 @@ export interface ProbeActivationInput {
   probe_key: string;
   name: string;
   location: string;
-  listen_port: 8443;
+  listen_port: number;
 }
 /** Common fields in the install and activation journal receipts. */
 export interface ProbeSetupReceipt {
+  listen_port?: number; // Absent on legacy install receipts (always 8443).
   operation_id: string;
   status: string;
   failed_phase: string | null;
