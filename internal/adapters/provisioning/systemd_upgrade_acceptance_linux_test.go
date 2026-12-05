@@ -68,7 +68,18 @@ func TestDisposableSystemdUpgrade(t *testing.T) {
 	}
 	base := filepath.Base(i.Stage.Directory())
 	data := filepath.Join("/var/lib", base)
-	artifact := i.Stage.Directory()
+	// A hosted runner may share /opt with its tool cache. Exercise the same
+	// protected descriptor contract without changing the runner's global /opt.
+	optParent, err := os.MkdirTemp("/var/lib", "phoenix-acceptance-opt-")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		if err := os.Remove(optParent); err != nil {
+			t.Error(err)
+		}
+	})
+	artifact := filepath.Join(optParent, base)
 	unit := base + ".service"
 	unitDir := "/etc/systemd/system"
 	bin := t.TempDir()
@@ -103,7 +114,7 @@ func TestDisposableSystemdUpgrade(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	write(filepath.Join(drop, "network.conf"), []byte("[Service]\nPrivateNetwork=yes\n"), 0644)
+	write(filepath.Join(drop, "network.conf"), []byte("[Service]\nPrivateNetwork=yes\nBindReadOnlyPaths="+optParent+":/opt\n"), 0644)
 	unitPath := filepath.Join(unitDir, unit)
 	write(unitPath, []byte(domain.ProbeSystemdUnit(i.Stage.Identity)), 0644)
 	t.Cleanup(func() { _ = os.Remove(unitPath) })
@@ -138,7 +149,36 @@ func TestDisposableSystemdUpgrade(t *testing.T) {
 		t.Cleanup(func() { _ = f.Close() })
 		return f
 	}
-	bp, opt, units := open(bin), open("/opt"), open(unitDir)
+	bp, opt, units := open(bin), open(optParent), open(unitDir)
+	layout, ok := systemdUpgradeLayoutFor(i)
+	if !ok {
+		t.Fatal("fixture: invalid layout")
+	}
+	for label, p := range map[string]*os.File{"helper parent": bp, "runtime parent": opt, "unit parent": units} {
+		if !systemdUpgradeProtectedParent(p) {
+			t.Fatalf("fixture: unprotected %s", label)
+		}
+	}
+	if !systemdUpgradeHelperMatches(bp, helper) {
+		t.Fatal("fixture: helper mismatch")
+	}
+	ad := open(artifact)
+	previous, ok := systemdUpgradeArtifactMatches(ad, layout, i.Previous)
+	if !ok {
+		t.Fatal("fixture: original runtime/marker mismatch")
+	}
+	if !hostActionUnitMatches(units, layout.unitName, layout.unit) {
+		t.Fatal("fixture: unit bytes or metadata mismatch")
+	}
+	if !validProbeBinary(ctx, bytes.NewReader(after), i.Target) {
+		t.Fatal("fixture: invalid release ELF")
+	}
+	if s, code, e := system.Run(ctx, "is-active", unit); e != nil || code != 0 || s != "active\n" {
+		t.Fatalf("fixture: systemd unit not active (exit %d)", code)
+	}
+	if ok, _ := systemdUpgradeMainPID(ctx, system, unit, previous); !ok {
+		t.Fatal("fixture: systemd did not boot with recorded executable inode")
+	}
 	for _, commit := range []bool{false, true} {
 		want := "rolled_back"
 		if commit {
