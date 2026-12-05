@@ -30,10 +30,11 @@ type ProbeBinaryPin struct {
 	Size         int64
 }
 
-// ProbeSetupProfile describes the two locally staged artifacts used by the setup wizard.
+// ProbeSetupProfile describes the staged helper, systemd runtime and optional Docker image.
 type ProbeSetupProfile struct {
 	Helper  ProbeBinaryPin
 	Runtime ProbeBinaryPin
+	Image   *ProbeImagePin // Optional, locally staged OCI layout for guided Docker installs.
 }
 
 // Valid follows the release filename/version grammar and requires an exact pin.

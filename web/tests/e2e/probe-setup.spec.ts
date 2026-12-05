@@ -105,6 +105,15 @@ test("probe setup uses hub-staged pins and waits for install and enrollment", as
       "Hub-staged artifacts: helper 8.7.6, runtime 8.7.6 (Linux arm64).",
     ),
   ).toBeVisible();
+  await expect(
+    wizard.getByRole("radio", { name: "Systemd service" }),
+  ).toBeChecked();
+  await expect(
+    wizard.getByRole("radio", { name: "Docker container" }),
+  ).toBeDisabled();
+  await expect(
+    wizard.getByText(/no pinned probe image is staged/),
+  ).toBeVisible();
   await expect(wizard.getByLabel("Helper SHA-256")).toHaveCount(0);
   await expect(wizard.getByLabel("Helper version")).toHaveCount(0);
   await wizard
@@ -146,6 +155,90 @@ test("probe setup uses hub-staged pins and waits for install and enrollment", as
     "activate",
     "observe activation",
   ]);
+});
+
+test("Docker choice uses only the pinned OCI fields and preserves the published port for activation", async ({
+  page,
+}) => {
+  await loginViaUI(page);
+  const image = {
+    repository: "registry.example.invalid/phoenix/probe",
+    version: pins.runtime.version,
+    architecture: pins.runtime.architecture,
+    index_sha256: "c".repeat(64),
+    index_size: 731,
+  };
+  await page.route("**/api/probe-setup/profile", (r) =>
+    r.fulfill({ json: { ...pins, image } }),
+  );
+  let installs = 0,
+    activations = 0;
+  await page.route("**/api/probe-installs", (r) => {
+    installs++;
+    const input = r.request().postDataJSON();
+    expect(input).toEqual({
+      operation_id: expect.stringMatching(/^[a-f0-9-]{36}$/),
+      mode: "docker",
+      ssh_address: "probe.example.invalid:22",
+      ssh_user: "root",
+      host_key_fingerprint: fingerprint,
+      private_key: "mock-input-only",
+      listen_port: 10443,
+      image_repository: image.repository,
+      image_version: image.version,
+      image_architecture: image.architecture,
+      image_index_sha256: image.index_sha256,
+      image_index_size: image.index_size,
+    });
+    return r.fulfill({
+      status: 202,
+      json: {
+        ...receipt("resources_ready", input.operation_id),
+        mode: "docker",
+        listen_port: 10443,
+      },
+    });
+  });
+  await page.route("**/api/probe-installs/*/activate", (r) => {
+    activations++;
+    expect(r.request().postDataJSON().listen_port).toBe(10443);
+    return r.fulfill({ json: receipt("active", op, op) });
+  });
+  await page.goto(`${BASE_URL}/probes`);
+  await page.getByRole("button", { name: "Set up probe", exact: true }).click();
+  const wizard = page.getByRole("region", { name: "Set up probe" });
+  await expect(
+    wizard.getByRole("radio", { name: "Systemd service" }),
+  ).toBeChecked();
+  await wizard.getByRole("radio", { name: "Docker container" }).check();
+  await expect(wizard.getByText(/Staged Docker image:/)).toBeVisible();
+  await wizard.getByRole("button", { name: "Host already prepared" }).click();
+  await expect(
+    wizard.getByRole("radio", { name: "Docker container" }),
+  ).toBeChecked();
+  await wizard
+    .getByLabel("Host", { exact: true })
+    .fill("probe.example.invalid");
+  await wizard.getByLabel("Host key fingerprint").fill(fingerprint);
+  await wizard.getByLabel("Deployment private key").fill("mock-input-only");
+  await wizard.getByLabel("Probe listen port").fill("10443");
+  await wizard
+    .getByRole("button", { name: "Install runtime", exact: true })
+    .click();
+  await wizard.getByLabel("Unique probe key").fill("docker-01");
+  await expect(
+    wizard.getByRole("button", { name: "Check remote install" }),
+  ).toHaveCount(0);
+  await wizard.getByLabel("Display name").fill("Docker probe");
+  await wizard.getByLabel("Location").fill("East");
+  await expect(wizard.getByLabel("Deployment private key")).toHaveValue("");
+  await wizard.getByLabel("Deployment private key").fill("mock-input-only");
+  await wizard
+    .getByRole("button", { name: "Activate and enroll", exact: true })
+    .click();
+  await expect(wizard.getByText("Probe is active and enrolled.")).toBeVisible();
+  expect(installs).toBe(1);
+  expect(activations).toBe(1);
 });
 
 test("resuming a ready install uses its stored port, without redispatching install", async ({

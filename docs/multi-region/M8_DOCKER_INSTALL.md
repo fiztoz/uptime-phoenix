@@ -1,5 +1,14 @@
 # M8 — Docker install path
 
+**Guided install:** The admin setup wizard defaults to systemd and also offers
+Docker for a hub with a staged image. The optional `image` on
+`GET /api/probe-setup/profile` supplies the repository, version, architecture,
+index digest and exact index size. The installer uses only that mode's fields;
+port selection applies to the published host port, not the container's listener.
+For staging and Helm configuration see the
+[chart guide](../../charts/uptime-phoenix/README.md#docker-installation-opt-in).
+This flow does not upgrade an existing container.
+
 The systemd path (preflight → install → activation → cleanup) is accepted on real
 hosts. This slice adds the **Docker container** alternative: the same operator flow
 and the same authority model, with the probe running as a container from a

@@ -43,6 +43,16 @@
 - name: probe-install-artifacts
   mountPath: /opt/phoenix-installer/artifacts
   readOnly: true
+{{- with .Values.probes.sshInstall.dockerArtifactClaim }}
+- name: probe-docker-artifacts
+  mountPath: /opt/phoenix-installer/artifacts/setup-docker.json
+  subPath: setup-docker.json
+  readOnly: true
+- name: probe-docker-artifacts
+  mountPath: /opt/phoenix-installer/artifacts/uptime-phoenix-probe_{{ $.Values.probes.sshInstall.release.version }}_oci
+  subPath: uptime-phoenix-probe_{{ $.Values.probes.sshInstall.release.version }}_oci
+  readOnly: true
+{{- end }}
 {{- end -}}
 
 {{- define "phoenix.probeInstallerVolumes" -}}
@@ -60,6 +70,12 @@
 - name: probe-install-artifacts
   emptyDir:
     sizeLimit: 256Mi
+{{- with .Values.probes.sshInstall.dockerArtifactClaim }}
+- name: probe-docker-artifacts
+  persistentVolumeClaim:
+    claimName: {{ . | quote }}
+    readOnly: true
+{{- end }}
 {{- end -}}
 
 {{- define "phoenix.probeInstallerInitContainers" -}}
@@ -111,6 +127,11 @@
     - -ec
     - |
       {{- .Files.Get "files/fetch-probe-release.sh" | nindent 6 }}
+      {{- if .Values.probes.sshInstall.dockerArtifactClaim }}
+      # Create mount points before the hub mounts this parent read-only.
+      mkdir -p "uptime-phoenix-probe_${VERSION}_oci"
+      touch setup-docker.json
+      {{- end }}
   volumeMounts:
     - name: probe-install-artifacts
       mountPath: /artifacts

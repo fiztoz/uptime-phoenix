@@ -136,7 +136,7 @@ func newProbeInstallOperations(ctx context.Context, cfg Config, db *bun.DB, admi
 	if !cfg.ProbeSSHInstallEnabled || cfg.Mode == "worker" {
 		return nil, nil
 	}
-	profile, err := provisioning.LoadProbeSetupProfile(cfg.ProbeInstallArtifactDir)
+	profile, err := provisioning.LoadProbeSetupProfile(ctx, cfg.ProbeInstallArtifactDir)
 	if err != nil {
 		return nil, fmt.Errorf("loading probe setup profile: %w", err)
 	}

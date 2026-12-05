@@ -103,6 +103,11 @@ for template in deployment-api deployment; do
     51769504 bfe4141d0292580dfd5426563a2fe90b12f8096266fe5777318c319f67795807 48267424; do
     grep -Fq "value: \"$pin\"" <<<"$out" || fail "public profile missing default release pin: $pin"
   done
+  if grep -q probe-docker-artifacts <<<"$out"; then fail "Docker PVC must be opt-in"; fi
+  docker_out=$(render --show-only "templates/$template.yaml" "${opts[@]}" -f "$profile" --set probes.sshInstall.dockerArtifactClaim=probe-oci)
+  for needle in 'claimName: "probe-oci"' 'subPath: setup-docker.json' 'subPath: uptime-phoenix-probe_0.6.8_oci'; do
+    grep -Fq "$needle" <<<"$docker_out" || fail "$template missing Docker staging: $needle"
+  done
   if grep -q PROBE_ENDPOINT_POLICY_FILE <<<"$out"; then fail "public profile must use the default endpoint policy"; fi
 done
 out=$(render --show-only templates/deployment-worker.yaml "${split[@]}" -f "$profile")
