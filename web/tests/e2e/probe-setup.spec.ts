@@ -279,11 +279,9 @@ test("failed enrollment receipt checks remote files without repeating activation
   await wizard.getByLabel("Install operation ID").fill(op);
   await wizard.getByRole("button", { name: "Check status" }).click();
   await wizard.getByRole("button", { name: "Check remote install" }).click();
-  const form = wizard
-    .locator("form")
-    .filter({
-      has: page.getByRole("button", { name: "Check files", exact: true }),
-    });
+  const form = wizard.locator("form").filter({
+    has: page.getByRole("button", { name: "Check files", exact: true }),
+  });
   for (const failed of [false, true]) {
     unreachable = failed;
     await form.getByRole("textbox").fill("test input only");
