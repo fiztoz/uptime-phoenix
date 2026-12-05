@@ -282,16 +282,16 @@ probes:
     stageSecretName: ""       # Separate existing Secret; must contain stage.key.
     downloadImage: curlimages/curl:8.20.0@sha256:b3f1fb2a51d923260350d21b8654bbc607164a987e2f7c84a0ac199a67df812a
     release:
-      # Trusted public v0.6.4 release files; inert unless sshInstall.enabled=true.
+      # Trusted public v0.6.8 release files; inert unless sshInstall.enabled=true.
       # When selecting a different version/architecture, replace BOTH pins.
-      version: "0.6.4"
+      version: "0.6.8"
       architecture: amd64    # Remote host, not Kubernetes node architecture.
       helper:
-        sha256: "49d8d14d7f51e9b704dec8443a4e0a732d7bf325015d9b0a35f270f66b5cb7aa"
-        bytes: 51744928
+        sha256: "01f737737181c928143e4cbc3d5833401f2c89da7641f9474ce73063a5c3f657"
+        bytes: 51769504
       probe:
-        sha256: "ee4870359a804da2e12b2379e8178fc5829d207a1e5c2562e872122a33c3d050"
-        bytes: 48259232
+        sha256: "bfe4141d0292580dfd5426563a2fe90b12f8096266fe5777318c319f67795807"
+        bytes: 48267424
 
 # ── Redis EventBus (opt-in, only needed for multi-pod modes) ───────────────────
 redis:
