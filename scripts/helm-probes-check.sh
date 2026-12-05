@@ -99,8 +99,8 @@ for template in deployment-api deployment; do
     'mountPath: /opt/phoenix-installer/artifacts' 'workingDir: /artifacts' 'mountPath: /artifacts'; do
     grep -Fq "$needle" <<<"$out" || fail "$template missing $needle"
   done
-  for pin in '0.6.4' amd64 49d8d14d7f51e9b704dec8443a4e0a732d7bf325015d9b0a35f270f66b5cb7aa \
-    51744928 ee4870359a804da2e12b2379e8178fc5829d207a1e5c2562e872122a33c3d050 48259232; do
+  for pin in '0.6.8' amd64 01f737737181c928143e4cbc3d5833401f2c89da7641f9474ce73063a5c3f657 \
+    51769504 bfe4141d0292580dfd5426563a2fe90b12f8096266fe5777318c319f67795807 48267424; do
     grep -Fq "value: \"$pin\"" <<<"$out" || fail "public profile missing default release pin: $pin"
   done
   if grep -q PROBE_ENDPOINT_POLICY_FILE <<<"$out"; then fail "public profile must use the default endpoint policy"; fi

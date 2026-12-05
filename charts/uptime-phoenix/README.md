@@ -405,7 +405,7 @@ helm upgrade uptime-phoenix ./charts/uptime-phoenix --reuse-values \
 does not implement it.** Keep your working Helm values; add
 [`values-probe-ssh-public-amd64.yaml`](values-probe-ssh-public-amd64.yaml) as
 the **last** values file (in Argo CD: `spec.source.helm.valueFiles`, relative
-to the chart). Chart **0.6.5** defaults to the verified **v0.6.4 Linux amd64** helper
+to the chart). Chart **0.6.9** defaults to the verified **v0.6.8 Linux amd64** helper
 and probe pins; omit the `release` block unless overriding both artifacts.
 You do not need a PVC or another Secret for artifacts.
 
@@ -442,12 +442,12 @@ You do not need a PVC or another Secret for artifacts.
    0.6.6 release: its matching application images were not published. See the
    [bootstrap contract](../../docs/multi-region/M8_HOST_BOOTSTRAP.md).
 
-**Custom listen port (0.6.8).** Upgrade the chart and app to 0.6.8. The chart
-retains the 0.6.4 pins for default-port installs. For a different port, set
-`probes.sshInstall.release.version: "0.6.8"`, choose the **remote** architecture,
-and set both `helper.{sha256,bytes}` and `probe.{sha256,bytes}` under that release
-block. Read the two exact sizes and SHA-256 digests from the published assets
-(example for Linux amd64):
+**Custom listen port.** With chart **0.6.9** and app **0.6.8**, Linux amd64
+installs need no release overrides. If you pinned `probes.sshInstall.release`
+to 0.6.4 in your own values, remove that override to inherit the defaults.
+For a different **remote** architecture or an explicit version override, set
+both `helper.{sha256,bytes}` and `probe.{sha256,bytes}` from the corresponding
+published assets (example for 0.6.8, Linux amd64):
 
 ```sh
 gh release view v0.6.8 --repo fiztoz/uptime-phoenix --json assets \
