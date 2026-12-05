@@ -4,10 +4,9 @@
 #
 #   prepare
 #     ├── ci_gate        (publish only: green CI at the exact tag commit)
-#     ├── dry_binaries   (cross-compile + checksums + SBOM)   ┐
-#     ├── dry_chart      (helm lint/package/template)         ├─ parallel
-#     └── dry_images     (multi-arch buildx, no push)         ┘
-#              ↓  (all three must succeed)
+#     ├── dry_binaries → dry_chart (package with this run's installer pins)
+#     └── dry_images (in parallel; multi-arch buildx, no push)
+#              ↓  (Helm-only tags skip binaries and use the published app pins)
 #   dry_run  (aggregate: assemble INVENTORY, upload combined release-<version>)
 #              ↓  (Environment "release" approval on any publish job)
 #     ├── publish_aio    (promote gated all-in-one OCI + cosign)   ┐
@@ -343,6 +342,8 @@ jobs:
   # ── dry-run phase (parallel) ────────────────────────────────────────────────
   dry_binaries:
     name: dry-run / binaries
+    outputs:
+      installer_assets: ${{ steps.installer.outputs.assets }}
     needs: prepare
     if: needs.prepare.outputs.chart_only_tag != '1'
     runs-on: ubuntu-latest
@@ -402,6 +403,12 @@ jobs:
         env:
           VERSION: ${{ env.VERSION }}
         run: ./scripts/release/verify-artifacts.sh "${VERSION}" "dist/release-${VERSION}"
+      - name: Record verified SSH installer asset digests and sizes
+        id: installer
+        run: |
+          set -euo pipefail
+          assets=$(python3 scripts/release/installer-pins.py manifest "$VERSION" "dist/release-${VERSION}/binaries")
+          echo "assets=$assets" >> "$GITHUB_OUTPUT"
       - name: Upload binaries partial
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
@@ -412,7 +419,11 @@ jobs:
 
   dry_chart:
     name: dry-run / chart
-    needs: prepare
+    needs: [prepare, dry_binaries]
+    if: |
+      !cancelled() && needs.prepare.result == 'success' &&
+      (needs.dry_binaries.result == 'success' ||
+       (needs.prepare.outputs.chart_only_tag == '1' && needs.dry_binaries.result == 'skipped'))
     runs-on: ubuntu-latest
     timeout-minutes: 15
     permissions:
@@ -438,6 +449,11 @@ jobs:
         env:
           VERSION: ${{ env.VERSION }}
           TAG_NAME: ${{ needs.prepare.outputs.tag_name }}
+          INSTALLER_ASSETS: ${{ needs.dry_binaries.outputs.installer_assets }}
+          # If this run publishes a chart but not the referenced binaries, pin
+          # the existing published app assets, never unpublished rebuild bytes.
+          USE_PUBLISHED_INSTALLER: ${{ needs.prepare.outputs.publish == '1' && needs.prepare.outputs.build_chart == '1' && needs.prepare.outputs.build_binaries != '1' && '1' || '0' }}
+          GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
           bash scripts/release/prepare-chart-package.sh
