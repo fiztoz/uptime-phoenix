@@ -424,10 +424,11 @@ func decodeProbeInstallSubmission(raw []byte) (probeInstallSubmitRequest, error)
 	}
 	mode := "systemd"
 	want := len(probeInstallCommonFields)
+	listenPort := sizes["listen_port"] // Missing is the default (0).
+	if listenPort < 0 || listenPort > 65535 {
+		return probeInstallSubmitRequest{}, errInvalidInstallBody
+	}
 	if seen["listen_port"] {
-		if sizes["listen_port"] > 65535 {
-			return probeInstallSubmitRequest{}, errInvalidInstallBody
-		}
 		want++
 	}
 	if seen[probeInstallModeField] {
@@ -457,7 +458,7 @@ func decodeProbeInstallSubmission(raw []byte) (probeInstallSubmitRequest, error)
 	}
 	request := probeInstallSubmitRequest{
 		OperationID:        values["operation_id"],
-		ListenPort:         int(sizes["listen_port"]),
+		ListenPort:         int(listenPort),
 		SSHAddress:         values["ssh_address"],
 		SSHUser:            values["ssh_user"],
 		HostKeyFingerprint: values["host_key_fingerprint"],
