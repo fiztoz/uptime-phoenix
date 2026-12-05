@@ -31,15 +31,36 @@ type ProbeInstallIdentity struct {
 	ClientKeyFingerprint string
 	RequestedBy          int64
 	LayoutVersion        int
+	ListenPort           int // Zero denotes the historical 8443 listener; explicit defaults are normalized at submission.
 	Mode                 string
 	Binary               ProbeBinaryPin
 	Image                ProbeImageSelection
 }
 
+// CanonicalProbeListenPort normalizes the default without masking invalid ports.
+func CanonicalProbeListenPort(port int) int {
+	if port == ProbeActivationDefaultPort {
+		return 0
+	}
+	return port
+}
+
+// EffectiveListenPort returns the externally reachable port for this identity.
+func (r ProbeInstallIdentity) EffectiveListenPort() int {
+	if r.ListenPort == 0 {
+		return ProbeActivationDefaultPort
+	}
+	return r.ListenPort
+}
+
+func validProbeListenPort(port int) bool {
+	return port == 0 || port >= 1024 && port <= 65535
+}
+
 // Valid requires one complete artifact alternative and no hidden unused fields.
 func (r ProbeInstallIdentity) Valid() bool {
 	host := ProbePreflightIdentity{OperationID: r.OperationID, Host: r.Host, HostKeyFingerprint: r.HostKeyFingerprint, ClientKeyFingerprint: r.ClientKeyFingerprint, RequestedBy: r.RequestedBy}
-	if !host.Valid() || r.LayoutVersion != ProbeInstallLayoutVersion {
+	if !validProbeListenPort(r.ListenPort) || r.ListenPort == ProbeActivationDefaultPort || !host.Valid() || r.LayoutVersion != ProbeInstallLayoutVersion {
 		return false
 	}
 	switch r.Mode {

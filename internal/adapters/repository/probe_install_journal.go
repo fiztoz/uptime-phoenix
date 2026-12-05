@@ -34,6 +34,7 @@ type probeInstallOperationModel struct {
 	ClientKeyFingerprint string    `bun:"client_key_fingerprint"`
 	RequestedBy          int64     `bun:"requested_by"`
 	LayoutVersion        int       `bun:"layout_version"`
+	ListenPort           int       `bun:"listen_port"`
 	Mode                 string    `bun:"mode"`
 	BinaryVersion        *string   `bun:"binary_version"`
 	BinaryArchitecture   *string   `bun:"binary_architecture"`
@@ -247,6 +248,10 @@ func (m probeInstallResourceModel) resource() (domain.ProbeInstallResource, erro
 // is refused instead of being served or repaired.
 func (g probeInstallGraph) receipt() (domain.ProbeInstallOperation, error) {
 	m := g.operation
+	// Zero is only an in-memory shorthand, never a valid persisted port.
+	if m.ListenPort == 0 {
+		return domain.ProbeInstallOperation{}, fmt.Errorf("corrupt install port: %w", domain.ErrValidation)
+	}
 	if !domain.ValidProbeOperationID(m.AdmissionID) {
 		return domain.ProbeInstallOperation{}, fmt.Errorf("corrupt install admission on %s: %w", m.OperationID, domain.ErrValidation)
 	}
@@ -257,6 +262,7 @@ func (g probeInstallGraph) receipt() (domain.ProbeInstallOperation, error) {
 		ClientKeyFingerprint: m.ClientKeyFingerprint,
 		RequestedBy:          m.RequestedBy,
 		LayoutVersion:        m.LayoutVersion,
+		ListenPort:           domain.CanonicalProbeListenPort(m.ListenPort),
 		Mode:                 m.Mode,
 	}
 	switch m.Mode {
@@ -434,6 +440,9 @@ func (g *probeInstallGraph) reconcileExpiry(ctx context.Context, tx bun.Tx, now 
 // public key, mode or artifact pin is a conflict, never a silent reuse of an
 // earlier operation.
 func installJournalIdentityMatches(row probeInstallOperationModel, want domain.ProbeInstallIdentity) bool {
+	if row.ListenPort == 0 {
+		return false
+	}
 	probe := domain.ProbeInstallIdentity{
 		OperationID:          row.OperationID,
 		Host:                 domain.ProbeSSHHost{Address: row.SSHAddress, User: row.SSHUser},
@@ -441,6 +450,7 @@ func installJournalIdentityMatches(row probeInstallOperationModel, want domain.P
 		ClientKeyFingerprint: row.ClientKeyFingerprint,
 		RequestedBy:          row.RequestedBy,
 		LayoutVersion:        row.LayoutVersion,
+		ListenPort:           domain.CanonicalProbeListenPort(row.ListenPort),
 		Mode:                 row.Mode,
 	}
 	switch row.Mode {
@@ -558,6 +568,7 @@ func (s *ProbeInstallJournalStore) CreateInstall(ctx context.Context, request do
 				ClientKeyFingerprint: request.ClientKeyFingerprint,
 				RequestedBy:          request.RequestedBy,
 				LayoutVersion:        request.LayoutVersion,
+				ListenPort:           request.EffectiveListenPort(),
 				Mode:                 request.Mode,
 				OwnerID:              ownerID,
 				AdmissionID:          admission.String(),

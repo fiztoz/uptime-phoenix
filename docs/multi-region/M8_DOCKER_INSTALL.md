@@ -58,7 +58,7 @@ content, snapshots and the closed OCI archive.
    - `--restart unless-stopped`;
    - `--user 0:0 --cap-drop ALL --cap-add NET_RAW`;
    - `--security-opt no-new-privileges --read-only --tmpfs /tmp`;
-   - `--publish 8443:8443`;
+   - `--publish <installed-port>:8443` (default `8443:8443`);
    - `--mount type=bind,src=/var/lib/uptime-phoenix-probe-<op>,dst=/var/lib/uptime-phoenix/probe`;
    - image `uptime-phoenix-probe:<manifest hex>`, command
      `run --data-dir /var/lib/uptime-phoenix/probe`.

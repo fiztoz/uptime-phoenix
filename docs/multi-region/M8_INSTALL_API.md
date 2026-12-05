@@ -165,6 +165,12 @@ and responses are `Cache-Control: no-store`.
 POST takes one strict JSON object (≤ 128 KiB) that refuses unknown, duplicate,
 case-variant or null keys and trailing JSON.
 
+Optional `listen_port` selects the hub-facing TCP port (1024–65535; omitted or 0 means
+8443). It is separate from the SSH port. Systemd listens there directly; Docker
+publishes it to container port 8443. The install receipt returns the effective port.
+For custom ports, deploy a matching host helper first: old helpers reject the extended
+frame. Existing default-port units, grants and frames retain their original bytes.
+
 An optional `mode` selects `systemd` (the default) or `docker`. A Docker install
 replaces the binary members with these, and any `binary_*` member is refused:
 - strings `image_repository`, `image_version`, `image_architecture`,

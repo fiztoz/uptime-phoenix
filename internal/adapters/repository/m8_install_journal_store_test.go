@@ -369,6 +369,37 @@ func m8InstallUnknownOutcome() domain.ProbeInstallResourceOutcome {
 func TestM8InstallJournalStore(t *testing.T) {
 	for _, engine := range []string{"sqlite", "mariadb"} {
 		t.Run(engine, func(t *testing.T) {
+			t.Run("ListenPortMigration", func(t *testing.T) {
+				f := newProbeRegistryFixture(t, engine)
+				ctx := t.Context()
+				store := m8InstallStore(f)
+				const migration = "097_probe_install_listen_port"
+				id := m8InstallIdentity(domain.ProbeInstallSystemd, m8InstallOp1)
+				m8InstallCreate(t, store, id, m8InstallOwnerA)
+				for _, dir := range []string{"down", "up"} {
+					if err := runEngineMigration(t, f.db, engine, migration, dir); err != nil {
+						t.Fatal(err)
+					}
+				}
+				again, fresh, err := store.CreateInstall(ctx, id, m8InstallOwnerB)
+				if err != nil || fresh || again.Identity != id || again.Identity.EffectiveListenPort() != 8443 {
+					t.Fatalf("legacy retry: fresh=%v, err=%v", fresh, err)
+				}
+				id = m8InstallIdentity(domain.ProbeInstallDocker, m8InstallOp2)
+				id.ListenPort = 9443
+				m8InstallCreate(t, store, id, m8InstallOwnerA)
+				if err := runEngineMigration(t, f.db, engine, migration, "down"); err == nil {
+					t.Fatal("downgrade discarded custom port")
+				}
+				again, fresh, err = store.CreateInstall(ctx, id, m8InstallOwnerB)
+				if err != nil || fresh || again.Identity != id {
+					t.Fatalf("custom retry: fresh=%v, err=%v", fresh, err)
+				}
+				id.ListenPort = 0
+				if _, _, err := store.CreateInstall(ctx, id, m8InstallOwnerA); !errors.Is(err, ports.ErrConflict) {
+					t.Fatalf("changed port: %v", err)
+				}
+			})
 			t.Run("AtomicCreateAndImmutableRetry", func(t *testing.T) {
 				f := newProbeRegistryFixture(t, engine)
 				ctx := t.Context()
@@ -929,7 +960,10 @@ func TestM8InstallJournalStore(t *testing.T) {
 					return runEngineMigration(t, f.db, engine, "084_probe_install_journal", "down")
 				}
 				up := func() error {
-					return runEngineMigration(t, f.db, engine, "084_probe_install_journal", "up")
+					if err := runEngineMigration(t, f.db, engine, "084_probe_install_journal", "up"); err != nil {
+						return err
+					}
+					return runEngineMigration(t, f.db, engine, "097_probe_install_listen_port", "up")
 				}
 				// The resource FK restricts parent deletion.
 				m8InstallCreate(t, store, m8InstallIdentity(domain.ProbeInstallSystemd, m8InstallOp1), m8InstallOwnerA)

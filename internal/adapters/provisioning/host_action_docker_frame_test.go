@@ -85,6 +85,50 @@ func TestDockerHostActionFrameRoundTrip(t *testing.T) {
 	}
 }
 
+func TestInstalledListenPortIsBoundToHelperFrameAndMarker(t *testing.T) {
+	stage := stageHeaderFixture(t, false, "amd64")
+	systemd := domain.ProbeHostActionIntent{Identity: stage.Identity, OwnerID: stage.OwnerID, AttemptID: stage.AttemptID, Kind: domain.ProbeHostActionUnitFile}
+	for _, intent := range []domain.ProbeHostActionIntent{systemd, dockerFrameIntent(t, domain.ProbeHostActionContainer)} {
+		oldMarker := intent.MarkerSHA256()
+		intent.Identity.ListenPort = 9443
+		if oldMarker == intent.MarkerSHA256() || intent.MarkerSHA256() == "" {
+			t.Fatal("port not bound to host grant")
+		}
+		frame, err := EncodeProbeHostActionFrame(intent)
+		if err != nil {
+			t.Fatal(err)
+		}
+		prefix, kind, header := splitDockerFrame(t, frame)
+		docker := ProbeHostActionFrameIsDocker(prefix)
+		got, err := DecodeProbeHostActionIntent(kind, header, docker)
+		if err != nil || got != intent {
+			t.Fatalf("lost installed port for %s: %v", intent.Identity.Mode, err)
+		}
+		if docker {
+			if !strings.Contains(strings.Join(domain.ProbeDockerCreateArgs(got.Identity), " "), "--publish 9443:8443 ") {
+				t.Fatal("wrong container mapping")
+			}
+		} else {
+			if !strings.Contains(domain.ProbeSystemdUnit(got.Identity), " --listen :9443\n") {
+				t.Fatal("wrong systemd listener")
+			}
+			before := stage.MarkerSHA256()
+			stage.Identity.ListenPort = 9443
+			if before == stage.MarkerSHA256() {
+				t.Fatal("port not bound to binary stage grant")
+			}
+		}
+		body := string(header[12:])
+		for _, bad := range []string{`"listen_port":0`, `"listen_port":8443`, `"listen_port":65536`, `"listen_port":1e4`, `"listen_port":null`, `"listen_port":9443,"listen_port":9443`, `"listen_\u0070ort":9443`} {
+			mut := strings.Replace(body, `"listen_port":9443`, bad, 1)
+			hdr := append(binary.BigEndian.AppendUint32(append([]byte(nil), header[:8]...), uint32(len(mut))), mut...)
+			if _, err := DecodeProbeHostActionIntent(kind, hdr, docker); err == nil {
+				t.Fatalf("%s accepted %s", intent.Identity.Mode, bad)
+			}
+		}
+	}
+}
+
 func TestDockerHostActionHeaderIsStrict(t *testing.T) {
 	intent := dockerFrameIntent(t, domain.ProbeHostActionImageCache)
 	frame, _ := EncodeProbeHostActionFrame(intent)

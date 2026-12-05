@@ -121,8 +121,8 @@ var probeActivationStoredErrorMessages = map[string]string{
 	"resource_conflict":  "an activation step conflicts with existing state",
 	"execution_failed":   "an activation step failed",
 	"permission_denied":  "a required activation action was denied",
-	"runtime_unverified": "probe runtime could not be verified",
-	"not_started":        "no activation step was started",
+	"runtime_unverified": "the hub could not reach the probe before enrollment; check the installed listen port, routing, and firewall",
+	"not_started":        "the activation step did not start",
 	"internal":           "activation failed",
 	"canceled":           "activation canceled",
 	"owner_interrupted":  "activation interrupted by its owner",
@@ -399,7 +399,7 @@ func decodeProbeActivationSubmission(raw []byte) (probeActivationSubmitRequest, 
 // install half of the identity is a fixed synthetic, nonsecret placeholder
 // (the real host, pin and client key come from the stored install), so only
 // probe_key, name, location, listen_port and the actor can decide the result.
-// Port 0 means the documented default.
+// Port 0 means use the installed port. The service checks the real install.
 func probeActivationRequestValid(request probeActivationSubmitRequest, actor int64) bool {
 	if request.ListenPort < 0 || request.ListenPort > 65535 {
 		return false
@@ -412,6 +412,7 @@ func probeActivationRequestValid(request probeActivationSubmitRequest, actor int
 	identity.ProbeKey = request.ProbeKey
 	identity.Name = request.Name
 	identity.Location = request.Location
+	identity.Install.ListenPort = domain.CanonicalProbeListenPort(port)
 	identity.ListenPort = port
 	identity.RequestedBy = actor
 	return identity.Valid()

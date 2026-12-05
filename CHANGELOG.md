@@ -11,6 +11,20 @@ at the bottom.
 
 ## [Unreleased]
 
+## [0.6.8]
+
+### Fixed
+
+- SSH probe installation accepts a hub-facing TCP port (1024–65535) distinct
+  from the SSH port. Systemd listens there; Docker publishes it to container
+  port 8443. Activation and resume use the stored install port. Existing
+  installs keep port 8443.
+- When the hub cannot reach the endpoint before enrollment, activation reports
+  the readiness failure without sending the token or hiding earlier steps.
+
+For custom ports, stage the matching 0.6.8 host helper and runtime before
+preparing the remote host. See the [Helm installer instructions](charts/uptime-phoenix/README.md#prepare-a-public-linux-x86_64-probe-over-ssh-optional).
+
 ## [0.6.7]
 
 ### Security

@@ -350,6 +350,9 @@ func TestProbeInstallSubmitStrictBinding(t *testing.T) {
 	// Every loop below appends to the fixed table; size it up front.
 	cases := make([]bindCase, 0, 256)
 	cases = append(cases, fixed...)
+	for _, port := range []string{"1023", "65536", "-1", "1.5", "1e4", "null", `"9443"`, `9443,"listen_port":9443`} {
+		cases = append(cases, bindCase{"listen_port " + port, installJSON(append(installMembers(installKeyCanary), installMember{"listen_port", port})), 400, "invalid_install"})
+	}
 	// Non-root users: the installer is root-only.
 	for _, user := range []string{"ubuntu", "Root", "ROOT", "root ", "administrator", "", "root\n", "root:x"} {
 		cases = append(cases, bindCase{"non-root user " + strconv.Quote(user), installJSON(installSet(base, "ssh_user", strconv.Quote(user))), 400, "invalid_install"})
@@ -417,6 +420,11 @@ func TestProbeInstallSubmitAcceptedBoundaries(t *testing.T) {
 		{"largest binary", installJSON(installSet(base, "binary_size", strconv.FormatInt(domain.MaxProbeBinarySize, 10))), func(t *testing.T, got domain.ProbeInstallSubmission) {
 			if got.Binary.Size != domain.MaxProbeBinarySize {
 				t.Fatalf("size = %d", got.Binary.Size)
+			}
+		}},
+		{"custom listen port", installJSON(append(installMembers(installKeyCanary), installMember{"listen_port", "9443"})), func(t *testing.T, got domain.ProbeInstallSubmission) {
+			if got.ListenPort != 9443 {
+				t.Fatalf("port = %d", got.ListenPort)
 			}
 		}},
 		{"smallest binary", installJSON(installSet(base, "binary_size", "1")), func(t *testing.T, got domain.ProbeInstallSubmission) {
@@ -586,7 +594,7 @@ func TestProbeInstallViewShape(t *testing.T) {
 				t.Fatal(err)
 			}
 			installSameKeys(t, "view", installKeys(view),
-				"operation_id", "kind", "status", "mode", "created_at", "updated_at", "deadline_at", "binary", "image", "resources", "failed_phase", "error")
+				"operation_id", "kind", "status", "mode", "listen_port", "created_at", "updated_at", "deadline_at", "binary", "image", "resources", "failed_phase", "error")
 			if string(view["image"]) != "null" {
 				t.Fatalf("systemd receipt rendered an image: %s", view["image"])
 			}

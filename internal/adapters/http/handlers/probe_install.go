@@ -71,6 +71,7 @@ type ProbeInstallView struct {
 	OperationID string    `json:"operation_id"`
 	Kind        string    `json:"kind"`
 	Mode        string    `json:"mode"`
+	ListenPort  int       `json:"listen_port"`
 	Status      string    `json:"status"`
 	CreatedAt   time.Time `json:"created_at"`
 	UpdatedAt   time.Time `json:"updated_at"`
@@ -188,6 +189,7 @@ func (h *ProbeInstallHandlers) Submit(c echo.Context) error {
 		HostKeyFingerprint: request.HostKeyFingerprint,
 		PrivateKey:         privateKey,
 		Mode:               request.Mode,
+		ListenPort:         request.ListenPort,
 		RequestedBy:        userID,
 	}
 	if request.Mode == domain.ProbeInstallDocker {
@@ -309,7 +311,7 @@ func probeInstallSettled(operation *domain.ProbeInstallOperation) bool {
 	return operation.Terminal() || operation.State == domain.ProbeInstallResourcesReady
 }
 
-// probeInstallSubmitRequest is the strict decoded request: eight required JSON
+// probeInstallSubmitRequest is the strict decoded request: required JSON
 // strings, including the transient private key, and one required integer.
 type probeInstallSubmitRequest struct {
 	OperationID        string
@@ -322,6 +324,7 @@ type probeInstallSubmitRequest struct {
 	BinaryArchitecture string
 	BinarySHA256       string
 	BinarySize         int64
+	ListenPort         int
 	ImageRepository    string
 	ImageVersion       string
 	ImageArchitecture  string
@@ -348,7 +351,7 @@ var probeInstallModeFields = map[string]struct {
 const probeInstallModeField = "mode"
 
 // decodeProbeInstallSubmission accepts exactly one JSON object with exactly
-// the common members, an optional mode ("systemd" or "docker"; absent means
+// the common members, an optional listen_port, an optional mode ("systemd" or "docker"; absent means
 // systemd) and exactly that mode's pin members, and nothing else. Unknown keys
 // (including case variants), duplicate keys, mistyped or null values,
 // missing members, members of the other mode, a size that is not a plain
@@ -357,7 +360,7 @@ const probeInstallModeField = "mode"
 // enforced by domain.ProbeInstallSubmission.Valid and re-checked by the
 // service before any dispatch.
 func decodeProbeInstallSubmission(raw []byte) (probeInstallSubmitRequest, error) {
-	integerFields := map[string]bool{}
+	integerFields := map[string]bool{"listen_port": true}
 	stringFields := map[string]bool{probeInstallModeField: true}
 	for _, k := range probeInstallCommonFields {
 		stringFields[k] = true
@@ -421,6 +424,13 @@ func decodeProbeInstallSubmission(raw []byte) (probeInstallSubmitRequest, error)
 	}
 	mode := "systemd"
 	want := len(probeInstallCommonFields)
+	listenPort := sizes["listen_port"] // Missing is the default (0).
+	if listenPort < 0 || listenPort > 65535 {
+		return probeInstallSubmitRequest{}, errInvalidInstallBody
+	}
+	if seen["listen_port"] {
+		want++
+	}
 	if seen[probeInstallModeField] {
 		mode = values[probeInstallModeField]
 		want++
@@ -448,6 +458,7 @@ func decodeProbeInstallSubmission(raw []byte) (probeInstallSubmitRequest, error)
 	}
 	request := probeInstallSubmitRequest{
 		OperationID:        values["operation_id"],
+		ListenPort:         int(listenPort),
 		SSHAddress:         values["ssh_address"],
 		SSHUser:            values["ssh_user"],
 		HostKeyFingerprint: values["host_key_fingerprint"],
@@ -535,6 +546,7 @@ func toProbeInstallView(operation *domain.ProbeInstallOperation, wantOperationID
 		OperationID: operation.Identity.OperationID,
 		Kind:        probeInstallKind,
 		Mode:        operation.Identity.Mode,
+		ListenPort:  operation.Identity.EffectiveListenPort(),
 		Status:      operation.State,
 		CreatedAt:   operation.CreatedAt.UTC(),
 		UpdatedAt:   operation.UpdatedAt.UTC(),

@@ -5,6 +5,7 @@ import (
 	"encoding/binary"
 	"encoding/json"
 	"io"
+	"strconv"
 	"unicode/utf8"
 
 	"github.com/fiztoz/uptime-phoenix/internal/core/domain"
@@ -72,6 +73,10 @@ func encodeProbeDockerActionFrame(intent domain.ProbeHostActionIntent) ([]byte, 
 		body.WriteByte(':')
 		body.Write(v)
 	}
+	if r.ListenPort != 0 {
+		body.WriteString(`,"listen_port":`)
+		body.WriteString(strconv.Itoa(r.ListenPort))
+	}
 	body.WriteByte('}')
 	if body.Len() > MaxProbeDockerHeaderSize {
 		return nil, domain.ErrProbeBinaryStageWriteInput
@@ -123,6 +128,7 @@ func decodeProbeDockerActionIntent(kind, header []byte) (domain.ProbeHostActionI
 	if int64(int(layout)) != layout || int64(int(layers)) != layers {
 		return zero, domain.ErrProbeBinaryStageWriteInput
 	}
+	port, _ := values["listen_port"].(int)
 	intent := domain.ProbeHostActionIntent{
 		Identity: domain.ProbeInstallIdentity{
 			OperationID:          str("operation_id"),
@@ -131,6 +137,7 @@ func decodeProbeDockerActionIntent(kind, header []byte) (domain.ProbeHostActionI
 			ClientKeyFingerprint: str("client_key_fingerprint"),
 			RequestedBy:          num("requested_by"),
 			LayoutVersion:        int(layout),
+			ListenPort:           port,
 			Mode:                 str("mode"),
 			Image: domain.ProbeImageSelection{
 				Pin: domain.ProbeImagePin{
@@ -180,7 +187,7 @@ func parseProbeDockerHeader(body []byte) (map[string]any, bool) {
 			return nil, false
 		}
 		key, ok := keyTok.(string)
-		if !ok || !allowed[key] || !canonicalStageHeaderKeyLiteral(body, before, after, key) {
+		if !ok || (!allowed[key] && key != "listen_port") || !canonicalStageHeaderKeyLiteral(body, before, after, key) {
 			return nil, false
 		}
 		if _, dup := values[key]; dup {
@@ -189,6 +196,14 @@ func parseProbeDockerHeader(body []byte) (map[string]any, bool) {
 		val, err := dec.Token()
 		if err != nil {
 			return nil, false
+		}
+		if key == "listen_port" {
+			port, ok := customStageListenPort(val)
+			if !ok {
+				return nil, false
+			}
+			values[key] = port
+			continue
 		}
 		if probeDockerIntegerKeys[key] {
 			var n int64
@@ -204,11 +219,16 @@ func parseProbeDockerHeader(body []byte) (map[string]any, bool) {
 		}
 		values[key] = s
 	}
-	if end, err := dec.Token(); err != nil || end != json.Delim('}') || len(values) != len(probeDockerHeaderKeys) {
+	if end, err := dec.Token(); err != nil || end != json.Delim('}') {
 		return nil, false
 	}
 	if _, err := dec.Token(); err != io.EOF {
 		return nil, false
+	}
+	for _, key := range probeDockerHeaderKeys {
+		if _, ok := values[key]; !ok {
+			return nil, false
+		}
 	}
 	return values, true
 }

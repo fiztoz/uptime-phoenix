@@ -1362,6 +1362,24 @@ func TestProbeActivationRunnerUntrustedReportsInterruptAndStopDependents(t *test
 	}
 }
 
+func TestProbeActivationRunnerEndpointNotReady(t *testing.T) {
+	fx := actRunnerSetup(t)
+	fx.exec.apply = func(_ context.Context, _ domain.ProbeActivation, k string) (domain.ProbeInstallResourceOutcome, domain.ProbeActivationFacts, error) {
+		if k == domain.ProbeActivationEnrollment {
+			return actRunnerNotStarted(), domain.ProbeActivationFacts{}, ports.ErrProbeEndpointNotReady
+		}
+		return actRunnerApplied(k)
+	}
+	a, err := fx.run()
+	if err != nil || a == nil || !a.Valid() || a.State != domain.ProbeActivationFailed || a.ErrorCode != "runtime_unverified" {
+		t.Fatalf("expected a valid failed/runtime_unverified receipt, err=%v", err)
+	}
+	stored := fx.fake.snapshot()
+	if step := stored.Steps[3]; step.State != domain.ProbeInstallResourceNotStarted || step.ErrorCode != "not_started" {
+		t.Fatalf("unexpected enrollment step: %s/%s", step.State, step.ErrorCode)
+	}
+}
+
 func TestProbeActivationRunnerTrustedNotStartedClosesFailedWithoutDependents(t *testing.T) {
 	for index, kind := range actRunnerKinds {
 		t.Run(kind, func(t *testing.T) {

@@ -31,6 +31,7 @@
   let step = $state<"prepare" | "install" | "activate" | "active">("prepare");
   let host = $state("");
   let port = $state(22);
+  let listenPort = $state(8443);
   let user = $state("root");
   let fingerprint = $state("");
   let password = $state("");
@@ -131,6 +132,7 @@
     }
     pending = null;
     if (kind === "install") {
+      listenPort = final.listen_port ?? 8443;
       receipt = null;
       step = "activate";
     } else {
@@ -149,6 +151,7 @@
       const request = probesApi.install({
         operation_id: operationID,
         mode: "systemd",
+        ...(listenPort !== 8443 && { listen_port: listenPort }),
         ssh_address: probeSetupAddress(host, port),
         ssh_user: "root",
         host_key_fingerprint: fingerprint.trim(),
@@ -173,7 +176,7 @@
         probe_key: probeKey.trim(),
         name: name.trim(),
         location: location.trim(),
-        listen_port: 8443,
+        listen_port: listenPort,
       });
       privateKey = "";
       await poll("activation", await request);
@@ -237,9 +240,9 @@
       </h2>
       <p class="text-sm text-muted-foreground">{m.probes_setup_help()}</p>
     </div>
-    <button type="button" class={buttonClass} disabled={busy} onclick={onclose}
-      >{m.probes_setup_close()}</button
-    >
+    <button type="button" class={buttonClass} disabled={busy} onclick={onclose}>
+      {m.probes_setup_close()}
+    </button>
   </header>
   <ol
     class="grid gap-2 text-sm sm:grid-cols-3"
@@ -279,17 +282,19 @@
   {/if}
   {#if operationID}
     <div class="flex flex-wrap items-center gap-3 text-sm">
-      <span
-        >{m.probes_setup_operation()}
-        <code class="break-all">{operationID}</code></span
-      >
+      <span>
+        {m.probes_setup_operation()}
+        <code class="break-all">{operationID}</code>
+      </span>
       {#if step !== "active"}
         <button
           type="button"
           class={buttonClass}
           disabled={busy}
-          onclick={() => checkStatus()}>{m.probes_setup_check()}</button
+          onclick={() => checkStatus()}
         >
+          {m.probes_setup_check()}
+        </button>
       {/if}
     </div>
   {/if}
@@ -318,8 +323,10 @@
             privateKey = "";
             error = "";
             step = "install";
-          }}>{m.probes_setup_prepared()}</button
+          }}
         >
+          {m.probes_setup_prepared()}
+        </button>
       {/if}
       <button
         type="button"
@@ -331,13 +338,15 @@
           privateKey = "";
           error = "";
           showResume = !showResume;
-        }}>{m.probes_setup_resume()}</button
+        }}
       >
+        {m.probes_setup_resume()}
+      </button>
     </div>
     {#if showResume}
       <form class="space-y-3" onsubmit={checkStatus}>
-        <label class="block max-w-lg space-y-1 text-sm"
-          >{m.probes_setup_operation()}
+        <label class="block max-w-lg space-y-1 text-sm">
+          {m.probes_setup_operation()}
           <input
             class={inputClass}
             bind:value={resumeID}
@@ -346,9 +355,9 @@
             pattern={"[0-9A-Fa-f]{8}(-[0-9A-Fa-f]{4}){3}-[0-9A-Fa-f]{12}"}
           />
         </label>
-        <button class={primaryClass} disabled={busy}
-          >{m.probes_setup_check()}</button
-        >
+        <button class={primaryClass} disabled={busy}>
+          {m.probes_setup_check()}
+        </button>
       </form>
     {/if}
   {/if}
@@ -366,8 +375,8 @@
       <fieldset disabled={busy} class="space-y-4">
         {#if step === "prepare" || step === "install"}
           <div class="grid gap-4 sm:grid-cols-2">
-            <label class="space-y-1 text-sm"
-              >{m.probes_bootstrap_host()}
+            <label class="space-y-1 text-sm">
+              {m.probes_bootstrap_host()}
               <input
                 class={inputClass}
                 bind:value={host}
@@ -378,8 +387,8 @@
                 readonly={prepared}
               />
             </label>
-            <label class="space-y-1 text-sm"
-              >{m.probes_bootstrap_port()}
+            <label class="space-y-1 text-sm">
+              {m.probes_bootstrap_port()}
               <input
                 class={inputClass}
                 type="number"
@@ -390,9 +399,22 @@
                 readonly={prepared}
               />
             </label>
+            {#if step === "install"}
+              <label class="space-y-1 text-sm">
+                {m.probes_setup_listen_port()}
+                <input
+                  class={inputClass}
+                  type="number"
+                  bind:value={listenPort}
+                  min="1024"
+                  max="65535"
+                  required
+                />
+              </label>
+            {/if}
             {#if step === "prepare"}
-              <label class="space-y-1 text-sm"
-                >{m.probes_bootstrap_user()}
+              <label class="space-y-1 text-sm">
+                {m.probes_bootstrap_user()}
                 <input
                   class={inputClass}
                   bind:value={user}
@@ -401,8 +423,8 @@
                   spellcheck={false}
                 />
               </label>
-              <label class="space-y-1 text-sm"
-                >{m.probes_bootstrap_password()}
+              <label class="space-y-1 text-sm">
+                {m.probes_bootstrap_password()}
                 <input
                   class={inputClass}
                   type="password"
@@ -417,8 +439,8 @@
           {#if step === "prepare"}<p class="text-sm text-muted-foreground">
               {m.probes_bootstrap_password_note()}
             </p>{/if}
-          <label class="block space-y-1 text-sm"
-            >{m.probes_bootstrap_fingerprint()}
+          <label class="block space-y-1 text-sm">
+            {m.probes_bootstrap_fingerprint()}
             <input
               class={inputClass}
               bind:value={fingerprint}
@@ -428,45 +450,45 @@
               spellcheck={false}
               readonly={prepared}
             />
-            <span class="block text-muted-foreground"
-              >{m.probes_bootstrap_fingerprint_help()}</span
-            >
+            <span class="block text-muted-foreground">
+              {m.probes_bootstrap_fingerprint_help()}
+            </span>
           </label>
         {:else}
           <div class="grid gap-4 sm:grid-cols-3">
-            <label class="space-y-1 text-sm"
-              >{m.probes_setup_probe_key()}<input
+            <label class="space-y-1 text-sm">
+              {m.probes_setup_probe_key()}<input
                 class={inputClass}
                 bind:value={probeKey}
                 required
                 maxlength="64"
                 placeholder="edge-01"
                 spellcheck={false}
-              /></label
-            >
-            <label class="space-y-1 text-sm"
-              >{m.probes_setup_name()}<input
+              />
+            </label>
+            <label class="space-y-1 text-sm">
+              {m.probes_setup_name()}<input
                 class={inputClass}
                 bind:value={name}
                 required
                 maxlength="128"
-              /></label
-            >
-            <label class="space-y-1 text-sm"
-              >{m.probes_setup_location()}<input
+              />
+            </label>
+            <label class="space-y-1 text-sm">
+              {m.probes_setup_location()}<input
                 class={inputClass}
                 bind:value={location}
                 required
                 maxlength="128"
-              /></label
-            >
+              />
+            </label>
           </div>
           <p class="text-sm text-muted-foreground">
-            {m.probes_setup_network()}
+            {m.probes_setup_network({ port: listenPort })}
           </p>
         {/if}
-        <label class="block space-y-1 text-sm"
-          >{m.probes_bootstrap_private_key()}
+        <label class="block space-y-1 text-sm">
+          {m.probes_bootstrap_private_key()}
           <textarea
             class={inputClass}
             bind:value={privateKey}
@@ -476,19 +498,19 @@
             spellcheck={false}
             autocapitalize="off"
             autocomplete="off"></textarea>
-          <span class="block text-muted-foreground"
-            >{step === "prepare"
+          <span class="block text-muted-foreground">
+            {step === "prepare"
               ? m.probes_bootstrap_private_key_help()
-              : m.probes_setup_same_key()}</span
-          >
+              : m.probes_setup_same_key()}
+          </span>
         </label>
-        <button class={primaryClass} disabled={busy}
-          >{step === "prepare"
+        <button class={primaryClass} disabled={busy}>
+          {step === "prepare"
             ? m.probes_setup_prepare()
             : step === "install"
               ? m.probes_setup_install()
-              : m.probes_setup_activate()}</button
-        >
+              : m.probes_setup_activate()}
+        </button>
       </fieldset>
     </form>
   {/if}

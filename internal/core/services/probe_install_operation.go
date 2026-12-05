@@ -159,6 +159,7 @@ func (s *ProbeInstallOperationService) Submit(ctx context.Context, request domai
 		RequestedBy:          request.RequestedBy,
 		LayoutVersion:        1,
 		Mode:                 request.InstallMode(),
+		ListenPort:           domain.CanonicalProbeListenPort(request.ListenPort),
 	}
 	if identity.Mode == domain.ProbeInstallDocker {
 		identity.Image = selection

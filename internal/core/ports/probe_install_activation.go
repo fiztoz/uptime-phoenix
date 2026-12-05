@@ -2,6 +2,7 @@ package ports
 
 import (
 	"context"
+	"errors"
 
 	"github.com/fiztoz/uptime-phoenix/internal/core/domain"
 )
@@ -49,10 +50,14 @@ type ProbeActivationAdmissionRepository interface {
 	AdmitActivationAction(ctx context.Context, request domain.ProbeHostActionAdmissionRequest) (domain.ProbeHostActionAdmission, error)
 }
 
+// ErrProbeEndpointNotReady accompanies only a definite not_started enrollment:
+// the hub readiness check failed before EnrollSource was called.
+var ErrProbeEndpointNotReady = errors.New("probe endpoint not ready for enrollment")
+
 // ProbeActivationStepExecutor applies one activation step for an exact
 // reservation receipt and returns only after the work joined. For
 // probe_init it also returns the public facts to record; every other step
-// returns zero facts. Errors are recorded as unknown by the runner, so an
+// returns zero facts. Except for ErrProbeEndpointNotReady, errors are unknown, so an
 // implementation that knows nothing happened reports not_started instead.
 type ProbeActivationStepExecutor interface {
 	ApplyStep(ctx context.Context, activation domain.ProbeActivation, kind string) (domain.ProbeInstallResourceOutcome, domain.ProbeActivationFacts, error)
