@@ -51,6 +51,7 @@ type RouterOptions struct {
 	// ProbeActivations takes a resources_ready install to an enrolled probe.
 	// Nil keeps the authenticated routes registered with typed unavailability.
 	ProbeActivations *handlers.ProbeActivationHandlers
+	ProbeUpgrades    *handlers.ProbeUpgradeHandlers
 	ProbeFileChecks  *handlers.ProbeFileCheckHandlers
 	// ProbeCleanups removes an install operation's host resources.
 	ProbeCleanups *handlers.ProbeCleanupHandlers
@@ -303,6 +304,12 @@ func NewRouter(
 		installGroup.POST("/:operation_id/activate", activations.Submit)
 		installGroup.GET("/:operation_id/activation", activations.Observe)
 		installGroup.POST("/:operation_id/activation/cancel", activations.Cancel)
+		upgrades := opts.ProbeUpgrades
+		if upgrades == nil {
+			upgrades = handlers.NewProbeUpgradeHandlers(nil)
+		}
+		probeGroup.POST("/:probe_id/upgrade", upgrades.Submit)
+		probeGroup.GET("/:probe_id/upgrades/:upgrade_id", upgrades.Observe)
 		checks := opts.ProbeFileChecks
 		installGroup.POST("/:operation_id/check-files", checks.Check)
 		probeGroup.POST("/:probe_id/check-files", checks.Check)

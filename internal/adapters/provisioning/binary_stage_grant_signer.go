@@ -69,6 +69,33 @@ func (s *Ed25519ProbeStageGrantSigner) SignStageAdmission(ctx context.Context, a
 
 var _ ports.ProbeHostActionGrantSigner = (*Ed25519ProbeStageGrantSigner)(nil)
 
+// SignSystemdUpgradeGrant signs only the fixed helper-bound upgrade message of
+// a valid intent. The message is built here, so this is not a generic signing
+// oracle, and signing alone neither consumes journal authority nor starts any
+// remote work. Errors never contain key or message bytes.
+func (s *Ed25519ProbeStageGrantSigner) SignSystemdUpgradeGrant(ctx context.Context, intent domain.ProbeUpgradeIntent, helper domain.ProbeBinaryPin, nonce [32]byte) ([64]byte, error) {
+	var zero [64]byte
+	if s == nil || len(s.privateKey) != ed25519.PrivateKeySize {
+		return zero, domain.ErrInternal
+	}
+	if ctx == nil || (reflect.ValueOf(ctx).Kind() == reflect.Pointer && reflect.ValueOf(ctx).IsNil()) {
+		return zero, domain.ErrValidation
+	}
+	if err := ctx.Err(); err != nil {
+		return zero, err
+	}
+	message := ProbeSystemdUpgradeGrantMessage(intent, helper, nonce)
+	if len(message) == 0 {
+		return zero, domain.ErrValidation
+	}
+	var signature [64]byte
+	copy(signature[:], ed25519.Sign(s.privateKey, message))
+	if err := ctx.Err(); err != nil {
+		return zero, err
+	}
+	return signature, nil
+}
+
 // SignHostActionAdmission signs only the fixed, domain-separated host-action
 // message of a valid admission under this authority.
 func (s *Ed25519ProbeStageGrantSigner) SignHostActionAdmission(ctx context.Context, admission domain.ProbeHostActionAdmission) (domain.ProbeHostActionGrant, error) {

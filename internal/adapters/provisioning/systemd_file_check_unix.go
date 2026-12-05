@@ -10,14 +10,20 @@ import (
 	"os"
 	"path"
 
-	"github.com/fiztoz/uptime-phoenix/internal/core/domain"
 	"golang.org/x/sys/unix"
+
+	"github.com/fiztoz/uptime-phoenix/internal/core/domain"
 )
 
 // InspectSystemdFiles compares only the fixed helper, identity-derived unit,
 // artifact and marker beneath borrowed protected parent descriptors. It never
 // traverses a link, opens probe data, invokes systemctl, or writes a byte.
 func InspectSystemdFiles(ctx context.Context, bin, opt, units *os.File, i domain.ProbeBinaryStageIntent, helperSize int64, helperSum string) (domain.ProbeSystemdFiles, error) {
+	return InspectSystemdRevision(ctx, bin, opt, units, i, helperSize, helperSum, i.Identity.Binary.Size, i.Identity.Binary.SHA256)
+}
+
+// InspectSystemdRevision retains the original path, marker and unit while comparing verified revision bytes.
+func InspectSystemdRevision(ctx context.Context, bin, opt, units *os.File, i domain.ProbeBinaryStageIntent, helperSize int64, helperSum string, runtimeSize int64, runtimeSum string) (domain.ProbeSystemdFiles, error) {
 	var f domain.ProbeSystemdFiles
 	if !i.Valid() || helperSize < 1 || helperSize > domain.MaxProbeBinarySize || len(helperSum) != 64 {
 		return f, domain.ErrProbeSSHInput
@@ -47,7 +53,7 @@ func InspectSystemdFiles(ctx context.Context, bin, opt, units *os.File, i domain
 			break
 		}
 		p := i.Identity.Binary
-		if f.Runtime, err = checkPinnedFile(ctx, dir, p.ReleaseName(), localStageBinPerm, p.Size, p.SHA256); err != nil {
+		if f.Runtime, err = checkPinnedFile(ctx, dir, p.ReleaseName(), localStageBinPerm, runtimeSize, runtimeSum); err != nil {
 			return f, err
 		}
 		f.Marker, err = checkPinnedFile(ctx, dir, domain.ProbeBinaryStageMarkerName, localStageMarkPerm, int64(len(i.Marker())), i.MarkerSHA256())

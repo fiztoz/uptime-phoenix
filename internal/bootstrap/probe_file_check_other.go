@@ -4,8 +4,9 @@ package bootstrap
 
 import (
 	"context"
-	"github.com/fiztoz/uptime-phoenix/internal/core/domain"
 	"io"
+
+	"github.com/fiztoz/uptime-phoenix/internal/core/domain"
 )
 
 func runProbeFileCheck(_ context.Context, in io.ReadCloser, _ io.Writer, stderr io.Writer) int {

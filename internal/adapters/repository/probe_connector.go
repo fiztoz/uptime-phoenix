@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"math"
+	"strings"
 	"time"
 
 	"github.com/uptrace/bun"
@@ -133,7 +134,14 @@ func acquireProbeConnector(ctx context.Context, tx bun.Tx, probeID, ownerID stri
 	if missing {
 		_, err = tx.NewInsert().Model(&row).Exec(ctx)
 	} else {
-		_, err = tx.NewUpdate().Model(&row).WherePK().Exec(ctx)
+		if _, err = tx.NewUpdate().Model(&row).WherePK().Exec(ctx); err != nil {
+			return domain.ProbeConnectorLease{}, err
+		}
+		// A new generation proves nothing about the peer's build. Clear the
+		// previous generation's running-version evidence so it can never be
+		// read as belonging to the connection that just took over. The
+		// probe-reported queue (092) deliberately keeps its frozen value.
+		_, err = tx.ExecContext(ctx, "UPDATE probe_sessions SET reported_agent_version = NULL, reported_stream_id = NULL, reported_generation = NULL WHERE probe_id = ?", probeID)
 	}
 	return row.lease(), err
 }
@@ -221,8 +229,8 @@ func (s *ProbeConnectorStore) SetConnectorConnected(ctx context.Context, lease d
 // expired lease is refused with ports.ErrConflict, and the stored value never
 // moves backward, so neither a superseded hub nor a skewed retry can rewrite it.
 // It does not require the registration to be enabled: contact is evidence, not
-// admission. Release and acquisition leave the column untouched, so the value
-// freezes while the probe is disconnected.
+// admission. Release and acquisition leave the contact column untouched, so the
+// value freezes while the probe is disconnected.
 //
 // A usable queue report is stored in the same statement, with the same hub
 // clock (#157), so it shares the contact fence: a stale session cannot write
@@ -230,8 +238,21 @@ func (s *ProbeConnectorStore) SetConnectorConnected(ctx context.Context, lease d
 // leaves the queue columns unchanged. Health validation allows an oldest time
 // whose UTC microsecond is not positive; rejecting the whole update froze last
 // seen while the probe kept sending those frames.
+//
+// Running-version evidence (the validated hello's bounded build text, stream
+// identity and connector generation) is stored in that same statement too, so
+// it can only be written by the live generation and only advances with contact.
+// It is stored only when the report names this exact generation, the version is
+// bounded visible ASCII and that stream is still the probe's active enrollment
+// stream in this transaction (a confirmed stream reset rewrites the active
+// stream). Otherwise contact is stamped and the evidence is left absent, so a
+// stale or foreign report can never be attributed to the current connection.
+// Acquisition clears the columns, so no generation inherits its predecessor's
+// report; release freezes them like the queue, and readers must still join the
+// columns to the live connection and an unexpired lease.
 func (s *ProbeConnectorStore) RecordConnectorContact(ctx context.Context, lease domain.ProbeConnectorLease, report domain.ProbeQueueReport) error {
 	oldest, usable := acceptedQueueReport(report)
+	running, versioned := acceptedRunningVersion(report.Running, lease)
 	return s.transaction(ctx, lease.ProbeID, func(ctx context.Context, tx bun.Tx, _ bool, now int64) error {
 		row, err := readProbeSession(ctx, tx, lease.ProbeID)
 		if err != nil {
@@ -240,13 +261,53 @@ func (s *ProbeConnectorStore) RecordConnectorContact(ctx context.Context, lease 
 		if !matchesProbeSession(row, lease) || row.LeaseUntil <= now || now <= 0 {
 			return ports.ErrConflict
 		}
-		if !usable {
-			_, err = tx.ExecContext(ctx, "UPDATE probe_sessions SET last_contact_at = ? WHERE probe_id = ? AND owner_id = ? AND generation = ? AND (last_contact_at IS NULL OR last_contact_at < ?)", now, lease.ProbeID, lease.OwnerID, lease.Generation, now)
-			return err
+		accepted := versioned
+		if accepted {
+			if accepted, err = activeProbeStream(ctx, tx, lease.ProbeID, running.StreamID); err != nil {
+				return err
+			}
 		}
-		_, err = tx.ExecContext(ctx, "UPDATE probe_sessions SET last_contact_at = ?, reported_queue_bytes = ?, reported_oldest_queued_at = ?, queue_reported_at = ? WHERE probe_id = ? AND owner_id = ? AND generation = ? AND (last_contact_at IS NULL OR last_contact_at < ?)", now, report.QueueBytes, oldest, now, lease.ProbeID, lease.OwnerID, lease.Generation, now)
+		sets := []string{"last_contact_at = ?"}
+		args := []any{now}
+		if usable {
+			sets = append(sets, "reported_queue_bytes = ?", "reported_oldest_queued_at = ?", "queue_reported_at = ?")
+			args = append(args, report.QueueBytes, oldest, now)
+		}
+		if accepted {
+			sets = append(sets, "reported_agent_version = ?", "reported_stream_id = ?", "reported_generation = ?")
+			args = append(args, running.AgentVersion, running.StreamID, running.Generation)
+		}
+		args = append(args, lease.ProbeID, lease.OwnerID, lease.Generation, now)
+		_, err = tx.ExecContext(ctx, "UPDATE probe_sessions SET "+strings.Join(sets, ", ")+" WHERE probe_id = ? AND owner_id = ? AND generation = ? AND (last_contact_at IS NULL OR last_contact_at < ?)", args...)
 		return err
 	})
+}
+
+// acceptedRunningVersion reports whether a contact report carries running-version
+// evidence this lease may persist. Evidence must name the exact leased
+// generation and a bounded visible-ASCII version; a zero report is simply
+// unreported. The active-stream check needs the transaction and happens at write
+// time.
+func acceptedRunningVersion(running domain.ProbeRunningVersion, lease domain.ProbeConnectorLease) (domain.ProbeRunningVersion, bool) {
+	if lease.Generation <= 0 || running.Generation != lease.Generation {
+		return domain.ProbeRunningVersion{}, false
+	}
+	if !domain.ValidReportedAgentVersion(running.AgentVersion) || !domain.ValidHubID(running.StreamID) {
+		return domain.ProbeRunningVersion{}, false
+	}
+	return running, true
+}
+
+// activeProbeStream reports whether streamID is still the probe's active
+// enrollment stream in this transaction. A confirmed stream reset rewrites that
+// column, so evidence recorded for a retired stream is refused rather than
+// misattributed to the connection that replaced it.
+func activeProbeStream(ctx context.Context, tx bun.Tx, probeID, streamID string) (bool, error) {
+	var count int
+	if err := tx.NewRaw("SELECT COUNT(*) FROM probe_connections WHERE probe_id = ? AND stream_id = ? AND state = 'active'", probeID, streamID).Scan(ctx, &count); err != nil {
+		return false, err
+	}
+	return count == 1, nil
 }
 
 // acceptedQueueReport reports whether the probe's queue statement can be stored.

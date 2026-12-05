@@ -17,6 +17,20 @@ type ProbeSystemdInspectionService struct {
 	files    ports.ProbeSystemdFileInspector
 	profile  domain.ProbeSetupProfile
 	slots    chan struct{}
+	history  probeUpgradeHistory
+}
+
+type probeUpgradeHistory interface {
+	EffectiveRuntimePin(context.Context, domain.ProbeBinaryStageIntent) (domain.ProbeBinaryPin, error)
+}
+
+// SetUpgradeHistory binds verified upgrade history at composition time.
+func (s *ProbeSystemdInspectionService) SetUpgradeHistory(history probeUpgradeHistory) {
+	s.history = history
+}
+
+type revisionFileInspector interface {
+	CheckSystemdRevision(context.Context, domain.ProbeBinaryStageIntent, domain.ProbeBinaryPin, domain.ProbeBinaryPin, []byte) (domain.ProbeSystemdFiles, error)
 }
 
 // ProbeSystemdCheckResult keeps historical intent separate from live observations.
@@ -31,7 +45,7 @@ func NewProbeSystemdInspectionService(installs probeActivationInstalls, locator 
 	if binaryStageAuthorizationNil(installs) || binaryStageAuthorizationNil(locator) || binaryStageAuthorizationNil(files) || !profile.Helper.Valid() || !profile.Runtime.Valid() || profile.Helper.Architecture != profile.Runtime.Architecture || capacity < 1 || capacity > 4 {
 		return nil, domain.ErrValidation
 	}
-	return &ProbeSystemdInspectionService{installs, locator, files, profile, make(chan struct{}, capacity)}, nil
+	return &ProbeSystemdInspectionService{installs: installs, locator: locator, files: files, profile: profile, slots: make(chan struct{}, capacity)}, nil
 }
 
 // Check observes either a named install receipt or the unique managed install
@@ -75,7 +89,23 @@ func (s *ProbeSystemdInspectionService) Check(ctx context.Context, operationID, 
 			continue
 		}
 		intent := domain.ProbeBinaryStageIntent{Identity: op.Identity, OwnerID: op.OwnerID, AttemptID: res.AttemptID}
-		report, err := s.files.CheckSystemdFiles(ctx, intent, s.profile.Helper, key)
+		pin := intent.Identity.Binary
+		if s.history != nil {
+			pin, err = s.history.EffectiveRuntimePin(ctx, intent)
+			if err != nil {
+				return zero, err
+			}
+		}
+		var report domain.ProbeSystemdFiles
+		if pin == intent.Identity.Binary {
+			report, err = s.files.CheckSystemdFiles(ctx, intent, s.profile.Helper, key)
+		} else {
+			r, ok := s.files.(revisionFileInspector)
+			if !ok || !pin.Valid() || pin.Architecture != intent.Identity.Binary.Architecture {
+				return zero, domain.ErrInternal
+			}
+			report, err = r.CheckSystemdRevision(ctx, intent, s.profile.Helper, pin, key)
+		}
 		if err != nil {
 			if errors.Is(err, domain.ErrProbeSSHInput) {
 				return zero, domain.ErrProbeSSHInput
@@ -85,7 +115,7 @@ func (s *ProbeSystemdInspectionService) Check(ctx context.Context, operationID, 
 		if ctx.Err() != nil || !report.Valid() {
 			return zero, domain.ErrProbeBinaryStageInspection
 		}
-		return ProbeSystemdCheckResult{OperationID: operationID, InstallVersion: op.Identity.Binary.Version, StagedVersion: s.profile.Runtime.Version, Architecture: op.Identity.Binary.Architecture, StagedArchitecture: s.profile.Runtime.Architecture, Files: report}, nil
+		return ProbeSystemdCheckResult{OperationID: operationID, InstallVersion: pin.Version, StagedVersion: s.profile.Runtime.Version, Architecture: op.Identity.Binary.Architecture, StagedArchitecture: s.profile.Runtime.Architecture, Files: report}, nil
 	}
 	return zero, ports.ErrConflict
 }

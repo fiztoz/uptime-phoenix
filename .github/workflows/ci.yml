@@ -64,6 +64,22 @@ jobs:
       - name: Build
         run: go build ./...
 
+      # Exercise the real service manager only on a GitHub-owned ephemeral VM.
+      # Build first as the runner user. The root test owns one random unit and
+      # gives its test listener a private network namespace; it needs no secrets.
+      - name: Systemd probe upgrade and rollback on a disposable runner
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$RUNNER_ENVIRONMENT" = github-hosted
+          fixture="$(mktemp -d "$RUNNER_TEMP/upgrade.XXXXXXXX")"
+          trap 'rm -rf -- "$fixture"' EXIT
+          CGO_ENABLED=0 go build -trimpath -ldflags "-X github.com/fiztoz/uptime-phoenix/internal/version.Version=1.0.0" -o "$fixture/previous" ./cmd/probe
+          CGO_ENABLED=0 go build -trimpath -ldflags "-X github.com/fiztoz/uptime-phoenix/internal/version.Version=1.1.0" -o "$fixture/target" ./cmd/probe
+          go test -c -tags phoenix_systemd_acceptance -o "$fixture/systemd.test" ./internal/adapters/provisioning
+          sudo -n env RUNNER_ENVIRONMENT="$RUNNER_ENVIRONMENT" GITHUB_ACTIONS="$GITHUB_ACTIONS" PHOENIX_UPGRADE_FIXTURES="$fixture" "$fixture/systemd.test" -test.v -test.run '^TestDisposableSystemdUpgrade$' | tee "$fixture/result"
+          grep -F -- '--- PASS: TestDisposableSystemdUpgrade ' "$fixture/result"
+
       - name: Release and backend harness regressions
         run: make release-image-gate m6-backend-harness-gate
 

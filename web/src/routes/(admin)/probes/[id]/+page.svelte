@@ -273,7 +273,12 @@
             onUpdate={updateReceipt}
           />{/key}{/if}
       {#if remote}
-        {#key probe.id}<ProbeFileCheck kind="probe" id={probe.id} />{/key}
+        {#key probe.id}<ProbeFileCheck
+            kind="probe"
+            id={probe.id}
+            enrolled={probe.enrollment_state === "active"}
+            onupgraded={() => load(false)}
+          />{/key}
         <form
           onsubmit={save}
           class="space-y-4 rounded-xl border border-border bg-card p-5"

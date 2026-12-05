@@ -213,6 +213,7 @@ func (tr *installAPITree) unitPath(op string) string {
 }
 
 type installAPIServerConfig struct {
+	upgrade     systemdUpgradeApply
 	trusted     [32]byte
 	stageParent string
 	tree        *installAPITree
@@ -389,6 +390,11 @@ func (s *installAPIServer) dispatch(command string, ch ssh.Channel, stderr *byte
 	ctx := context.Background()
 	hostKeys := func(context.Context) ([]string, error) { return []string{s.hostFP}, nil }
 	switch command {
+	case provisioning.SSHProbeSystemdUpgradeCommand:
+		if s.cfg.upgrade == nil {
+			return 127
+		}
+		return runAuthorizedProbeSystemdUpgradeHelper(ctx, nil, authzE2EInput{ch: ch}, ch, stderr, func(context.Context) ([32]byte, error) { return s.cfg.trusted, nil }, hostKeys, rand.Reader, s.cfg.upgrade)
 	case provisioning.SSHProbeBinaryStageAuthorizedCommand:
 		loadKey := func(ctx context.Context) ([32]byte, error) {
 			if s.cfg.holdStageChallenge && !s.hold(ctx, "stage_challenge") {

@@ -181,6 +181,68 @@ export interface ProbePage {
   items: ProbeView[];
   next_cursor: string | null;
 }
+/**
+ * Submission for POST /api/probes/:probe_id/upgrade. The backend accepts
+ * exactly these three members — no extras, no omissions (probe_upgrade.go).
+ * `upgrade_id` is client-generated and idempotent: re-submitting the same id
+ * observes the committed operation instead of restarting the probe again.
+ */
+export interface ProbeUpgradeInput {
+  upgrade_id: string;
+  private_key: string;
+  target_version: string;
+}
+/**
+ * The one receipt shape (ProbeUpgradeView). Status is the durable journal
+ * state, never a local guess. `error` is not emitted by the current handler but
+ * is tolerated if a hub adds it; render it only when present.
+ */
+export interface ProbeUpgradeReceipt {
+  upgrade_id: string;
+  probe_id: string;
+  previous_version: string;
+  target_version: string;
+  status: string;
+  error?: { code?: string; message?: string } | null;
+}
+/** Terminal upgrade states: the host will not be touched again for this id. */
+const probeUpgradeSettledStates = [
+  "verified",
+  "not_started",
+  "rolled_back",
+  "unknown",
+];
+/** Committed but still in flight; only observable, never re-dispatched. */
+const probeUpgradeInFlightStates = ["queued", "issued", "confirming"];
+export function probeUpgradeIsSettled(status: string): boolean {
+  return probeUpgradeSettledStates.includes(status);
+}
+export function probeUpgradeIsInFlight(status: string): boolean {
+  return probeUpgradeInFlightStates.includes(status);
+}
+/**
+ * Compares two three-field release versions. Returns a positive number when
+ * `a` is newer than `b`, negative when older, 0 when equal. Malformed input
+ * compares as 0 so an unparsable pin never looks like an upgrade.
+ */
+export function compareProbeVersions(a: string, b: string): number {
+  const parse = (value: string): number[] | null => {
+    const fields = value.split(".");
+    if (fields.length !== 3) return null;
+    const numbers = fields.map((field) =>
+      /^(0|[1-9][0-9]{0,9})$/.test(field) ? Number(field) : Number.NaN,
+    );
+    return numbers.some((n) => Number.isNaN(n)) ? null : numbers;
+  };
+  const left = parse(a);
+  const right = parse(b);
+  if (!left || !right) return 0;
+  for (let i = 0; i < 3; i += 1) {
+    if (left[i] !== right[i]) return left[i] - right[i];
+  }
+  return 0;
+}
+
 const probePath = (id: string) => `/probes/${encodeURIComponent(id)}`;
 const installPath = (id: string) => `/probe-installs/${encodeURIComponent(id)}`;
 export const probesApi = {
@@ -268,6 +330,42 @@ export const probesApi = {
   },
   installStatus(id: string, signal?: AbortSignal): Promise<ProbeSetupReceipt> {
     return api.get(installPath(id), undefined, signal);
+  },
+  /**
+   * Starts the manual systemd upgrade (POST /api/probes/:id/upgrade). The
+   * backend answers 202 while the operation is still in flight and 200 once it
+   * settled; both carry the same receipt shape.
+   */
+  upgrade(
+    id: string,
+    input: ProbeUpgradeInput,
+    signal?: AbortSignal,
+  ): Promise<ProbeUpgradeReceipt> {
+    return api.post(
+      `${probePath(id)}/upgrade`,
+      {
+        upgrade_id: input.upgrade_id,
+        private_key: input.private_key,
+        target_version: input.target_version,
+      },
+      undefined,
+      signal,
+    );
+  },
+  /**
+   * Reads a stored upgrade receipt (GET /api/probes/:id/upgrades/:upgrade_id).
+   * A pure read: polling can never dispatch a second upgrade.
+   */
+  upgradeStatus(
+    id: string,
+    upgradeId: string,
+    signal?: AbortSignal,
+  ): Promise<ProbeUpgradeReceipt> {
+    return api.get(
+      `${probePath(id)}/upgrades/${encodeURIComponent(upgradeId)}`,
+      undefined,
+      signal,
+    );
   },
   activate(
     id: string,

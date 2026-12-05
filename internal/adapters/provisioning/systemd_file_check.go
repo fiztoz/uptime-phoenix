@@ -8,9 +8,10 @@ import (
 	"errors"
 	"strings"
 
+	"golang.org/x/crypto/ssh"
+
 	"github.com/fiztoz/uptime-phoenix/internal/adapters/probe"
 	"github.com/fiztoz/uptime-phoenix/internal/core/domain"
-	"golang.org/x/crypto/ssh"
 )
 
 // SSHProbeCheckFilesCommand is an exact forced-command selector, not a shell template.
@@ -54,10 +55,22 @@ type SSHSystemdFileInspector struct{ Policy probe.EndpointPolicy }
 // CheckSystemdFiles verifies the deployment key before connecting. Unknown
 // commands (older helper), transport errors and malformed responses fail closed.
 func (s SSHSystemdFileInspector) CheckSystemdFiles(ctx context.Context, i domain.ProbeBinaryStageIntent, helper domain.ProbeBinaryPin, key []byte) (domain.ProbeSystemdFiles, error) {
+	return s.CheckSystemdRevision(ctx, i, helper, i.Identity.Binary, key)
+}
+
+// CheckSystemdRevision compares a newer verified pin at the original immutable filename.
+func (s SSHSystemdFileInspector) CheckSystemdRevision(ctx context.Context, i domain.ProbeBinaryStageIntent, helper, runtime domain.ProbeBinaryPin, key []byte) (domain.ProbeSystemdFiles, error) {
 	var zero domain.ProbeSystemdFiles
 	frame, err := encodeCheckFrame(i, helper)
 	if err != nil {
 		return zero, err
+	}
+	if runtime != i.Identity.Binary {
+		if !runtime.Valid() || runtime.Architecture != i.Identity.Binary.Architecture {
+			return zero, domain.ErrProbeSSHInput
+		}
+		sum, _ := hex.DecodeString(runtime.SHA256)
+		frame = append(binary.BigEndian.AppendUint64(frame, uint64(runtime.Size)), sum...)
 	}
 	host, err := NewSSHHostInspector(ctx, key, SSHHostTrust{Fingerprint: i.Identity.HostKeyFingerprint}, s.Policy)
 	if err != nil {

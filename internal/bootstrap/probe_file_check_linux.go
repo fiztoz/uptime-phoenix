@@ -4,6 +4,8 @@ package bootstrap
 
 import (
 	"context"
+	"encoding/binary"
+	"encoding/hex"
 	"fmt"
 	"io"
 	"os"
@@ -29,11 +31,27 @@ func runProbeFileCheck(ctx context.Context, in io.ReadCloser, out, stderr io.Wri
 		return probeBinaryStageHelperRefuse(owned, stderr, err)
 	}
 	defer func() { _ = guard.Close() }()
-	raw, err := io.ReadAll(io.LimitReader(guard, provisioning.MaxProbeFileCheckFrame+1))
+	raw, err := io.ReadAll(io.LimitReader(guard, provisioning.MaxProbeFileCheckFrame+41))
 	if err != nil {
 		return probeBinaryStageHelperExit(stderr, domain.ErrProbeBinaryStageWriteInput)
 	}
-	intent, size, sum, err := provisioning.DecodeSystemdCheckFrame(raw)
+	if len(raw) < provisioning.ProbeBinaryStagePrefixSize {
+		return probeBinaryStageHelperExit(stderr, domain.ErrProbeBinaryStageWriteInput)
+	}
+	n, err := provisioning.ProbeBinaryStageHeaderLength(raw[:provisioning.ProbeBinaryStagePrefixSize])
+	base := n + provisioning.ProbeBinaryStagePrefixSize + 40
+	if err != nil || len(raw) != base && len(raw) != base+40 {
+		return probeBinaryStageHelperExit(stderr, domain.ErrProbeBinaryStageWriteInput)
+	}
+	intent, size, sum, err := provisioning.DecodeSystemdCheckFrame(raw[:base])
+	rsize, rsum := intent.Identity.Binary.Size, intent.Identity.Binary.SHA256
+	if len(raw) > base {
+		v := binary.BigEndian.Uint64(raw[base : base+8])
+		if v == 0 || v > uint64(domain.MaxProbeBinarySize) {
+			return probeBinaryStageHelperExit(stderr, domain.ErrProbeBinaryStageWriteInput)
+		}
+		rsize, rsum = int64(v), hex.EncodeToString(raw[base+8:])
+	}
 	if err != nil {
 		return probeBinaryStageHelperExit(stderr, domain.ErrProbeBinaryStageWriteInput)
 	}
@@ -42,7 +60,7 @@ func runProbeFileCheck(ctx context.Context, in io.ReadCloser, out, stderr io.Wri
 		return withProbeHostParent(func(opt *os.File) error {
 			return withProbeHostParent(func(unit *os.File) error {
 				var e error
-				report, e = provisioning.InspectSystemdFiles(ctx, bin, opt, unit, intent, size, sum)
+				report, e = provisioning.InspectSystemdRevision(ctx, bin, opt, unit, intent, size, sum, rsize, rsum)
 				return e
 			}, "etc", "systemd", "system")
 		}, "opt")
