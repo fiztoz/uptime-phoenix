@@ -215,6 +215,15 @@ path.write_text(text2, encoding="utf-8")
 print(f"stamped version={version} appVersion={app_version}")
 PY
 
+# Always stamp both pins before packaging. In the local all-stages path
+# the verified inputs are the binaries just built under BIN_DIR; on CI only
+# their bounded metadata needs to cross from the binary job to this job.
+if [[ -n "${INSTALLER_ASSETS:-}" ]]; then
+  printf '%s\n' "$INSTALLER_ASSETS"
+else
+  python3 scripts/release/installer-pins.py manifest "$app_version" "$BIN_DIR"
+fi | python3 scripts/release/installer-pins.py stamp "$app_version" "$CHART_SRC/values.yaml"
+
 if command -v helm >/dev/null 2>&1; then
   helm lint "$CHART_SRC"
   helm package "$CHART_SRC" --version "$VERSION" --app-version "$app_version" --destination "$CHART_DIR"

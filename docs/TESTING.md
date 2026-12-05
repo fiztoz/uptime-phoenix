@@ -112,9 +112,18 @@ fixture via a test-only override; a new `appVersion` cannot already be in the
 registry when CI gates its release. The package keeps its real `appVersion`.
 Full CI exercises and builds the new application separately. No production
 context or Secret is used. Mixed chart changes run this smoke as well as
-service CI. To reproduce the smoke locally with a
-running local Docker daemon, kind, kubectl, Helm and jq, run
-`bash scripts/ci-chart-smoke.sh <base-commit-SHA>`.
+service CI. To reproduce the smoke locally with a running Docker daemon, kind,
+kubectl, Helm and jq, run `bash scripts/ci-chart-smoke.sh <base-commit-SHA>`.
+
+**Packaged SSH installer defaults:** App releases compute the Linux amd64 helper
+and runtime sizes and SHA-256 digests from the verified binary job. Chart packaging
+stamps those two pins into the staging copy of `values.yaml` for the chart's
+`appVersion`. A Helm-only release (or chart publish without new binaries) reads
+the exact existing app release instead; missing or invalid assets stop packaging.
+No install-time lookup of `latest`, and no change to operator overrides. The
+historical `vchart-0.6.5` byte-for-byte archive promotion remains exempt.
+`make helm-validate` checks the rendered package and rejects invalid metadata offline.
+
 An independently versioned chart release can use successful fast-lane evidence
 only from **one main-push CI run on the exact tag commit**. Application releases
 still require every service and MariaDB shard gate. App releases publish the

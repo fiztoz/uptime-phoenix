@@ -350,6 +350,7 @@ helm-validate: ## Assert the MariaDB topology renders its workload and the guard
 	@echo "==> remote-probe flag renders only with an explicit secret reference"
 	@./scripts/helm-probes-check.sh
 	@python3 -B scripts/test-helm-probe-installer.py
+	@python3 -B scripts/release/test-installer-pins.py
 	@echo "==> in-release MariaDB must render StatefulSet + PVC + NetworkPolicy"
 	@out="$$(helm template uptime-phoenix charts/uptime-phoenix \
 		--set database.engine=mariadb --set mariadb.enabled=true --set networkPolicy.enabled=true)"; \

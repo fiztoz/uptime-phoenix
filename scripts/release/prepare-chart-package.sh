@@ -3,6 +3,13 @@
 set -euo pipefail
 : "${VERSION:?release version required}"
 if [[ "${TAG_NAME:-}" != vchart-0.6.5 ]]; then
+  app_version="$(python3 scripts/release/chart-app-version.py "$VERSION")"
+  if [[ ${TAG_NAME:-} == vchart-* || "$app_version" != "$VERSION" || ${USE_PUBLISHED_INSTALLER:-0} == 1 ]]; then
+    # This is the repository the installer's pinned HTTPS downloader uses.
+    INSTALLER_ASSETS="$(gh release view "v${app_version}" --repo fiztoz/uptime-phoenix \
+      --json tagName,isDraft,assets --jq '{tagName,isDraft,assets:[.assets[]|{name,size,digest}]}')"
+    export INSTALLER_ASSETS
+  fi
   STAGES=chart bash scripts/release/dry-run.sh
   exit
 fi
