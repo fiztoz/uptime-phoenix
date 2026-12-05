@@ -846,6 +846,11 @@ func TestSystemdUpgradeApplyRefusesBeforeAnyEffect(t *testing.T) {
 			mutate: func(t *testing.T, h *upgradeHost) {
 				tampered := slices.Clone(h.previous)
 				tampered[len(tampered)-1] ^= 0xff
+				// Replace the fixture, not its read-only contents. The new file
+				// must still have the exact release mode to isolate digest drift.
+				if err := os.Remove(h.runtimePath); err != nil {
+					t.Fatal(err)
+				}
 				upgradeWriteFile(t, h.runtimePath, tampered, localStageBinPerm)
 			},
 		},
