@@ -8,6 +8,8 @@ admin-only asynchronous routes and the API-local service that start it. It is
 or installation success. `resources_ready` is the best outcome and means "all
 four systemd resources applied", not "probe installed and running".
 
+To compare what is present on an existing host with its recorded install, see [Systemd maintenance](M8_SYSTEMD_MAINTENANCE.md). This is a read-only check, not another install.
+
 **Host preparation.** The installer authenticates only with the restricted deployment
 key. A host gets the helper, the stage-authority key and that restricted entry once,
 either by hand ([TESTING.md](../TESTING.md#m8-host-authorized-systemd-actions-data_directory-unit_file-service))

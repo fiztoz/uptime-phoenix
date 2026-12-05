@@ -1,4 +1,5 @@
 <script lang="ts">
+  import ProbeFileCheck from "./ProbeFileCheck.svelte";
   import { onMount } from "svelte";
   import {
     errorCode,
@@ -47,6 +48,7 @@
   let receipt = $state<ProbeSetupReceipt | null>(null);
   let pending = $state<SetupOperation | null>(null);
   let prepared = $state(false);
+  let systemdReceipt = $state(false);
   let lifetime: AbortController;
 
   onMount(() => {
@@ -116,6 +118,7 @@
     const signal = lifetime.signal;
     if (signal.aborted) return;
     const id = operationID;
+    if (kind === "install") systemdReceipt = first.mode === "systemd";
     const final = await observeProbeSetup(
       first,
       (s) =>
@@ -297,6 +300,9 @@
         </button>
       {/if}
     </div>
+  {/if}
+  {#if operationID && systemdReceipt && (receipt || step === "activate" || step === "active")}
+    {#key operationID}<ProbeFileCheck kind="install" id={operationID} />{/key}
   {/if}
   {#if receipt}
     <p role="status" class="text-sm">

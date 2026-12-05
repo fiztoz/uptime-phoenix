@@ -173,6 +173,10 @@ var errSSHAuthRejected = errors.New("SSH authentication rejected after host veri
 // output and library diagnostics are discarded. Cancellation closes the
 // connection during handshake, channel creation, execution and collection.
 func (s *SSHHostInspector) runFixedCommand(ctx context.Context, host domain.ProbeSSHHost, command string) (string, error) {
+	return s.runFixedCommandInput(ctx, host, command, nil)
+}
+
+func (s *SSHHostInspector) runFixedCommandInput(ctx context.Context, host domain.ProbeSSHHost, command string, input io.Reader) (string, error) {
 	ctx, cancel := context.WithTimeout(ctx, preflightTimeout)
 	defer cancel()
 	if err := ctx.Err(); err != nil {
@@ -227,6 +231,7 @@ func (s *SSHHostInspector) runFixedCommand(ctx context.Context, host domain.Prob
 	}
 	defer func() { _ = session.Close() }()
 	output := &discoveryOutput{close: conn.Close}
+	session.Stdin = input
 	session.Stdout = discoveryWriter{output: output, capture: true}
 	session.Stderr = discoveryWriter{output: output}
 	if err := session.Run(command); err != nil {

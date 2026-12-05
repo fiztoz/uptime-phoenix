@@ -847,6 +847,8 @@ func Run(cfg Config) error {
 		ProbePreflights:     handlers.NewProbePreflightHandlers(preflightOperations, cfg.ProbeSSHPreflightEnabled && cfg.Mode != "worker"),
 		ProbeInstalls:       handlers.NewProbeInstallHandlers(installOperations.service(), cfg.ProbeSSHInstallEnabled && cfg.Mode != "worker"),
 		ProbeActivations:    handlers.NewProbeActivationHandlers(installOperations.activationService(), cfg.ProbeSSHInstallEnabled && cfg.Mode != "worker"),
+		ProbeUpgrades:       handlers.NewProbeUpgradeHandlers(installOperations.upgradeService()),
+		ProbeFileChecks:     handlers.NewProbeFileCheckHandlers(installOperations.inspectionService()),
 		ProbeCleanups:       handlers.NewProbeCleanupHandlers(installOperations.cleanupService(), cfg.ProbeSSHInstallEnabled && cfg.Mode != "worker"),
 		ProbeHostBootstraps: handlers.NewProbeHostBootstrapHandlers(installOperations.bootstrapService(), cfg.ProbeSSHInstallEnabled && cfg.Mode != "worker"),
 		ProbeSetup:          handlers.NewProbeSetupHandlers(installOperations.setupProfile()),

@@ -231,3 +231,73 @@ test("an install can be resumed without a profile or repeat SSH submission", asy
   await expect(wizard.getByText("Probe is active and enrolled.")).toBeVisible();
   expect(requests).toEqual(["GET", "GET"]);
 });
+
+test("failed enrollment receipt checks remote files without repeating activation", async ({
+  page,
+}) => {
+  await loginViaUI(page);
+  const methods: string[] = [];
+  let unreachable = false;
+  await page.route("**/api/probe-setup/profile", (route) =>
+    route.fulfill({ json: pins }),
+  );
+  await page.route(/\/api\/probe-installs(?:\/.*)?$/, (route) => {
+    const path = new URL(route.request().url()).pathname;
+    methods.push(route.request().method());
+    if (path === `/api/probe-installs/${op}/check-files`) {
+      expect(Object.keys(route.request().postDataJSON())).toEqual([
+        "private_key",
+      ]);
+      return unreachable
+        ? route.fulfill({ status: 502, json: { code: "could_not_check" } })
+        : route.fulfill({
+            json: {
+              operation_id: op,
+              install_version: "8.6.0",
+              staged_version: "8.7.6",
+              staged_architecture: "arm64",
+              architecture: "arm64",
+              helper: "verified",
+              runtime: "verified",
+              marker: "missing",
+              unit: "mismatch",
+            },
+          });
+    }
+    if (path.endsWith("/activation"))
+      return route.fulfill({
+        json: { ...receipt("failed", op), failed_phase: "enrollment" },
+      });
+    return route.fulfill({
+      json: { ...receipt("resources_ready", op), mode: "systemd" },
+    });
+  });
+  await page.goto(`${BASE_URL}/probes`);
+  await page.getByRole("button", { name: "Set up probe", exact: true }).click();
+  const wizard = page.getByRole("region", { name: "Set up probe" });
+  await wizard.getByRole("button", { name: "Resume an install" }).click();
+  await wizard.getByLabel("Install operation ID").fill(op);
+  await wizard.getByRole("button", { name: "Check status" }).click();
+  await wizard.getByRole("button", { name: "Check remote install" }).click();
+  const form = wizard.locator("form").filter({
+    has: page.getByRole("button", { name: "Check files", exact: true }),
+  });
+  for (const failed of [false, true]) {
+    unreachable = failed;
+    await form.getByRole("textbox").fill("test input only");
+    await form
+      .getByRole("button", { name: "Check files", exact: true })
+      .click();
+    await expect(form.getByRole("textbox")).toHaveValue("");
+    if (failed) {
+      await expect(wizard.getByText(/Could not check\./)).toBeVisible();
+      await expect(wizard.getByText("Missing", { exact: true })).toHaveCount(0);
+    } else {
+      await expect(wizard.getByText("Missing", { exact: true })).toBeVisible();
+      await expect(
+        wizard.getByText("Does not match", { exact: true }),
+      ).toBeVisible();
+    }
+  }
+  expect(methods).toEqual(["GET", "GET", "POST", "POST"]);
+});
