@@ -100,6 +100,6 @@ func (s *ExtensionLaunchStore) PruneExpired(ctx context.Context) error {
 	if len(ids) == 0 {
 		return nil
 	}
-	_, err := s.db.NewDelete().Table("extension_launch_tickets").Where("digest IN (?)", bun.In(ids)).Exec(ctx)
+	_, err := s.db.NewDelete().Table("extension_launch_tickets").Where("digest IN (?)", bun.List(ids)).Exec(ctx)
 	return err
 }

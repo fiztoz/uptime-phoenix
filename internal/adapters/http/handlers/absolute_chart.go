@@ -4,8 +4,9 @@ import (
 	"errors"
 	"time"
 
-	"github.com/fiztoz/uptime-phoenix/internal/core/services"
 	"github.com/labstack/echo/v4"
+
+	"github.com/fiztoz/uptime-phoenix/internal/core/services"
 )
 
 type chartRequestWindow struct {

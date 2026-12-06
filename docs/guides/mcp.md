@@ -69,9 +69,8 @@ silence alerts indefinitely:
 A window with no monitors suppresses nothing. Pass `monitor_ids` unless you only
 want the schedule recorded on a status page.
 
-`phoenix_set_extension_access` is a replacement, not an addition: it re-writes
-the account's full grant list with the one named entry changed, so every other
-grant keeps its level. It records the calling administrator as `granted_by` in
+`phoenix_set_extension_access` changes exactly one grant. All other grants keep
+their level, original grantor, and timestamp. It records the calling administrator as `granted_by` in
 the durable grant audit, and it only addresses extensions that are deployed in
 this installation's catalog. Use `level: none` to drop the exact grant; a
 wildcard grant that still covers the extension is reported in

@@ -7,6 +7,7 @@ import (
 	"slices"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	sdk "github.com/modelcontextprotocol/go-sdk/mcp"
 
@@ -121,6 +122,9 @@ func adminTool[T any](s *sdk.Server, r *Reads, p principal, tool *sdk.Tool, targ
 		if err != nil {
 			slog.WarnContext(ctx, "MCP admin action", append(audit, "outcome", "error")...)
 			return nil, nil, mapAdminError(err)
+		}
+		if window, ok := value.(maintenanceCreatedView); ok {
+			audit = append(audit, "maintenance_id", window.ID)
 		}
 		slog.InfoContext(ctx, "MCP admin action", append(audit, "outcome", "ok")...)
 		return nil, value, nil
@@ -266,7 +270,7 @@ func (r *Reads) createMaintenance(ctx context.Context, p principal, a createMain
 		return nil, domain.ErrInternal
 	}
 	title := strings.TrimSpace(a.Title)
-	if title == "" || len(title) > maxMaintenanceTitle || len(a.Description) > maxMaintenanceDetail {
+	if title == "" || utf8.RuneCountInString(title) > maxMaintenanceTitle || utf8.RuneCountInString(a.Description) > maxMaintenanceDetail {
 		return nil, errInvalid
 	}
 	now := time.Now().UTC()

@@ -44,8 +44,8 @@ func ticketPathAllowed(path string) bool {
 func (h *ExtensionHandlers) ConfigureTicketLaunches(raw, publicOrigin, secretsDir string, store ports.ExtensionLaunchStore, trusted []netip.Prefix) (bool, error) {
 	var entries []extensionEntry
 	if json.Unmarshal([]byte(raw), &entries) != nil {
-		return false, nil
-	} // The legacy catalog parser already fails closed.
+		return false, nil //nolint:nilerr // Preserve the legacy empty-catalog behavior; there are no registered receivers.
+	}
 	hasTickets := false
 	for _, e := range entries {
 		switch e.ConfiguredMode {

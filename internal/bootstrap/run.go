@@ -795,7 +795,6 @@ func Run(cfg Config) error {
 				}
 			}()
 		}
-
 	}
 	heartbeatHandlers.SetOverall(regionalSvc)
 	regionalHandlers := handlers.NewMonitorRegionalHandlers(regionalSvc, cfg.ProbesEnabled)
