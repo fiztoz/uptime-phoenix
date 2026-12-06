@@ -102,12 +102,37 @@ func (s *ProbeReplayStore) IngestReplayBatch(ctx context.Context, session domain
 	}
 	var result *domain.ProbeReplayResult
 	unreconciledCursor := int64(-1)
-	err := runConfigAuthorityTx(ctx, s.db, func(ctx context.Context, tx bun.Tx) error {
+	options := configAuthorityTxOptions(s.db)
+	observationSnapshot := s.db.Dialect().Name() == dialect.MySQL && batch.Gap == nil && !slices.ContainsFunc(batch.Events, needsReplayDependencies)
+	if observationSnapshot {
+		options = &sql.TxOptions{Isolation: sql.LevelRepeatableRead}
+	}
+	err := runAuthorityTx(ctx, s.db, options, func(ctx context.Context, tx bun.Tx) error {
 		unreconciledCursor = -1
-		// SERIALIZABLE prevents stale assignment snapshots. Bounded MariaDB
-		// deadlock retries reuse the existing configuration authority policy.
 		result = &domain.ProbeReplayResult{StreamID: batch.StreamID, Rejected: []domain.ProbeReplayRejection{}}
-		authority, err := s.lockReplaySession(ctx, tx, session)
+		if err := lockReplayRegistrations(ctx, tx, session.ProbeID); err != nil {
+			return err
+		}
+		var monitors map[int64]bool
+		var err error
+		if observationSnapshot {
+			// Lock the registration and assignments before the first ordinary
+			// read establishes the snapshot. Independent probes can then read their own observation
+			// history and missing state without locking each other's insertion gaps.
+			// A duplicate prefix needs only its receipts. A current read of the
+			// stream, already protected by the probe registration, keeps those
+			// old monitor IDs out of the assignment lock set.
+			var committed int64
+			err = tx.NewRaw("SELECT committed_seq FROM probe_streams WHERE probe_id = ? AND stream_id = ? LOCK IN SHARE MODE", session.ProbeID, session.StreamID).Scan(ctx, &committed)
+			if err != nil && !errors.Is(err, sql.ErrNoRows) {
+				return err
+			}
+			monitors, err = lockObservationBatchAssignments(ctx, tx, batch.Events, committed)
+			if err != nil {
+				return err
+			}
+		}
+		authority, err := lockProbeSession(ctx, tx, session, s.protector.KeyHash(session.HubID))
 		if err != nil {
 			return err
 		}
@@ -124,9 +149,11 @@ func (s *ProbeReplayStore) IngestReplayBatch(ctx context.Context, session domain
 				return err
 			}
 		}
-		monitors, err := lockObservationBatchAssignments(ctx, tx, batch.Events, stream.CommittedSeq)
-		if err != nil {
-			return err
+		if !observationSnapshot {
+			monitors, err = lockObservationBatchAssignments(ctx, tx, batch.Events, stream.CommittedSeq)
+			if err != nil {
+				return err
+			}
 		}
 		// Observation-only batches defer current-state and dirty-bucket writes
 		// to one flush; mixed batches keep per-event writes, since a later
@@ -316,6 +343,10 @@ func (s *ProbeReplayStore) IngestReplayBatch(ctx context.Context, session domain
 	return result, nil
 }
 
+func needsReplayDependencies(event domain.ProbeReplayEvent) bool {
+	return event.Kind != domain.ReplayKindObservation || event.Observation == nil || event.Incident != nil || event.Condition != nil || event.Delivery != nil
+}
+
 // Observation-only batches have no parent dependencies. Acquire their monitor
 // authority in ID order before processing events in source sequence order. This
 // avoids a cycle with the local source reader's assignment scan when source
@@ -327,7 +358,7 @@ func lockObservationBatchAssignments(ctx context.Context, tx bun.Tx, events []do
 		if event.Seq <= committed {
 			continue
 		}
-		if event.Kind != domain.ReplayKindObservation || event.Observation == nil || event.Incident != nil || event.Condition != nil || event.Delivery != nil {
+		if needsReplayDependencies(event) {
 			return nil, nil
 		}
 		if o := event.Observation; o.MonitorID > 0 && o.ConfigRevision > 0 {

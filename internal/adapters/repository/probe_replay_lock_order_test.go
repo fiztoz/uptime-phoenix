@@ -21,12 +21,16 @@ import (
 )
 
 type replayAssignmentLockHook struct {
+	before         func(context.Context, *bun.QueryEvent)
 	after          func(context.Context, *bun.QueryEvent)
 	deadlocks      atomic.Int64
 	legacyAttempts atomic.Int64
 }
 
 func (h *replayAssignmentLockHook) BeforeQuery(ctx context.Context, e *bun.QueryEvent) context.Context {
+	if h.before != nil {
+		h.before(ctx, e)
+	}
 	if strings.Contains(e.Query, "NOT EXISTS (SELECT 1 FROM monitor_probe_assignment_sets") {
 		h.legacyAttempts.Add(1)
 	}
@@ -164,6 +168,41 @@ func TestObservationReplayLockOrderWithAppliedSourceReader(t *testing.T) {
 			}
 			t.Logf("first_monitor=%d second_monitor=%d reader_1213=%d replay_1213=%d legacy_attempts=%d cursor=%d accepted=%d duplicate_retry=%d", first, second, readerHook.deadlocks.Load(), writerHook.deadlocks.Load(), readerHook.legacyAttempts.Load(), got.result.CommittedSeq, got.result.AcceptedCount, again.DuplicateCount)
 		})
+	}
+}
+
+// A clear that commits just before replay locks its monitor must be visible
+// to the transaction that advances the stream cursor.
+func TestObservationReplaySnapshotFollowsMonitorFence(t *testing.T) {
+	r := newReplayFixture(t, "mariadb")
+	ctx := t.Context()
+	event := r.observation(1)
+	clears := repository.NewHistoryClearStore(r.f.db)
+	if _, err := clears.ClearMonitorHistory(ctx, r.monitor, event.ObservedAt.Add(-time.Minute)); err != nil {
+		t.Fatal(err)
+	}
+	peer := reopenConfigDB(t, r.f)
+	advanced := false
+	attachInPlaceQueryHook(r.f.db, &replayAssignmentLockHook{before: func(ctx context.Context, e *bun.QueryEvent) {
+		if advanced || !strings.Contains(e.Query, "STRAIGHT_JOIN monitors AS m") {
+			return
+		}
+		advanced = true
+		// Complete the monitor-protected watermark update on a second connection.
+		err := peer.RunInTx(ctx, nil, func(ctx context.Context, tx bun.Tx) error {
+			if _, err := tx.ExecContext(ctx, "UPDATE monitors SET id = id WHERE id = ?", r.monitor); err != nil {
+				return err
+			}
+			_, err := tx.ExecContext(ctx, "UPDATE history_clear_watermarks SET through_observed_at = ? WHERE monitor_id = ? AND probe_id = ?", event.ObservedAt.Add(time.Second), r.monitor, r.session.ProbeID)
+			return err
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+	}})
+	res := r.ingest(t, r.batch(event))
+	if !advanced || res.CommittedSeq != 1 || res.AcceptedCount != 0 || len(res.Rejected) != 1 || res.Rejected[0].Code != "history_cleared" || clearedObservationCount(t, r) != 0 || receiptRejectionCode(t, r, 1) != "history_cleared" {
+		t.Fatalf("replay missed committed history clear: advanced=%v result=%+v", advanced, res)
 	}
 }
 
