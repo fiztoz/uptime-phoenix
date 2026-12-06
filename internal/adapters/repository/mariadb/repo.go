@@ -40,17 +40,22 @@ func translateError(err error) error {
 // ---------------------------------------------------------------------------
 
 // UserRepo implements ports.UserRepository.
-type UserRepo struct{ db *bun.DB }
+type UserRepo struct {
+	db *bun.DB
+	*repository.ExtensionAccessStore
+}
 
 // NewUserRepo creates a MariaDB-backed user repository.
-func NewUserRepo(db *bun.DB) *UserRepo { return &UserRepo{db: db} }
+func NewUserRepo(db *bun.DB) *UserRepo {
+	return &UserRepo{db: db, ExtensionAccessStore: repository.NewExtensionAccessStore(db)}
+}
 
 func (r *UserRepo) Create(ctx context.Context, u *domain.User) error {
 	m := repository.UserModelFromDomain(u)
 	now := time.Now().UTC()
 	m.CreatedAt = now
 	m.UpdatedAt = now
-	_, err := r.db.NewInsert().Model(m).Exec(ctx)
+	err := r.db.RunInTx(ctx, nil, func(ctx context.Context, tx bun.Tx) error { return repository.InsertUserWithExtensionGrant(ctx, tx, m) })
 	if err != nil {
 		return translateError(err)
 	}
@@ -101,8 +106,7 @@ func (r *UserRepo) CreateFirst(ctx context.Context, u *domain.User) error {
 		if count > 0 {
 			return ports.ErrConflict
 		}
-		_, err = tx.NewInsert().Model(m).Exec(ctx)
-		return err
+		return repository.InsertUserWithExtensionGrant(ctx, tx, m)
 	})
 	if err != nil {
 		return translateError(err)
@@ -132,10 +136,12 @@ func (r *UserRepo) GetByUsername(ctx context.Context, username string) (*domain.
 // Update writes the user's profile, permissions and password. It never
 // writes TOTP credential state; see ReplaceTOTPCredential.
 func (r *UserRepo) Update(ctx context.Context, u *domain.User) error {
-	m := repository.UserModelFromDomain(u)
-	m.UpdatedAt = time.Now().UTC()
-	_, err := r.db.NewUpdate().Model(m).ExcludeColumn(repository.UserUpdateExcludedColumns()...).WherePK().Exec(ctx)
-	return translateError(err)
+	return r.UpdateWithAccess(ctx, u, true, true)
+}
+
+// UpdateWithAccess preserves unsupplied privilege fields during profile updates.
+func (r *UserRepo) UpdateWithAccess(ctx context.Context, u *domain.User, changeView, changeKeys bool) error {
+	return translateError(repository.UpdateUserWithAccess(ctx, r.db, u, changeView, changeKeys))
 }
 
 // ReplaceTOTPCredential implements ports.UserRepository.
@@ -1523,6 +1529,22 @@ func (r *APIKeyRepo) Update(ctx context.Context, ak *domain.APIKey) error {
 	m := repository.APIKeyModelFromDomain(ak)
 	_, err := r.db.NewUpdate().Model(m).WherePK().Exec(ctx)
 	return translateError(err)
+}
+
+// DeleteOwned removes a key only while it belongs to the supplied owner.
+func (r *APIKeyRepo) DeleteOwned(ctx context.Context, userID, id int64) error {
+	res, err := r.db.NewDelete().Model((*repository.APIKeyModel)(nil)).Where("id = ? AND user_id = ?", id, userID).Exec(ctx)
+	if err != nil {
+		return translateError(err)
+	}
+	n, err := res.RowsAffected()
+	if err != nil {
+		return err
+	}
+	if n == 0 {
+		return ports.ErrNotFound
+	}
+	return nil
 }
 
 func (r *APIKeyRepo) Delete(ctx context.Context, id int64) error {

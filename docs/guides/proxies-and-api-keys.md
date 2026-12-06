@@ -57,56 +57,38 @@ Proxy passwords are stored in plaintext in the database because the checker need
 
 An API key is a long-lived credential that lets scripts, CI pipelines, and external tools talk to the Uptime Phoenix REST API without interactive browser login. API keys are scoped and can be revoked independently of the user account that created them.
 
-API keys are **admin-only** — only an admin can create, list, or revoke them. A non-admin user cannot see the API Keys section at all.
+Administrators manage keys for the installation in **Settings → API Keys**. To delegate access, enable **Can create API keys** on a user's account. That user can then create, list and revoke their own credentials in Settings. Each self-service key needs a future expiration within `API_KEY_MAX_AGE_DAYS` (default 90, configurable from 1 to 90). Administrators can set an optional expiry on the administrative endpoint.
 
 ### Scopes
 
-Each key carries one or more **scopes** that control what it can do:
+| Scope | Access |
+|---|---|
+| `read` | Reads monitors, groups, heartbeat history, stats, alerts, maintenance, insights and extension discovery within the owner's permissions. The installation-wide incident list retains its admin gate. |
+| `write` | Existing admin automation endpoints for user management, config-as-code and probe operations. |
+| `metrics` | Authenticates an administrative key to the Prometheus `/metrics` endpoint. |
+| `ext:<id>`, `ext:<id>:read`, `ext:*` | Extension API scopes reserved for the gateway. The read suffix caps the key's grant. The wildcard is administrative. |
+| `mcp`, `mcp:read` | Scopes reserved for Phoenix MCP. |
 
-| Scope | What it unlocks |
-|-------|-----------------|
-| `read` | GET endpoints (list monitors, heartbeats, status pages, etc.) |
-| `write` | Mutating endpoints (create/update/delete monitors, groups, users, notifications, maintenance, config-as-code apply) |
-| `metrics` | The `/metrics` Prometheus endpoint |
+Keys default to `read` when no scopes are specified. A delegated user can request `read`, the MCP scopes and concrete scopes for deployed extensions on which they hold at least `read`. Removing their key capability disables their keys on the next request. Changing an extension grant changes its effective access immediately. Existing Prometheus users should ensure their key includes `metrics` before upgrading.
 
-A key with no explicit scopes defaults to `read`. You can combine scopes (e.g. `read` + `write` for full admin automation, or `metrics`-only for Prometheus scraping).
+### Creating and using a key
 
-### How to Create
+1. Open the API Keys panel in Settings.
+2. Enter a name, select the scopes and set the expiry.
+3. Create the key and copy the `phx_...` value. Phoenix stores its SHA-256 hash and returns the plaintext only on creation.
 
-1. Go to **Settings → API Keys**.
-2. Fill in the form:
-   - **Name** — a descriptive label (e.g. `CI pipeline`, `Prometheus scraper`).
-   - **Expires** — optional RFC 3339 date/time. Leave blank for no expiry.
-   - **Scopes** — tick one or more (`read`, `write`, `metrics`).
-3. Click **Create key**.
-4. **Copy the key immediately.** The plaintext key (`phx_...`) is shown once and then gone forever — only the SHA-256 hash is stored.
+Pass the key in the `Authorization` or `X-API-Key` header.
 
-### How to Use
-
-Pass the key in one of these ways (all equivalent):
-
-```
-# Authorization header (preferred)
-curl -H "Authorization: ApiKey phx_..." https://phoenix.example.com/api/monitors
-
-# X-API-Key header
-curl -H "X-API-Key: phx_..." https://phoenix.example.com/api/monitors
-
-# Basic Auth (username = key, password ignored)
-curl -u "phx_..." https://phoenix.example.com/api/monitors
+```sh
+curl -H "Authorization: ApiKey $PHOENIX_API_KEY" https://phoenix.example.com/api/monitors
+curl -H "X-API-Key: $PHOENIX_API_KEY" https://phoenix.example.com/api/extensions
 ```
 
-The key authenticates as the user who created it. If that user is an admin, the key carries admin authority for `write`-scoped endpoints.
-
-### What API Keys Can Do
-
-| Endpoint group | Auth method | Required scope |
-|---|---|---|
-| `/api/monitors`, `/api/status-pages`, etc. | Session JWT **or** API key | `read` (GET) / `write` (POST/PUT/DELETE) |
-| `/api/users` (admin user management) | Session JWT **or** API key | `write` + admin flag |
-| `/api/config` (config-as-code) | Session JWT **or** API key | `write` + admin flag |
-| `/api/backup/export`, `/api/backup/import` | Session JWT only | admin flag (API keys not accepted) |
-| `/metrics` (Prometheus) | API key only | any active key (no scope check) |
+| Management endpoint | Session authorization |
+|---|---|
+| `POST/GET /api/me/api-keys`, `DELETE /api/me/api-keys/:id` | Owner with the key-creation capability |
+| `POST/GET /api/api-keys`, `DELETE /api/api-keys/:id` | Administrator. The list includes all owners. |
+| `GET/PUT /api/users/:id/extension-access` | Administrator. PUT atomically replaces the supplied array in `{"grants":[{"extension_id":"reports","level":"read"}]}`. Use an empty array to revoke every grant. |
 
 ### Example: Prometheus Scrape Config
 
@@ -116,6 +98,7 @@ scrape_configs:
   - job_name: phoenix
     metrics_path: /metrics
     authorization:
+      type: ApiKey
       credentials: phx_abc123...  # a metrics-scoped API key
     static_configs:
       - targets: ['phoenix.example.com:443']

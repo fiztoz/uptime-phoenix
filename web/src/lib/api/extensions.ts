@@ -4,7 +4,10 @@
  */
 import { api } from "./client";
 
+export type ExtensionLevel = "view" | "read" | "write";
+
 export interface Extension {
+  level?: ExtensionLevel;
   id: string;
   launchMode?: "ticket-v1";
   title: string;
@@ -52,9 +55,13 @@ export function normalizeExtension(raw: unknown): Extension | null {
   const mode = rec.launchMode;
   if (mode !== undefined && mode !== "ingress" && mode !== "ticket-v1") return null;
   if (mode === "ticket-v1" && !/^([/][A-Za-z0-9_-]+)+$/.test(path)) return null;
+  const level = rec.level;
   return {
     id, title, path, icon: extensionIconSrc(path, rec.icon),
     ...(mode === "ticket-v1" ? { launchMode: mode } : {}),
+    ...(level === "view" || level === "read" || level === "write"
+      ? { level }
+      : {}),
   };
 }
 

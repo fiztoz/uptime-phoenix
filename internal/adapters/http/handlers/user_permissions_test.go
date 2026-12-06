@@ -170,6 +170,7 @@ func TestUserPermissions_Put_RejectsUnknownMonitor(t *testing.T) {
 // the user view, so the frontend can hide what the user cannot do.
 func TestUserHandlers_CapabilityFlags_RoundTrip(t *testing.T) {
 	h := newUserHarness(t)
+	h.access.SetExtensionCatalog([]string{"reports"})
 	_, adminToken := h.bootstrapAdmin(t)
 
 	rec := h.doWithToken(t, http.MethodPost, "/api/users", map[string]any{

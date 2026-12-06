@@ -104,13 +104,13 @@ func TestAPIKeyPrincipalRevocation(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			users := memory.NewUserRepo()
 			keys := memory.NewAPIKeyRepo()
-			user := &domain.User{Username: "api-key-owner", Active: true}
+			user := &domain.User{Username: "api-key-owner", Active: true, IsAdmin: true}
 			if err := users.Create(t.Context(), user); err != nil {
 				t.Fatal(err)
 			}
 			jwt := auth.NewJWTAuthenticator(strings.Repeat("fixture", 8), 1, users)
 			svc := services.NewAuthService(users, keys, jwt, nil)
-			plaintext, _, err := svc.CreateAPIKey(t.Context(), user.ID, "fixture", []string{"read"}, nil)
+			plaintext, _, err := svc.CreateAPIKey(t.Context(), user.ID, "fixture", []string{"read", "metrics"}, nil)
 			if err != nil {
 				t.Fatal(err)
 			}

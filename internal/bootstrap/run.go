@@ -118,7 +118,7 @@ func Run(cfg Config) error {
 	jwtAuth := auth.NewJWTAuthenticator(cfg.JWTSecret, cfg.JWTExpireH, repos.user)
 	totpProvider := auth.NewTOTPProvider(cfg.TOTPIssuer)
 
-	authOpts := []services.AuthServiceOption{services.WithFactorManagementTickets(repos.factorTickets)}
+	authOpts := []services.AuthServiceOption{services.WithFactorManagementTickets(repos.factorTickets), services.WithSelfServiceKeyMaxAge(cfg.SelfServiceKeyMaxAgeDays)}
 	webAuthnProvider, waErr := auth.NewWebAuthnProvider(auth.WebAuthnConfig{
 		RPID:          cfg.WebAuthnRPID,
 		RPDisplayName: cfg.WebAuthnRPName,
@@ -750,7 +750,7 @@ func Run(cfg Config) error {
 	})
 	tagHandlers := handlers.NewTagHandlers(tagSvc, accessSvc)
 	maintenanceHandlers := handlers.NewMaintenanceHandlers(maintenanceSvc, accessSvc)
-	apiKeyHandlers := handlers.NewAPIKeyHandlers(authSvc)
+	apiKeyHandlers := handlers.NewAPIKeyHandlers(authSvc, accessSvc)
 	proxyHandlers := handlers.NewProxyHandlers(proxySvc)
 	userHandlers := handlers.NewUserHandlers(authSvc, accessSvc)
 	heartbeatHandlers := handlers.NewHeartbeatHandlers(heartbeatSvc, accessSvc)
@@ -770,7 +770,7 @@ func Run(cfg Config) error {
 	alertHandlers.SetEscalationReader(escalationSvc)
 	escalationHandlers := handlers.NewEscalationHandlers(escalationSvc, accessSvc)
 	insightsHandlers := handlers.NewInsightsHandlers(insightsSvc)
-	extensionHandlers := handlers.NewExtensionHandlers(cfg.ExtensionsJSON)
+	extensionHandlers := handlers.NewExtensionHandlers(cfg.ExtensionsJSON, accessSvc)
 	ticketStore := repo.NewExtensionLaunchStore(db)
 	ticketsEnabled, err := extensionHandlers.ConfigureTicketLaunches(cfg.ExtensionsJSON, cfg.PublicURL, cfg.ExtensionLaunchSecretDir, ticketStore, trustedProxyCIDRs)
 	if err != nil {
