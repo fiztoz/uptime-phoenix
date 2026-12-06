@@ -41,6 +41,7 @@ type CreateUserRequest struct {
 	CanManageNotifications    *bool  `json:"can_manage_notifications"`
 	CanManageMaintenance      *bool  `json:"can_manage_maintenance"`
 	CanViewExtensions         *bool  `json:"can_view_extensions"`
+	CanCreateAPIKeys          *bool  `json:"can_create_api_keys"`
 	CanViewAllMonitors        *bool  `json:"can_view_all_monitors"`
 	CanCreateMonitors         *bool  `json:"can_create_monitors"`
 	CanCreateTopLevelMonitors *bool  `json:"can_create_top_level_monitors"`
@@ -58,6 +59,7 @@ type UpdateUserRequest struct {
 	CanManageNotifications    *bool   `json:"can_manage_notifications"`
 	CanManageMaintenance      *bool   `json:"can_manage_maintenance"`
 	CanViewExtensions         *bool   `json:"can_view_extensions"`
+	CanCreateAPIKeys          *bool   `json:"can_create_api_keys"`
 	CanViewAllMonitors        *bool   `json:"can_view_all_monitors"`
 	CanCreateMonitors         *bool   `json:"can_create_monitors"`
 	CanCreateTopLevelMonitors *bool   `json:"can_create_top_level_monitors"`
@@ -191,6 +193,9 @@ func (h *UserHandlers) Create(c echo.Context) error {
 	if req.CanManageMaintenance != nil {
 		caps.CanManageMaintenance = *req.CanManageMaintenance
 	}
+	if req.CanCreateAPIKeys != nil {
+		caps.CanCreateAPIKeys = *req.CanCreateAPIKeys
+	}
 	if req.CanViewExtensions != nil {
 		caps.CanViewExtensions = *req.CanViewExtensions
 	}
@@ -257,6 +262,7 @@ func (h *UserHandlers) Update(c echo.Context) error {
 			CanManageNotifications:    req.CanManageNotifications,
 			CanManageMaintenance:      req.CanManageMaintenance,
 			CanViewExtensions:         req.CanViewExtensions,
+			CanCreateAPIKeys:          req.CanCreateAPIKeys,
 			CanViewAllMonitors:        req.CanViewAllMonitors,
 			CanCreateMonitors:         req.CanCreateMonitors,
 			CanCreateTopLevelMonitors: req.CanCreateTopLevelMonitors,

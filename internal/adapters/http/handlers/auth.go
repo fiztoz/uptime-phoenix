@@ -38,7 +38,9 @@ func NewAuthHandlers(svc *services.AuthService) *AuthHandlers {
 // the handlers (and any future code that needs to read the user ID)
 // can use a single, compile-checked key.
 const (
-	ContextUserIDKey             = "userID"
+	ContextUserIDKey = "userID"
+	// ContextAPIKeyKey holds only the non-secret metadata of the authenticated key.
+	ContextAPIKeyKey             = "apiKeyPrincipal"
 	factorManagementTicketHeader = "X-Factor-Management-Ticket"
 )
 
@@ -156,6 +158,8 @@ type UserView struct {
 	CanManageNotifications bool `json:"can_manage_notifications"`
 	CanManageMaintenance   bool `json:"can_manage_maintenance"`
 	CanViewExtensions      bool `json:"can_view_extensions"`
+	CanCreateAPIKeys       bool `json:"can_create_api_keys"`
+	APIKeyMaxAgeDays       int  `json:"api_key_max_age_days,omitempty"`
 	// CanViewAllMonitors is install-wide read-only visibility. It does not
 	// grant write; gate edit buttons on ownership / is_admin, never on this flag.
 	CanViewAllMonitors bool `json:"can_view_all_monitors"`
@@ -198,6 +202,7 @@ func toUserView(u *domain.User) *UserView {
 		CanManageNotifications:    u.CanManageNotifications,
 		CanManageMaintenance:      u.CanManageMaintenance,
 		CanViewExtensions:         u.CanViewExtensions,
+		CanCreateAPIKeys:          u.CanCreateAPIKeys,
 		CanViewAllMonitors:        u.CanViewAllMonitors,
 		CanCreateMonitors:         u.CanCreateMonitors,
 		CanCreateTopLevelMonitors: u.CanCreateTopLevelMonitors,
@@ -422,7 +427,9 @@ func (h *AuthHandlers) Me(c echo.Context) error {
 	if err != nil {
 		return mapAuthError(c, err)
 	}
-	return c.JSON(http.StatusOK, UserResponse{User: toUserView(user)})
+	view := toUserView(user)
+	view.APIKeyMaxAgeDays = h.svc.SelfServiceKeyMaxAgeDays()
+	return c.JSON(http.StatusOK, UserResponse{User: view})
 }
 
 // WebSocketSession copies the already-verified Bearer session into a
@@ -774,6 +781,8 @@ func mapAuthError(c echo.Context, err error) error {
 		return c.JSON(http.StatusForbidden, errorBody("no Phoenix account is linked to this identity"))
 	case errors.Is(err, services.ErrOIDCExchange):
 		return c.JSON(http.StatusUnauthorized, errorBody("OIDC authentication failed"))
+	case errors.Is(err, domain.ErrUnauthorized):
+		return c.JSON(http.StatusForbidden, errorBody("permission denied"))
 	case errors.Is(err, domain.ErrValidation):
 		return c.JSON(http.StatusBadRequest, errorBody(err.Error()))
 	case errors.Is(err, domain.ErrNotFound):

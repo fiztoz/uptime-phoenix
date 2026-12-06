@@ -23,6 +23,8 @@
 	 * State lives in the parent page (which owns the API calls); this component is
 	 * presentation plus callbacks.
 	 */
+	import UserExtensionAccess from './UserExtensionAccess.svelte';
+	import * as m from '#lib/paraglide/messages.js';
 	import MonitorPicker from '#lib/components/MonitorPicker.svelte';
 	import EmptyState from '#lib/components/EmptyState.svelte';
 	import Skeleton from '#lib/components/Skeleton.svelte';
@@ -35,7 +37,6 @@
 		FolderTree,
 		KeyRound,
 		PlusCircle,
-		Puzzle,
 		ShieldCheck,
 		X,
 	} from '@lucide/svelte';
@@ -76,7 +77,7 @@
 	type CapabilityKey =
 		| 'can_manage_notifications'
 		| 'can_manage_maintenance'
-		| 'can_view_extensions'
+		| 'can_create_api_keys'
 		| 'can_view_all_monitors'
 		| 'can_create_monitors'
 		| 'can_create_top_level_monitors'
@@ -130,10 +131,10 @@
 			icon: CalendarClock,
 		},
 		{
-			key: 'can_view_extensions' as const,
-			label: 'View extensions',
-			help: 'Discover and open registered extension pages in Phoenix. An extension may still require its own sign-in.',
-			icon: Puzzle,
+			key: 'can_create_api_keys' as const,
+			label: m.access_can_create_keys(),
+			help: m.access_can_create_keys_help(),
+			icon: KeyRound,
 		},
 		{
 			key: 'can_view_all_monitors' as const,
@@ -260,6 +261,10 @@
 					{/each}
 				</div>
 			</section>
+
+			{#key user.id}
+				<UserExtensionAccess userId={user.id} />
+			{/key}
 
 			{#if user.can_view_all_monitors}
 				<div

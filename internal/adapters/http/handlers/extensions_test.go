@@ -15,15 +15,30 @@ import (
 	"github.com/fiztoz/uptime-phoenix/internal/adapters/http/handlers"
 	"github.com/fiztoz/uptime-phoenix/internal/adapters/http/middleware"
 	"github.com/fiztoz/uptime-phoenix/internal/adapters/repository/memory"
+	"github.com/fiztoz/uptime-phoenix/internal/core/domain"
 	"github.com/fiztoz/uptime-phoenix/internal/core/services"
 )
+
+// isolatedAdminCatalog mounts parser/redirect fixtures with a real admin principal.
+func isolatedAdminCatalog(t *testing.T, e *echo.Echo, raw string) *handlers.ExtensionHandlers {
+	t.Helper()
+	users := memory.NewUserRepo()
+	admin := &domain.User{Username: "catalog-admin", Active: true, IsAdmin: true}
+	if err := users.Create(t.Context(), admin); err != nil {
+		t.Fatal(err)
+	}
+	e.Use(func(next echo.HandlerFunc) echo.HandlerFunc {
+		return func(c echo.Context) error { c.Set(handlers.ContextUserIDKey, admin.ID); return next(c) }
+	})
+	return handlers.NewExtensionHandlers(raw, services.NewAccessService(users, memory.NewUserPermissionRepo(), nil, nil))
+}
 
 func serveExtensions(t *testing.T, raw string) *httptest.ResponseRecorder {
 	t.Helper()
 	e := echo.New()
 	e.HideBanner = true
 	e.HidePort = true
-	e.GET("/api/extensions", handlers.NewExtensionHandlers(raw).List)
+	e.GET("/api/extensions", isolatedAdminCatalog(t, e, raw).List)
 	rec := httptest.NewRecorder()
 	e.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/extensions", nil))
 	return rec
@@ -70,7 +85,7 @@ func TestExtensionCatalog_RequiresViewExtensionsCapability(t *testing.T) {
 	}
 
 	e := echo.New()
-	catalog := handlers.NewExtensionHandlers(`[{"id":"storage","title":"Storage","path":"/storage"}]`)
+	catalog := handlers.NewExtensionHandlers(`[{"id":"storage","title":"Storage","path":"/storage"}]`, accessSvc)
 	e.GET(
 		"/api/extensions",
 		catalog.List,
@@ -177,7 +192,7 @@ func TestExtensionFrame_NavigationWithoutCredentialIsRejected(t *testing.T) {
 	e := echo.New()
 	e.GET(
 		"/api/extensions/:id/frame",
-		handlers.NewExtensionHandlers(`[{"id":"storage","title":"ECS Usage","path":"/storage"}]`).Frame,
+		handlers.NewExtensionHandlers(`[{"id":"storage","title":"ECS Usage","path":"/storage"}]`, accessSvc).Frame,
 		middleware.BearerOrSessionCookie(authSvc),
 		middleware.RequireCapability(accessSvc, middleware.CapViewExtensions),
 	)
@@ -225,7 +240,7 @@ func TestExtensionCatalog_IssuesCookieOverRealServer(t *testing.T) {
 	}
 
 	e := echo.New()
-	catalog := handlers.NewExtensionHandlers(`[{"id":"storage","title":"Storage","path":"/storage"}]`)
+	catalog := handlers.NewExtensionHandlers(`[{"id":"storage","title":"Storage","path":"/storage"}]`, accessSvc)
 	e.GET(
 		"/api/extensions",
 		catalog.List,
@@ -282,7 +297,7 @@ func TestExtensionCatalog_IssuesCookieOverRealServer(t *testing.T) {
 
 func TestExtensionHandlers_FrameRedirectsIntoExtensionPath(t *testing.T) {
 	e := echo.New()
-	h := handlers.NewExtensionHandlers(`[{"id":"storage","title":"Storage","path":"/storage"}]`)
+	h := isolatedAdminCatalog(t, e, `[{"id":"storage","title":"Storage","path":"/storage"}]`)
 	e.GET("/api/extensions/:id/frame", h.Frame)
 
 	rec := httptest.NewRecorder()
@@ -300,7 +315,7 @@ func TestExtensionHandlers_FrameRedirectsIntoExtensionPath(t *testing.T) {
 
 func TestExtensionHandlers_RejectsLegacyUIToken(t *testing.T) {
 	e := echo.New()
-	h := handlers.NewExtensionHandlers(`[
+	h := isolatedAdminCatalog(t, e, `[
 		{"id":"storage","title":"Storage","path":"/storage","uiToken":"s3cr3t-launch"},
 		{"id":"reports","title":"Reports","path":"/reports"}
 	]`)
@@ -342,7 +357,7 @@ func TestExtensionHandlers_RejectsLegacyUIToken(t *testing.T) {
 
 func TestExtensionHandlers_FrameUnknownIDIs404(t *testing.T) {
 	e := echo.New()
-	h := handlers.NewExtensionHandlers(`[{"id":"storage","title":"Storage","path":"/storage"}]`)
+	h := isolatedAdminCatalog(t, e, `[{"id":"storage","title":"Storage","path":"/storage"}]`)
 	e.GET("/api/extensions/:id/frame", h.Frame)
 
 	rec := httptest.NewRecorder()
@@ -369,7 +384,7 @@ func TestExtensionHandlers_ValidJSONReturnsViews(t *testing.T) {
 	raw := `[{"id":"ecs-usage","title":"Storage","path":"/storage"}]`
 	got := decodeExtensionList(t, serveExtensions(t, raw))
 	want := []handlers.ExtensionView{
-		{ID: "ecs-usage", Title: "Storage", Path: "/storage", Icon: "/storage/icon.svg"},
+		{ID: "ecs-usage", Title: "Storage", Path: "/storage", Icon: "/storage/icon.svg", Level: domain.ExtensionWrite},
 	}
 	if !reflect.DeepEqual(got, want) {
 		t.Errorf("got %#v; want %#v", got, want)
@@ -431,7 +446,7 @@ func TestExtensionHandlers_ExtraKeysStripped(t *testing.T) {
 	rec := serveExtensions(t, raw)
 	got := decodeExtensionList(t, rec)
 	want := []handlers.ExtensionView{
-		{ID: "ecs-usage", Title: "Storage", Path: "/storage", Icon: "/storage/icon.svg"},
+		{ID: "ecs-usage", Title: "Storage", Path: "/storage", Icon: "/storage/icon.svg", Level: domain.ExtensionWrite},
 	}
 	if !reflect.DeepEqual(got, want) {
 		t.Errorf("got %#v; want %#v", got, want)
@@ -446,7 +461,7 @@ func TestExtensionHandlers_ExtraKeysStripped(t *testing.T) {
 	}
 	for key := range asMaps[0] {
 		switch key {
-		case "id", "title", "path", "icon":
+		case "id", "title", "path", "icon", "level":
 		default:
 			t.Errorf("unexpected wire key %q (image, secretName, credentials must not leak)", key)
 		}
@@ -483,7 +498,7 @@ func TestExtensionHandlers_NullJSONServesEmptyList(t *testing.T) {
 func TestExtensionHandlers_SkipsIncompleteRows(t *testing.T) {
 	raw := `[{"id":"ok","title":"Ok","path":"/ok"},{"id":"","title":"X","path":"/x"},{"id":"y","title":"  ","path":"/y"},{"id":"z","title":"Z","path":""}]`
 	got := decodeExtensionList(t, serveExtensions(t, raw))
-	want := []handlers.ExtensionView{{ID: "ok", Title: "Ok", Path: "/ok", Icon: "/ok/icon.svg"}}
+	want := []handlers.ExtensionView{{ID: "ok", Title: "Ok", Path: "/ok", Icon: "/ok/icon.svg", Level: domain.ExtensionWrite}}
 	if !reflect.DeepEqual(got, want) {
 		t.Errorf("got %#v; want %#v", got, want)
 	}
@@ -496,9 +511,10 @@ func TestExtensionView_JSONTagsSnakeCase(t *testing.T) {
 		"Title": "title",
 		"Path":  "path",
 		"Icon":  "icon",
+		"Level": "level",
 	}
 	if typ.NumField() != len(want) {
-		t.Fatalf("ExtensionView has %d fields; want only id, title, path, icon", typ.NumField())
+		t.Fatalf("ExtensionView has %d fields; want only id, title, path, icon, level", typ.NumField())
 	}
 	for i := 0; i < typ.NumField(); i++ {
 		f := typ.Field(i)

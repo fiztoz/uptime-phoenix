@@ -743,6 +743,8 @@ func TestAccessService_CapabilitiesAreIndependent(t *testing.T) {
 		t.Fatalf("create: %v", err)
 	}
 
+	h.svc.SetExtensionCatalog([]string{"demo"})
+	h.svc.extensions = &accessGrantFake{records: map[int64][]domain.ExtensionGrant{extensionViewer.ID: {{ExtensionID: "*", Level: domain.ExtensionView}}}}
 	cases := []struct {
 		userID                        int64
 		wantNotif, wantMain, wantExts bool

@@ -10,6 +10,7 @@ import (
 
 	"github.com/fiztoz/uptime-phoenix/internal/adapters/netguard"
 	"github.com/fiztoz/uptime-phoenix/internal/core/domain"
+	"github.com/fiztoz/uptime-phoenix/internal/core/services"
 )
 
 // Config holds all configuration loaded from environment variables.
@@ -36,6 +37,7 @@ type Config struct {
 	DBMigrationLockWaitSeconds int    `env:"DB_MIGRATION_LOCK_WAIT_SECONDS" envDefault:"10"`
 	DBMigrationLockAttempts    int    `env:"DB_MIGRATION_LOCK_ATTEMPTS" envDefault:"6"`
 	JWTSecret                  string `env:"JWT_SECRET"` // required; see validateJWTSecret
+	SelfServiceKeyMaxAgeDays   int    `env:"API_KEY_MAX_AGE_DAYS" envDefault:"90"`
 	JWTExpireH                 int    `env:"JWT_EXPIRE_HOURS" envDefault:"24"`
 	TOTPIssuer                 string `env:"TOTP_ISSUER" envDefault:"Phoenix"`
 	Production                 bool   `env:"PRODUCTION" envDefault:"false"`
@@ -184,6 +186,9 @@ func LoadConfig() (Config, error) {
 	cfg := Config{}
 	if err := env.Parse(&cfg); err != nil {
 		return Config{}, err
+	}
+	if cfg.SelfServiceKeyMaxAgeDays < 1 || cfg.SelfServiceKeyMaxAgeDays > services.MaxSelfServiceKeyAgeDays {
+		return Config{}, fmt.Errorf("API_KEY_MAX_AGE_DAYS must be between 1 and %d", services.MaxSelfServiceKeyAgeDays)
 	}
 	if err := validateJWTSecret(cfg.JWTSecret); err != nil {
 		return Config{}, err

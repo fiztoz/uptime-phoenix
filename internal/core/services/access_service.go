@@ -68,7 +68,9 @@ type AccessService struct {
 	groups   ports.MonitorGroupRepository
 	monitors ports.MonitorRepository
 	// notifications is optional; see SetNotificationRepository. Guarded by mu.
-	notifications ports.NotificationRepository
+	notifications    ports.NotificationRepository
+	extensions       ports.ExtensionGrantRepository
+	extensionCatalog map[string]struct{}
 
 	// In-process TTL cache. Dashboard/list pages hit CanViewMonitor once per
 	// monitor; without this, N concurrent users × M monitors is N×M GetByID
@@ -108,7 +110,9 @@ func NewAccessService(
 	groups ports.MonitorGroupRepository,
 	monitors ports.MonitorRepository,
 ) *AccessService {
+	grants, _ := users.(ports.ExtensionGrantRepository)
 	return &AccessService{
+		extensions:   grants,
 		users:        users,
 		perms:        perms,
 		groups:       groups,
@@ -155,17 +159,6 @@ func (s *AccessService) CanManageMaintenance(ctx context.Context, userID int64) 
 		return false, err
 	}
 	return u.IsAdmin || u.CanManageMaintenance, nil
-}
-
-// CanViewExtensions reports whether the user may discover and launch registered
-// extensions through Phoenix. Admins always may. This controls the Phoenix
-// catalog and launcher only; extension services authorize their direct paths.
-func (s *AccessService) CanViewExtensions(ctx context.Context, userID int64) (bool, error) {
-	u, err := s.user(ctx, userID)
-	if err != nil {
-		return false, err
-	}
-	return u.IsAdmin || u.CanViewExtensions, nil
 }
 
 // CanViewAllMonitors reports whether the user may see every monitor and group
@@ -478,25 +471,41 @@ func (s *AccessService) CanEditGroupMetadata(ctx context.Context, userID, groupI
 	return s.CanViewGroup(ctx, userID, groupID)
 }
 
+type liveAccessKey struct{}
+
+// WithLiveAccess marks programmatic requests whose user's current privileges
+// and monitor grants must be fetched from storage on every request.
+func WithLiveAccess(ctx context.Context) context.Context {
+	return context.WithValue(ctx, liveAccessKey{}, true)
+}
+
 func (s *AccessService) user(ctx context.Context, userID int64) (*domain.User, error) {
-	if s.users == nil || userID <= 0 {
-		return nil, fmt.Errorf("access service: %w: no such user", domain.ErrNotFound)
+	if ctx.Value(liveAccessKey{}) != nil {
+		return s.loadUser(ctx, userID)
 	}
 	if cached := s.cachedUser(userID); cached != nil {
-		if !cached.Active {
-			return nil, fmt.Errorf("access service: %w: inactive user", domain.ErrNotFound)
-		}
 		return cached, nil
+	}
+	u, err := s.loadUser(ctx, userID)
+	if err != nil {
+		return nil, err
+	}
+	s.storeUser(userID, u)
+	return cloneUser(u), nil
+}
+
+func (s *AccessService) loadUser(ctx context.Context, userID int64) (*domain.User, error) {
+	if s.users == nil || userID <= 0 {
+		return nil, fmt.Errorf("access service: %w: no such user", domain.ErrNotFound)
 	}
 	u, err := s.users.GetByID(ctx, userID)
 	if err != nil {
 		return nil, fmt.Errorf("access service: load user %d: %w", userID, err)
 	}
-	if u == nil || !u.Active {
-		return nil, fmt.Errorf("access service: %w: inactive user", domain.ErrNotFound)
+	if u == nil || !u.Active || u.ID != userID {
+		return nil, fmt.Errorf("access service: %w: inactive or unknown user", domain.ErrNotFound)
 	}
-	s.storeUser(userID, u)
-	return cloneUser(u), nil
+	return u, nil
 }
 
 func (s *AccessService) cachedUser(userID int64) *domain.User {
@@ -632,6 +641,9 @@ type visibleScope struct {
 // sets. It is the only place the group tree is walked, and it is cycle-safe: the
 // descendant walk is a BFS with a visited set, and the ancestor walk is bounded.
 func (s *AccessService) resolveScope(ctx context.Context, userID int64) (visibleScope, error) {
+	if ctx.Value(liveAccessKey{}) != nil {
+		return s.computeScope(ctx, userID)
+	}
 	if cached, ok := s.cachedScope(userID); ok {
 		return cached, nil
 	}

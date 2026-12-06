@@ -5,18 +5,34 @@ import (
 	"strings"
 
 	"github.com/labstack/echo/v4"
+
+	"github.com/fiztoz/uptime-phoenix/internal/core/domain"
 )
 
 // Frame handles GET /api/extensions/:id/frame. It is the iframe launch point:
-// the router gates it behind authentication + the view_extensions capability,
+// the router authenticates and the handler checks the specific extension grant,
 // and it answers a 302 into the extension's own Ingress path. Launch URLs never
 // carry extension credentials; the extension's direct path must enforce its own
 // authorization. Unknown ids are 404.
 func (h *ExtensionHandlers) Frame(c echo.Context) error {
+	userID, ok := userIDFromContext(c)
+	if !ok {
+		return unauthenticated(c)
+	}
+	if h.access == nil {
+		return c.JSON(http.StatusForbidden, errorBody("access control unavailable"))
+	}
 	id := strings.TrimSpace(c.Param("id"))
 	for _, item := range h.items {
 		if item.ID != id {
 			continue
+		}
+		level, err := h.access.ExtensionLevel(c.Request().Context(), userID, item.ID)
+		if err != nil {
+			return mapAuthError(c, err)
+		}
+		if !level.AtLeast(domain.ExtensionView) {
+			break
 		}
 		c.Response().Header().Set("Cache-Control", "no-store")
 		return c.Redirect(http.StatusFound, item.Path)

@@ -28,7 +28,9 @@
   import Skeleton from "#lib/components/Skeleton.svelte";
   import { confirmAction } from "#lib/stores/confirm.svelte.js";
   import { tagsApi, type Tag as TagType } from "#lib/api/tags.js";
-  import { apiKeysApi, type ApiKey, type ApiKeyScope } from "#lib/api/apikeys.js";
+  import * as m from "#lib/paraglide/messages.js";
+  import { extensionsApi, type Extension } from "#lib/api/extensions.js";
+  import { apiKeysApi, myApiKeysApi, availableKeyScopes, validSelfServiceExpiry, type ApiKey, type ApiKeyScope } from "#lib/api/apikeys.js";
   import {
     webauthnApi,
     isWebAuthnSupported,
@@ -87,6 +89,9 @@
   let apiKeys = $state<ApiKey[]>([]);
   let apiKeysLoading = $state(true);
   let apiKeysError = $state<string | null>(null);
+  let keyCatalog = $state<Extension[]>([]);
+  let keyCatalogError = $state(false);
+  let creatingKey = $state(false);
   let newKeyName = $state("");
   let newKeyExpiresAt = $state("");
   let newKeyScopes = $state<Set<ApiKeyScope>>(new Set(["read"]));
@@ -111,6 +116,7 @@
   let newUserCanManageNotifications = $state(false);
   let newUserCanManageMaintenance = $state(false);
   let newUserCanViewExtensions = $state(false);
+  let newUserCanCreateApiKeys = $state(false);
   let newUserCanViewAllMonitors = $state(false);
   let userLoading = $state(false);
   let permissionEditorUserId = $state<number | null>(null);
@@ -133,6 +139,11 @@
   const twoFactorEnabled = $derived(user?.two_factor_enabled ?? false);
   const isAdmin = $derived(user?.is_admin ?? false);
 
+  const canManageKeys = $derived(isAdmin || !!user?.can_create_api_keys);
+  const keyClient = $derived(isAdmin ? apiKeysApi : myApiKeysApi);
+  const maxKeyAgeDays = $derived(user?.api_key_max_age_days ?? 90);
+  const allowedScopes = $derived(availableKeyScopes(isAdmin, keyCatalog));
+
   // Anchors for the jump nav. Section ids double as scroll targets.
   const navSections = $derived([
     { id: "profile", label: "Profile" },
@@ -144,9 +155,9 @@
       ? [
           { id: "users", label: "Users" },
           { id: "proxies", label: "Proxies" },
-          { id: "api-keys", label: "API Keys" },
         ]
       : []),
+    ...(canManageKeys ? [{ id: "api-keys", label: isAdmin ? "API Keys" : m.access_my_keys() }] : []),
   ]);
 
   async function authorizeFactorManagement() {
@@ -405,11 +416,21 @@
     }
   }
 
+  async function loadKeyCatalog() {
+    keyCatalogError = false;
+    try {
+      keyCatalog = await extensionsApi.list();
+    } catch {
+      keyCatalog = [];
+      keyCatalogError = true;
+    }
+  }
+
   async function loadApiKeys() {
     apiKeysLoading = true;
     apiKeysError = null;
     try {
-      apiKeys = await apiKeysApi.list();
+      apiKeys = await keyClient.list();
     } catch (error: unknown) {
       apiKeys = [];
       apiKeysError =
@@ -434,8 +455,18 @@
       toast.error("Key name is required");
       return;
     }
+    if (creatingKey) return;
+    if (!isAdmin && !validSelfServiceExpiry(newKeyExpiresAt, maxKeyAgeDays)) {
+      toast.error(m.access_expiry_required({ days: maxKeyAgeDays }));
+      return;
+    }
+    if (![...newKeyScopes].every((scope) => allowedScopes.includes(scope))) {
+      toast.error(m.access_invalid_scope());
+      return;
+    }
+    creatingKey = true;
     try {
-      const res = await apiKeysApi.create({
+      const res = await keyClient.create({
         name: newKeyName.trim(),
         scopes: [...newKeyScopes],
         expires_at: newKeyExpiresAt.trim()
@@ -450,6 +481,8 @@
       toast.success("API key created — copy it now");
     } catch (e: any) {
       toast.error(e?.message || "Create failed");
+    } finally {
+      creatingKey = false;
     }
   }
 
@@ -463,7 +496,7 @@
     });
     if (!ok) return;
     try {
-      await apiKeysApi.revoke(id);
+      await keyClient.revoke(id);
       toast.success("API key revoked");
       await loadApiKeys();
     } catch (e: any) {
@@ -719,7 +752,7 @@
       const res = await usersApi.update(targetUser.id, {
         can_manage_notifications: targetUser.can_manage_notifications,
         can_manage_maintenance: targetUser.can_manage_maintenance,
-        can_view_extensions: targetUser.can_view_extensions,
+        can_create_api_keys: targetUser.can_create_api_keys,
         can_view_all_monitors: targetUser.can_view_all_monitors,
         can_create_monitors: targetUser.can_create_monitors,
         can_create_top_level_monitors: targetUser.can_create_top_level_monitors,
@@ -747,7 +780,7 @@
     key:
       | "can_manage_notifications"
       | "can_manage_maintenance"
-      | "can_view_extensions"
+      | "can_create_api_keys"
       | "can_view_all_monitors"
       | "can_create_monitors"
       | "can_create_top_level_monitors"
@@ -795,6 +828,7 @@
         can_manage_notifications: newUserCanManageNotifications,
         can_manage_maintenance: newUserCanManageMaintenance,
         can_view_extensions: newUserCanViewExtensions,
+        can_create_api_keys: newUserCanCreateApiKeys,
         can_view_all_monitors: newUserCanViewAllMonitors,
       });
       newUsername = "";
@@ -804,6 +838,7 @@
       newUserCanManageNotifications = false;
       newUserCanManageMaintenance = false;
       newUserCanViewExtensions = false;
+      newUserCanCreateApiKeys = false;
       newUserCanViewAllMonitors = false;
       await loadUsers();
       toast.success("User created");
@@ -841,8 +876,11 @@
     loadTags();
     if (isAdmin) {
       loadProxies();
-      loadApiKeys();
       loadUsers();
+    }
+    if (canManageKeys) {
+      loadApiKeys();
+      loadKeyCatalog();
     }
     loadPasskeys();
   });
@@ -1714,7 +1752,12 @@
               class="h-4 w-4 shrink-0 rounded border-border accent-primary"
               bind:checked={newUserCanViewExtensions}
             />
-            View extensions
+            {m.access_initial_wildcard()}
+          </label>
+          <label class="flex items-center gap-2 text-sm text-muted-foreground">
+            <input type="checkbox" class="h-4 w-4 shrink-0 rounded border-border accent-primary"
+              bind:checked={newUserCanCreateApiKeys} />
+            {m.access_can_create_keys()}
           </label>
           <label
             class="flex items-center gap-2 text-sm text-muted-foreground"
@@ -1876,7 +1919,7 @@
     </section>
   {/if}
 
-  {#if isAdmin}
+  {#if canManageKeys}
     <!-- API Keys -->
     <section
       id="api-keys"
@@ -1889,9 +1932,9 @@
           ><Key class={sectionIcon} /></span
         >
         <div class="min-w-0">
-          <h2 class="text-sm font-semibold tracking-tight">API Keys</h2>
+          <h2 class="text-sm font-semibold tracking-tight">{isAdmin ? "API Keys" : m.access_my_keys()}</h2>
           <p class="text-xs text-muted-foreground">
-            Programmatic access for metrics and automation.
+            {isAdmin ? m.access_all_keys_help() : m.access_own_keys_help()}
           </p>
         </div>
       </div>
@@ -1955,29 +1998,36 @@
           </div>
           <div class="min-w-0">
             <label for="key-expires" class="text-xs text-muted-foreground"
-              >Expires (optional)</label
+              >{isAdmin ? "Expires (optional)" : m.access_expires()}</label
             >
             <DateTimePicker
               id="key-expires"
+              required={!isAdmin}
               bind:value={newKeyExpiresAt}
-              placeholder="No expiry"
+              placeholder={isAdmin ? "No expiry" : m.access_pick_expiry()}
               class="mt-1"
             />
+            {#if !isAdmin}<p class="mt-1 text-xs text-muted-foreground">{m.access_expiry_required({ days: maxKeyAgeDays })}</p>{/if}
           </div>
         </div>
 
         <div class="mt-3">
           <span class="text-xs text-muted-foreground">Scopes</span>
+          {#if keyCatalogError}
+            <p class="text-xs text-muted-foreground" role="status">{m.access_catalog_failed()}
+              <button class="underline" type="button" onclick={loadKeyCatalog}>{m.access_retry()}</button>
+            </p>
+          {/if}
           <div class="mt-1 flex flex-wrap gap-x-4 gap-y-2">
-            {#each ["read", "write", "metrics"] as scope}
+            {#each allowedScopes as scope (scope)}
               <label
                 class="flex items-center gap-2 text-sm text-muted-foreground"
               >
                 <input
                   type="checkbox"
                   class="h-4 w-4 shrink-0 rounded border-border accent-primary"
-                  checked={newKeyScopes.has(scope as ApiKeyScope)}
-                  onchange={() => toggleScope(scope as ApiKeyScope)}
+                  checked={newKeyScopes.has(scope)}
+                  onchange={() => toggleScope(scope)}
                 />
                 {scope}
               </label>
@@ -1989,6 +2039,7 @@
           type="button"
           data-testid="api-key-create-btn"
           onclick={createApiKey}
+          disabled={creatingKey}
           class="{primaryBtn} mt-3 w-full justify-center sm:w-auto"
           >Create key</button
         >
@@ -2020,7 +2071,7 @@
           <EmptyState
             icon={Key}
             title="No API keys yet."
-            description="Create a scoped key for automation or metrics access."
+            description={m.access_own_keys_help()}
           />
         </div>
       {:else}
@@ -2028,11 +2079,16 @@
           class="mt-4 overflow-hidden rounded-lg border border-border"
           data-testid="api-keys-list"
         >
+          <div class="hidden gap-3 border-b border-border bg-surface/40 px-4 py-2 text-xs text-muted-foreground sm:grid {isAdmin ? 'sm:grid-cols-[minmax(0,2fr)_minmax(0,1fr)_minmax(0,1fr)_5rem]' : 'sm:grid-cols-[minmax(0,2fr)_minmax(0,1fr)_5rem]'}">
+            <span>{m.access_key_name()}</span>
+            {#if isAdmin}<span>{m.access_key_owner()}</span>{/if}
+            <span>{m.access_key_expiry()}</span>
+          </div>
           {#each apiKeys as k, i (k.id)}
             <div
               data-testid="api-key-row"
               data-key-name={k.name}
-              class="flex flex-col gap-2 px-4 py-3 text-sm transition-colors hover:bg-accent/40 sm:flex-row sm:items-center sm:justify-between sm:gap-3 {i !==
+              class="flex flex-col gap-2 px-4 py-3 text-sm transition-colors hover:bg-accent/40 sm:grid sm:items-center sm:gap-3 {isAdmin ? 'sm:grid-cols-[minmax(0,2fr)_minmax(0,1fr)_minmax(0,1fr)_5rem]' : 'sm:grid-cols-[minmax(0,2fr)_minmax(0,1fr)_5rem]'} {i !==
               apiKeys.length - 1
                 ? 'border-b border-border'
                 : ''}"
@@ -2051,11 +2107,19 @@
                   {k.scopes?.join(", ") || "read"} · created {new Date(
                     k.created_at,
                   ).toLocaleDateString()}
-                  {#if k.expires_at}
-                    · expires {new Date(k.expires_at).toLocaleString()}
-                  {/if}
                 </div>
               </div>
+              {#if isAdmin}
+                <span data-testid="api-key-owner" class="break-words text-xs text-muted-foreground">
+                  <span class="sm:sr-only">{m.access_key_owner()} · </span>
+                  {users.find((u) => u.id === k.user_id)?.username ?? (k.user_id == null ? m.access_unknown_owner() : `#${k.user_id}`)}
+                </span>
+              {/if}
+              <span class="text-xs text-muted-foreground">
+                <span class="sm:sr-only">{m.access_key_expiry()} · </span>
+                {#if k.expires_at}<time datetime={k.expires_at}>{new Date(k.expires_at).toLocaleString()}</time>
+                {:else}{m.access_no_expiry()}{/if}
+              </span>
               {#if k.active}
                 <button
                   type="button"
