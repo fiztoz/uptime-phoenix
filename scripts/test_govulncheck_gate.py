@@ -1,56 +1,17 @@
 """Unit tests for the fail-closed govulncheck gate (issue #225)."""
 
+from contextlib import chdir, redirect_stderr, redirect_stdout
 from datetime import date
 import copy
+import io
 import json
+import os
 from pathlib import Path
-import re
 import tempfile
 import unittest
+from unittest.mock import patch
 
 import govulncheck_gate as gate
-
-# Release versions only: vMAJOR.MINOR.PATCH. Pseudo-versions and pre-releases
-# are rejected so a downgrade to an affected v0.58 line cannot sneak through.
-_GO_RELEASE_VERSION = re.compile(r"^v(\d+)\.(\d+)\.(\d+)$")
-
-
-def parse_go_release_version(version: str) -> tuple[int, int, int]:
-    match = _GO_RELEASE_VERSION.fullmatch(version)
-    if match is None:
-        raise ValueError(f"not a vMAJOR.MINOR.PATCH Go release version: {version!r}")
-    return int(match.group(1)), int(match.group(2)), int(match.group(3))
-
-
-def required_module_version(go_mod: str, module: str) -> str:
-    """Return the version required for module from a go.mod body."""
-    versions: list[str] = []
-    in_require = False
-    for raw in go_mod.splitlines():
-        line = raw.split("//", 1)[0].rstrip()
-        if not line.strip():
-            continue
-        if not in_require and line.startswith("require ("):
-            in_require = True
-            continue
-        if in_require:
-            if line.strip() == ")":
-                in_require = False
-                continue
-            parts = line.split()
-            if len(parts) >= 2 and parts[0] == module:
-                versions.append(parts[1])
-            continue
-        if line.startswith("require "):
-            parts = line.split()
-            if len(parts) >= 3 and parts[1] == module:
-                versions.append(parts[2])
-    if not versions:
-        raise ValueError(f"go.mod has no require line for {module}")
-    unique = set(versions)
-    if len(unique) > 1:
-        raise ValueError(f"go.mod has conflicting require versions for {module}: {versions}")
-    return versions[0]
 
 
 def make_stream(*entries):
@@ -119,14 +80,8 @@ def echo_finding(module: str, version: str) -> dict:
 
 MODULE_ONLY_FINDING = {
     "finding": {
-        "osv": "GO-2026-5932",
-        "fixed_version": "v0.58.1",
-        "trace": [
-            {
-                "module": "golang.org/x/crypto",
-                "version": "v0.58.0",
-            }
-        ],
+        "osv": "GO-2000-0001",
+        "trace": [{"module": "example.com/dependency", "version": "v1.0.0"}],
     }
 }
 
@@ -266,7 +221,7 @@ reason = "Must not suppress a symbol finding that has a fixed_version."
         self.assertNotIn("GO-2026-5932", ignores)
         self.assertEqual(ignores, {})
 
-    def test_repository_has_no_govulncheck_exceptions_and_x_crypto_at_least_v0_59_0(self):
+    def test_repository_has_no_govulncheck_exceptions(self):
         root = Path(__file__).resolve().parent.parent
         ignores = gate.load_ignores(root / "osv-scanner.toml", today=date(2026, 12, 2))
         scopes = gate.load_scopes(root / "govulncheck-scope.toml", ignores)
@@ -276,47 +231,57 @@ reason = "Must not suppress a symbol finding that has a fixed_version."
         self.assertNotIn("GO-2026-5932", scopes)
         self.assertEqual(scopes, {})
         self.assertIn("github.com/labstack/echo/v4 v4.16.6", go_mod)
-        minimum = "v0.59.0"
-        version = required_module_version(go_mod, "golang.org/x/crypto")
-        self.assertGreaterEqual(
-            parse_go_release_version(version),
-            parse_go_release_version(minimum),
-            f"go.mod requires golang.org/x/crypto {version}; need >= {minimum} "
-            f"(GO-2026-5932 is fixed in {minimum}, which deletes x/crypto/openpgp)",
-        )
 
 
-class GoModVersionTests(unittest.TestCase):
-    """Numeric >= comparison for go.mod module versions (not string compare)."""
+class CryptoFloorTests(unittest.TestCase):
+    def test_gate_checks_resolved_crypto_release(self):
+        # A file proxy provides only version metadata. No module code or
+        # external network is needed to exercise the gate with Go's resolver.
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            proxy = root / "proxy"
+            versions = proxy / "golang.org/x/crypto/@v"
+            versions.mkdir(parents=True)
+            for version in ("v0.58.9", "v0.59.0", "v0.100.0", "v0.59.0-rc.1"):
+                (versions / f"{version}.info").write_text(json.dumps({
+                    "Version": version, "Time": "2026-01-01T00:00:00Z",
+                }))
+            (root / "osv-scanner.toml").touch()
+            (root / "govulncheck-scope.toml").touch()
+            local = root / "local"
+            local.mkdir()
+            (local / "go.mod").write_text("module golang.org/x/crypto\n")
+            scanner = root / "govulncheck"
+            scanner.write_text("#!/bin/sh\nexit 0\n")
+            scanner.chmod(0o755)
 
-    def test_parse_release_version(self):
-        self.assertEqual(parse_go_release_version("v0.59.0"), (0, 59, 0))
-        self.assertEqual(parse_go_release_version("v0.100.0"), (0, 100, 0))
-        with self.assertRaisesRegex(ValueError, "not a vMAJOR.MINOR.PATCH"):
-            parse_go_release_version("0.59.0")
-        with self.assertRaisesRegex(ValueError, "not a vMAJOR.MINOR.PATCH"):
-            parse_go_release_version("v0.58.1-0.20261009181718-2f1f834330b2")
-
-    def test_x_crypto_lower_bound_is_numeric_not_lexical(self):
-        minimum = parse_go_release_version("v0.59.0")
-        self.assertGreaterEqual(parse_go_release_version("v0.59.0"), minimum)
-        self.assertGreaterEqual(parse_go_release_version("v0.60.0"), minimum)
-        self.assertLess(parse_go_release_version("v0.58.9"), minimum)
-        # "v0.100.0" is lexically less than "v0.59.0" ('1' < '5'), but newer.
-        self.assertLess("v0.100.0", "v0.59.0")
-        self.assertGreater(parse_go_release_version("v0.100.0"), minimum)
-
-    def test_required_module_version_reads_require_block(self):
-        go_mod = (
-            "module example.com/app\n\n"
-            "require (\n"
-            "\tgolang.org/x/crypto v0.60.0\n"
-            "\tgithub.com/labstack/echo/v4 v4.16.6\n"
-            ")\n"
-        )
-        self.assertEqual(required_module_version(go_mod, "golang.org/x/crypto"), "v0.60.0")
-        with self.assertRaisesRegex(ValueError, "no require line"):
-            required_module_version(go_mod, "golang.org/x/net")
+            require = "require golang.org/x/crypto"
+            replace = "replace golang.org/x/crypto"
+            tests = [
+                (f"   {require} v0.59.0", True),
+                ("require(\n golang.org/x/crypto v0.100.0\n)", True),
+                (f"{require} v0.58.9", False),
+                (f"{require} v0.59.0-rc.1", False),
+                (f"{require} v0.59.0\n{replace} => golang.org/x/crypto v0.58.9", False),
+                (f"{require} v0.58.9\n{replace} => golang.org/x/crypto v0.100.0", True),
+                (f"{require} v0.59.0\n{replace} => example.com/fork v0.100.0", False),
+                (f"{require} v0.59.0\n{replace} => ./local", False),
+                (f"{require} v0.59.0\n{replace} v0.58.9 => ./local", True),
+            ]
+            env = {
+                "GOPROXY": proxy.as_uri(), "GOSUMDB": "off", "GOWORK": "off",
+                "GOMODCACHE": str(root / "cache"), "GOTOOLCHAIN": "local",
+            }
+            with patch.dict(os.environ, env), chdir(root):
+                for directives, accepted in tests:
+                    with self.subTest(directives=directives):
+                        (root / "go.mod").write_text(f"module example.com/app\n\ngo 1.24\n{directives}\n")
+                        errors = io.StringIO()
+                        with redirect_stdout(io.StringIO()), redirect_stderr(errors):
+                            result = gate.main(["--govulncheck", str(scanner), "./..."])
+                        self.assertEqual(result, 0 if accepted else 1, errors.getvalue())
+                        if not accepted:
+                            self.assertIn("need golang.org/x/crypto release >= v0.59.0", errors.getvalue())
 
 
 if __name__ == "__main__":
