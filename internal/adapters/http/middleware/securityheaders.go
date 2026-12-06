@@ -48,9 +48,10 @@ func ProductionCSP(scriptHashes []string) string {
 	}, "; ")
 }
 
-// Dashboard ticket endpoints require a no-store response even when authentication
-// or rate limiting rejects the request before the handler runs.
+// ExtensionLaunchIssuePath requires no-store even on authentication or rate-limit errors.
 const ExtensionLaunchIssuePath = "/api/extensions/:id/launch-ticket"
+
+// ExtensionLaunchRedeemPath is the receiver-only ticket redemption endpoint.
 const ExtensionLaunchRedeemPath = "/api/internal/extension-launch/v1/redeem"
 
 // SecurityHeaders sets common hardening headers on every response.
