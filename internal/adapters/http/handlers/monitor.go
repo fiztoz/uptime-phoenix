@@ -234,6 +234,9 @@ func redactMonitorConfig(cfg map[string]any, revealPushToken bool) map[string]an
 // what a response may reveal. Any lookup failure fails closed (reveal less).
 func (h *MonitorHandlers) monitorEditor(c echo.Context) func(*domain.Monitor) bool {
 	deny := func(*domain.Monitor) bool { return false }
+	if c.Get(ContextAPIKeyKey) != nil {
+		return deny
+	}
 	userID, ok := userIDFromContext(c)
 	if !ok || h.access == nil {
 		return deny

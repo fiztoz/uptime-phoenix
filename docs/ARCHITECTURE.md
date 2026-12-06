@@ -1023,10 +1023,13 @@ Operator-registered sidebar tabs that iframe a same-host Ingress path. This is
 **not** a 14th checker and carries no plugin client or credentials.
 
 `PHOENIX_EXTENSIONS` is a JSON array of `{id, title, path, icon}`. Empty or unset
-serves `GET /api/extensions` as `[]`. Access to the catalog is gated by the
-`can_view_extensions` capability (admins always hold it implicitly); the admin
-user-management UI edits it per user (migration `031` backfills existing
-non-admins to preserve prior visibility, new users default to off).
+serves `GET /api/extensions` as `[]`. `AccessService.ExtensionLevels` returns
+the visible deployed entries and their effective `view`, `read` or `write` level.
+An exact grant overrides the wildcard. Admins implicitly hold `write` on all
+deployed extensions. The user-permissions screen replaces the account's explicit
+grants atomically, recording who changed each one. Undeployed entries stay in
+the administrative list. The compatibility migration maps `can_view_extensions`
+to wildcard `view`, preserving discovery for existing accounts.
 `icon` is a same-origin path the plugin image serves (default `{path}/icon.svg`);
 Helm cannot extract files from a container. Helm-only keys (`image`,
 `secretName`, credentials) are never echoed. The chart loops `extensions[]`
@@ -1040,8 +1043,8 @@ Extension `path` values are clean same-origin paths without query strings,
 fragments, backslashes, or parent traversal. Both Helm validation and the
 runtime catalog parser reject unsafe forms before they can reach a redirect.
 
-The admin UI iframes `GET /api/extensions/:id/frame` behind the same auth and
-capability gates; the endpoint redirects only to `{path}` and never includes an
+The admin UI iframes `GET /api/extensions/:id/frame` after authentication and a
+per-extension view check; the endpoint redirects only to `{path}` and never includes an
 extension credential. The retired Helm `uiToken` field is rejected because a
 durable shared secret in a browser-visible URL remains usable after Phoenix
 access is revoked. Private extension paths must enforce their own user-aware

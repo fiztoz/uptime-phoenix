@@ -119,11 +119,12 @@ var (
 // are delegated to injected adapters, so the service can be unit-tested
 // with in-memory fakes.
 type AuthService struct {
-	users     ports.UserRepository
-	apiKeys   ports.APIKeyRepository
-	auth      ports.Authenticator
-	twoFactor ports.TwoFactor
-	clock     ports.Clock
+	selfServiceKeyMaxDays int
+	users                 ports.UserRepository
+	apiKeys               ports.APIKeyRepository
+	auth                  ports.Authenticator
+	twoFactor             ports.TwoFactor
+	clock                 ports.Clock
 
 	// WebAuthn (passkey) dependencies are optional: they are wired via
 	// WithWebAuthn. When unset, the passkey methods return ErrWebAuthnNotConfigured.
@@ -603,6 +604,7 @@ type UserCapabilities struct {
 	// CanViewExtensions grants discovery and launching through the Phoenix UI.
 	// Extension services still own authorization on their direct Ingress paths.
 	CanViewExtensions bool
+	CanCreateAPIKeys  bool
 	// CanViewAllMonitors grants install-wide read-only visibility of every
 	// monitor and group. It does not grant write — that remains admin or owner.
 	CanViewAllMonitors bool
@@ -634,6 +636,7 @@ type CapabilityUpdate struct {
 	CanManageNotifications    *bool
 	CanManageMaintenance      *bool
 	CanViewExtensions         *bool
+	CanCreateAPIKeys          *bool
 	CanViewAllMonitors        *bool
 	CanCreateMonitors         *bool
 	CanCreateTopLevelMonitors *bool
@@ -686,6 +689,7 @@ func (s *AuthService) newUser(username, password string, active, isAdmin bool, t
 		CanManageNotifications:    caps.CanManageNotifications,
 		CanManageMaintenance:      caps.CanManageMaintenance,
 		CanViewExtensions:         caps.CanViewExtensions,
+		CanCreateAPIKeys:          caps.CanCreateAPIKeys,
 		CanViewAllMonitors:        caps.CanViewAllMonitors,
 		CanCreateMonitors:         caps.CanCreateMonitors,
 		CanCreateTopLevelMonitors: caps.CanCreateTopLevelMonitors,
@@ -755,6 +759,9 @@ func (s *AuthService) UpdateUser(ctx context.Context, id int64, username *string
 	if caps.CanManageMaintenance != nil {
 		user.CanManageMaintenance = *caps.CanManageMaintenance
 	}
+	if caps.CanCreateAPIKeys != nil {
+		user.CanCreateAPIKeys = *caps.CanCreateAPIKeys
+	}
 	if caps.CanViewExtensions != nil {
 		user.CanViewExtensions = *caps.CanViewExtensions
 	}
@@ -790,7 +797,7 @@ func (s *AuthService) UpdateUser(ctx context.Context, id int64, username *string
 		}
 		user.PasswordHash = hash
 	}
-	if err := s.users.Update(ctx, user); err != nil {
+	if err := updateUserWithAccess(ctx, s.users, user, caps.CanViewExtensions != nil, caps.CanCreateAPIKeys != nil); err != nil {
 		if errors.Is(err, ports.ErrConflict) {
 			return nil, fmt.Errorf("%w", ErrUserExists)
 		}
@@ -980,6 +987,11 @@ func (s *AuthService) CreateAPIKey(ctx context.Context, userID int64, name strin
 	if len(scopes) == 0 {
 		scopes = []string{defaultAPIKeyScope}
 	}
+	for _, scope := range scopes {
+		if !domain.ValidAPIKeyScope(scope) {
+			return "", nil, fmt.Errorf("%w: unknown API key scope %q", domain.ErrValidation, scope)
+		}
+	}
 	plaintext, err := generateAPIKey()
 	if err != nil {
 		return "", nil, fmt.Errorf("auth service: create api key: %w", err)
@@ -1020,6 +1032,9 @@ func (s *AuthService) ListAPIKeys(ctx context.Context, userID int64) ([]*domain.
 
 // RevokeAPIKey deletes the API key if it belongs to the user.
 func (s *AuthService) RevokeAPIKey(ctx context.Context, userID, id int64) error {
+	if owned, ok := s.apiKeys.(ports.OwnedAPIKeyRevoker); ok {
+		return owned.DeleteOwned(ctx, userID, id)
+	}
 	keys, err := s.apiKeys.List(ctx, userID)
 	if err != nil {
 		return fmt.Errorf("auth service: revoke api key: %w", err)

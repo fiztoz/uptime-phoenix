@@ -213,7 +213,8 @@ func NewRouter(
 	requireAdmin := middleware.RequireAdmin(authSvc)
 	requireNotifications := middleware.RequireCapability(accessSvc, middleware.CapManageNotifications)
 	requireMaintenance := middleware.RequireCapability(accessSvc, middleware.CapManageMaintenance)
-	requireExtensions := middleware.RequireCapability(accessSvc, middleware.CapViewExtensions)
+	readAuth := middleware.SessionOrAPIKey(authSvc, apiKeyRepo, "read")
+	sessionAuth := middleware.AuthMiddleware(authSvc)
 	requireCreateMonitors := middleware.RequireCapability(accessSvc, middleware.CapCreateMonitors)
 	requireCreateGroups := middleware.RequireCapability(accessSvc, middleware.CapCreateGroups)
 	if authSvc != nil {
@@ -340,7 +341,7 @@ func NewRouter(
 	// computes any rows, so this route needs authentication but no install-wide
 	// capability gate.
 	if insightsHandlers != nil && authSvc != nil {
-		e.GET("/api/insights", insightsHandlers.GetInsights, middleware.AuthMiddleware(authSvc))
+		e.GET("/api/insights", insightsHandlers.GetInsights, readAuth)
 	}
 
 	// K8s extensions catalog. Admins always have access; non-admins need the
@@ -350,8 +351,8 @@ func NewRouter(
 	// that redirect; the extension's direct Ingress path must enforce its own
 	// authorization.
 	if extensionHandlers != nil && authSvc != nil {
-		e.GET("/api/extensions", extensionHandlers.List, middleware.AuthMiddleware(authSvc), middleware.IssueSessionCookieOnBearer, requireExtensions)
-		e.GET("/api/extensions/:id/frame", extensionHandlers.Frame, middleware.BearerOrSessionCookie(authSvc), requireExtensions)
+		e.GET("/api/extensions", extensionHandlers.List, readAuth, middleware.IssueSessionCookieOnBearer)
+		e.GET("/api/extensions/:id/frame", extensionHandlers.Frame, middleware.BearerOrSessionCookie(authSvc))
 	}
 
 	// Monitor routes (protected with auth middleware). Three different gates,
@@ -368,37 +369,37 @@ func NewRouter(
 	//	          handlers call requireMonitorEditAccess instead — that is the gate,
 	//	          not a second layer behind one.
 	if monitorHandlers != nil && authSvc != nil {
-		monitorGroup := e.Group("/api/monitors", middleware.AuthMiddleware(authSvc))
-		monitorGroup.POST("", monitorHandlers.Create, requireCreateMonitors)
-		monitorGroup.GET("", monitorHandlers.List)
-		monitorGroup.GET("/:id", monitorHandlers.GetByID)
-		monitorGroup.PUT("/:id", monitorHandlers.Update)
-		monitorGroup.DELETE("/:id", monitorHandlers.Delete)
-		monitorGroup.POST("/:id/clone", monitorHandlers.Clone, requireCreateMonitors)
+		monitorGroup := e.Group("/api/monitors")
+		monitorGroup.POST("", monitorHandlers.Create, sessionAuth, requireCreateMonitors)
+		monitorGroup.GET("", monitorHandlers.List, readAuth)
+		monitorGroup.GET("/:id", monitorHandlers.GetByID, readAuth)
+		monitorGroup.PUT("/:id", monitorHandlers.Update, sessionAuth)
+		monitorGroup.DELETE("/:id", monitorHandlers.Delete, sessionAuth)
+		monitorGroup.POST("/:id/clone", monitorHandlers.Clone, sessionAuth, requireCreateMonitors)
 
 		if statsHandlers != nil {
-			monitorGroup.GET("/:id/stats", statsHandlers.GetStats)
+			monitorGroup.GET("/:id/stats", statsHandlers.GetStats, readAuth)
 		}
 	}
 
 	// Monitor group (folder) routes. Same three-way split as monitors above.
 	if monitorGroupHandlers != nil && authSvc != nil {
-		monitorGroupsGroup := e.Group("/api/monitor-groups", middleware.AuthMiddleware(authSvc))
-		monitorGroupsGroup.POST("", monitorGroupHandlers.Create, requireCreateGroups)
-		monitorGroupsGroup.GET("", monitorGroupHandlers.List)
-		monitorGroupsGroup.GET("/:id", monitorGroupHandlers.GetByID)
-		monitorGroupsGroup.PUT("/:id", monitorGroupHandlers.Update)
-		monitorGroupsGroup.DELETE("/:id", monitorGroupHandlers.Delete)
+		monitorGroupsGroup := e.Group("/api/monitor-groups")
+		monitorGroupsGroup.POST("", monitorGroupHandlers.Create, sessionAuth, requireCreateGroups)
+		monitorGroupsGroup.GET("", monitorGroupHandlers.List, readAuth)
+		monitorGroupsGroup.GET("/:id", monitorGroupHandlers.GetByID, readAuth)
+		monitorGroupsGroup.PUT("/:id", monitorGroupHandlers.Update, sessionAuth)
+		monitorGroupsGroup.DELETE("/:id", monitorGroupHandlers.Delete, sessionAuth)
 	}
 
 	// Heartbeat query routes (protected with auth middleware). Reads need view
 	// access to the monitor (checked in the handler); clearing history destroys
 	// data and is admin-only.
 	if heartbeatHandlers != nil && authSvc != nil {
-		hbGroup := e.Group("/api/monitors/:id/heartbeats", middleware.AuthMiddleware(authSvc))
-		hbGroup.GET("", heartbeatHandlers.ListByMonitor)
-		hbGroup.GET("/chart", heartbeatHandlers.GetChartData)
-		hbGroup.DELETE("", heartbeatHandlers.ClearHistory, requireAdmin)
+		hbGroup := e.Group("/api/monitors/:id/heartbeats")
+		hbGroup.GET("", heartbeatHandlers.ListByMonitor, readAuth)
+		hbGroup.GET("/chart", heartbeatHandlers.GetChartData, readAuth)
+		hbGroup.DELETE("", heartbeatHandlers.ClearHistory, sessionAuth, requireAdmin)
 	}
 
 	// Latest auxiliary monitor conditions (capacity, session pool, and future
@@ -554,7 +555,7 @@ func NewRouter(
 
 	// Top-level incidents are install-wide and therefore admin-only.
 	if statusPageHandlers != nil && authSvc != nil {
-		e.GET("/api/incidents", statusPageHandlers.ListAllIncidents, middleware.AuthMiddleware(authSvc), requireAdmin)
+		e.GET("/api/incidents", statusPageHandlers.ListAllIncidents, readAuth, requireAdmin)
 	}
 
 	// F2.2 alert lifecycle. List/get/ack are session-scoped (view RBAC in handler).
@@ -562,10 +563,10 @@ func NewRouter(
 	if alertHandlers != nil {
 		e.POST("/api/alerts/ack-by-token", alertHandlers.AcknowledgeByToken)
 		if authSvc != nil {
-			alertGroup := e.Group("/api/alerts", middleware.AuthMiddleware(authSvc))
-			alertGroup.GET("", alertHandlers.List)
-			alertGroup.GET("/:id", alertHandlers.Get)
-			alertGroup.POST("/:id/ack", alertHandlers.Acknowledge)
+			alertGroup := e.Group("/api/alerts")
+			alertGroup.GET("", alertHandlers.List, readAuth)
+			alertGroup.GET("/:id", alertHandlers.Get, readAuth)
+			alertGroup.POST("/:id/ack", alertHandlers.Acknowledge, sessionAuth)
 		}
 	}
 
@@ -606,17 +607,17 @@ func NewRouter(
 	// capability holders see every window, everyone else only the windows covering
 	// monitors they can view.
 	if maintenanceHandlers != nil && authSvc != nil {
-		maintGroup := e.Group("/api/maintenance", middleware.AuthMiddleware(authSvc))
-		maintGroup.POST("", maintenanceHandlers.Create, requireMaintenance)
-		maintGroup.GET("", maintenanceHandlers.List)
-		maintGroup.GET("/:id", maintenanceHandlers.Get)
-		maintGroup.PUT("/:id", maintenanceHandlers.Update, requireMaintenance)
-		maintGroup.DELETE("/:id", maintenanceHandlers.Delete, requireMaintenance)
+		maintGroup := e.Group("/api/maintenance")
+		maintGroup.POST("", maintenanceHandlers.Create, sessionAuth, requireMaintenance)
+		maintGroup.GET("", maintenanceHandlers.List, readAuth)
+		maintGroup.GET("/:id", maintenanceHandlers.Get, readAuth)
+		maintGroup.PUT("/:id", maintenanceHandlers.Update, sessionAuth, requireMaintenance)
+		maintGroup.DELETE("/:id", maintenanceHandlers.Delete, sessionAuth, requireMaintenance)
 
-		maintMonGroup := e.Group("/api/maintenance/:id/monitors", middleware.AuthMiddleware(authSvc))
-		maintMonGroup.POST("", maintenanceHandlers.AssignMonitor, requireMaintenance)
-		maintMonGroup.DELETE("/:monitor_id", maintenanceHandlers.UnassignMonitor, requireMaintenance)
-		maintMonGroup.GET("", maintenanceHandlers.ListMonitors)
+		maintMonGroup := e.Group("/api/maintenance/:id/monitors")
+		maintMonGroup.POST("", maintenanceHandlers.AssignMonitor, sessionAuth, requireMaintenance)
+		maintMonGroup.DELETE("/:monitor_id", maintenanceHandlers.UnassignMonitor, sessionAuth, requireMaintenance)
+		maintMonGroup.GET("", maintenanceHandlers.ListMonitors, readAuth)
 	}
 
 	// API key routes — ADMIN-ONLY, reads included. An API key is a credential that
@@ -626,6 +627,10 @@ func NewRouter(
 		keyGroup.POST("", apiKeyHandlers.Create)
 		keyGroup.GET("", apiKeyHandlers.List)
 		keyGroup.DELETE("/:id", apiKeyHandlers.Delete)
+		selfKeys := e.Group("/api/me/api-keys", sessionAuth, middleware.RequireCapability(accessSvc, middleware.CapCreateAPIKeys))
+		selfKeys.GET("", apiKeyHandlers.ListSelf)
+		selfKeys.POST("", apiKeyHandlers.CreateSelf)
+		selfKeys.DELETE("/:id", apiKeyHandlers.DeleteSelf)
 	}
 
 	// Proxy routes — ADMIN-ONLY, reads included. Proxies carry credentials and
@@ -682,6 +687,8 @@ func NewRouter(
 		// PUT replaces the user's whole grant set (see UserHandlers.UpdatePermissions).
 		userGroup.GET("/:id/permissions", userHandlers.GetPermissions)
 		userGroup.PUT("/:id/permissions", userHandlers.UpdatePermissions)
+		userGroup.GET("/:id/extension-access", userHandlers.GetExtensionAccess)
+		userGroup.PUT("/:id/extension-access", userHandlers.ReplaceExtensionAccess)
 	}
 
 	// Prometheus metrics (protected by API key middleware).

@@ -151,7 +151,7 @@ func BearerOrSessionCookie(authSvc *services.AuthService) echo.MiddlewareFunc {
 func IssueSessionCookieOnBearer(next echo.HandlerFunc) echo.HandlerFunc {
 	return func(c echo.Context) error {
 		token := BearerToken(c.Request())
-		if token != "" {
+		if token != "" && c.Get(handlers.ContextAPIKeyKey) == nil {
 			c.Response().Before(func() {
 				if c.Response().Status < http.StatusBadRequest {
 					SetSessionCookie(c, token)

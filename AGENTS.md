@@ -240,9 +240,11 @@ telegram, discord, slack, smtp, webhook, teams, mattermost, gotify, bark, feishu
   - **Independent capability flags** on `domain.User`: `can_manage_notifications`,
     `can_manage_maintenance`, `can_view_extensions`, `can_view_all_monitors`, and the create
     flags. Write/create flags are gated by `middleware.RequireCapability`.
-    `can_view_extensions` gates the extensions catalog (`GET /api/extensions`) and sidebar
-    entries; admins always hold it implicitly. It controls Phoenix discovery/launching only —
-    an extension's direct Ingress path must enforce its own authorization.
+    `AccessService.ExtensionLevel` gates each catalog/iframe entry using the deployed catalog
+    and admin-assigned exact or wildcard grants. The legacy `can_view_extensions` flag maps to
+    wildcard view. Direct extension Ingress paths enforce their own authorization.
+    `can_create_api_keys` enables scoped self-service keys; key-driven reads re-evaluate
+    the owner and resource permissions on each request.
     `can_view_all_monitors` is not a route gate — it is OR'd into `AccessService` visibility
     only. OIDC maps IdP groups onto it via `OIDC_CAP_VIEW_ALL_MONITORS_GROUPS`.
   - **`services.AccessService` is the SINGLE authorization choke point.** Do not scatter access

@@ -447,6 +447,7 @@ func (s *AuthService) syncOIDCPermissions(ctx context.Context, user *domain.User
 		CanViewAllMonitors:        anyGroupMatch(groups, s.oidcPolicy.CapViewAllMonitorsGroups),
 	}
 
+	viewChanged := user.CanViewExtensions != caps.CanViewExtensions
 	changed := user.IsAdmin != isAdmin ||
 		user.CanManageNotifications != caps.CanManageNotifications ||
 		user.CanManageMaintenance != caps.CanManageMaintenance ||
@@ -454,7 +455,7 @@ func (s *AuthService) syncOIDCPermissions(ctx context.Context, user *domain.User
 		user.CanCreateTopLevelMonitors != caps.CanCreateTopLevelMonitors ||
 		user.CanCreateGroups != caps.CanCreateGroups ||
 		user.CanEditGroupMetadata != caps.CanEditGroupMetadata ||
-		user.CanViewExtensions != caps.CanViewExtensions ||
+		viewChanged ||
 		user.CanViewAllMonitors != caps.CanViewAllMonitors
 
 	if changed {
@@ -467,7 +468,7 @@ func (s *AuthService) syncOIDCPermissions(ctx context.Context, user *domain.User
 		user.CanEditGroupMetadata = caps.CanEditGroupMetadata
 		user.CanViewExtensions = caps.CanViewExtensions
 		user.CanViewAllMonitors = caps.CanViewAllMonitors
-		if err := s.users.Update(ctx, user); err != nil {
+		if err := updateUserWithAccess(ctx, s.users, user, viewChanged, false); err != nil {
 			return fmt.Errorf("update user flags: %w", err)
 		}
 		s.userChanged(user.ID)

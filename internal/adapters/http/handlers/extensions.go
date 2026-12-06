@@ -6,6 +6,8 @@ import (
 	"net/http"
 	"strings"
 
+	"github.com/fiztoz/uptime-phoenix/internal/core/domain"
+	"github.com/fiztoz/uptime-phoenix/internal/core/services"
 	"github.com/labstack/echo/v4"
 )
 
@@ -14,10 +16,11 @@ import (
 // secretName, credentials) are ignored even if present in PHOENIX_EXTENSIONS.
 // This is not a domain type and is never a monitor.
 type ExtensionView struct {
-	ID    string `json:"id"`
-	Title string `json:"title"`
-	Path  string `json:"path"`
-	Icon  string `json:"icon"`
+	ID    string                `json:"id"`
+	Title string                `json:"title"`
+	Path  string                `json:"path"`
+	Icon  string                `json:"icon"`
+	Level domain.ExtensionLevel `json:"level"`
 }
 
 // extensionEntry is the internal catalog row. UIToken only recognizes the
@@ -30,14 +33,23 @@ type extensionEntry struct {
 
 // ExtensionHandlers serves GET /api/extensions from the process-start catalog.
 type ExtensionHandlers struct {
-	items []extensionEntry
+	items  []extensionEntry
+	access *services.AccessService
 }
 
 // NewExtensionHandlers parses raw PHOENIX_EXTENSIONS JSON once and stores the
 // catalog. Empty, unset, or malformed input logs and becomes an empty catalog
 // so the sidebar never 500s.
-func NewExtensionHandlers(raw string) *ExtensionHandlers {
-	return &ExtensionHandlers{items: parseExtensionEntries(raw)}
+func NewExtensionHandlers(raw string, access *services.AccessService) *ExtensionHandlers {
+	h := &ExtensionHandlers{items: parseExtensionEntries(raw), access: access}
+	if access != nil {
+		ids := make([]string, 0, len(h.items))
+		for _, e := range h.items {
+			ids = append(ids, e.ID)
+		}
+		access.SetExtensionCatalog(ids)
+	}
+	return h
 }
 
 func parseExtensionEntries(raw string) []extensionEntry {
@@ -55,7 +67,7 @@ func parseExtensionEntries(raw string) []extensionEntry {
 		id := strings.TrimSpace(item.ID)
 		title := strings.TrimSpace(item.Title)
 		path := strings.TrimSpace(item.Path)
-		if id == "" || title == "" || !safeExtensionPath(path) {
+		if !domain.ValidExtensionID(id) || title == "" || !safeExtensionPath(path) {
 			continue
 		}
 		if strings.TrimSpace(item.UIToken) != "" {
@@ -85,15 +97,6 @@ func safeExtensionPath(path string) bool {
 		!strings.Contains(path, "..")
 }
 
-// views returns only the public wire shape of the catalog.
-func (h *ExtensionHandlers) views() []ExtensionView {
-	out := make([]ExtensionView, 0, len(h.items))
-	for _, item := range h.items {
-		out = append(out, item.ExtensionView)
-	}
-	return out
-}
-
 // extensionIconPath is a same-origin path the plugin image serves (default
 // {path}/icon.svg). Helm cannot extract files from a container image; the
 // plugin must publish the asset on its Ingress prefix. Remote URLs, schemes,
@@ -118,7 +121,26 @@ func safeExtensionIconPath(icon string) bool {
 }
 
 // List handles GET /api/extensions. Always a JSON array, never null.
-// Authentication and the view_extensions capability are applied in the router.
+// The catalog never exposes a deployment outside the caller's current grants.
 func (h *ExtensionHandlers) List(c echo.Context) error {
-	return c.JSON(http.StatusOK, h.views())
+	userID, ok := userIDFromContext(c)
+	if !ok {
+		return unauthenticated(c)
+	}
+	if h.access == nil {
+		return c.JSON(http.StatusForbidden, errorBody("access control unavailable"))
+	}
+	levels, err := h.access.ExtensionLevels(c.Request().Context(), userID)
+	if err != nil {
+		return mapAuthError(c, err)
+	}
+	out := make([]ExtensionView, 0, len(levels))
+	for _, item := range h.items {
+		if level := levels[item.ID]; level.AtLeast(domain.ExtensionView) {
+			view := item.ExtensionView
+			view.Level = level
+			out = append(out, view)
+		}
+	}
+	return c.JSON(http.StatusOK, out)
 }

@@ -82,7 +82,7 @@ func newHarness(t *testing.T) *testHarness {
 	protectedGroup.DELETE("/webauthn/credentials/:id", authH.WebAuthnDeleteCredential)
 
 	// API key routes (mirror production router).
-	apiKeyH := handlers.NewAPIKeyHandlers(svc)
+	apiKeyH := handlers.NewAPIKeyHandlers(svc, nil)
 	keyGroup := e.Group("/api/api-keys", middleware.AuthMiddleware(svc))
 	keyGroup.POST("", apiKeyH.Create)
 	keyGroup.GET("", apiKeyH.List)
