@@ -33,7 +33,7 @@ func ReadMaintenancePage(ctx context.Context, db *bun.DB, all bool, monitorIDs [
 	var rows []MaintenanceWindowModel
 	q := db.NewSelect().Model(&rows).Column("id", "title", "active", "strategy", "start_date", "end_date", "cron_expr", "duration", "timezone").Where("id > ?", afterID).Order("id ASC").Limit(int64(limit))
 	if !all {
-		q = q.Where("id IN (SELECT maintenance_window_id FROM maintenance_window_monitors WHERE monitor_id IN (?))", bun.In(monitorIDs))
+		q = q.Where("id IN (SELECT maintenance_window_id FROM maintenance_window_monitors WHERE monitor_id IN (?))", bun.List(monitorIDs))
 	}
 	if err := q.Scan(ctx); err != nil {
 		return nil, err

@@ -75,7 +75,6 @@ func (s *MonitorStatsService) GetStats(ctx context.Context, monitorID int64) (*M
 			return nil, fmt.Errorf("monitor stats: list heartbeats: %w", err)
 		}
 		stats.AvgPing24h = avgPing(heartbeats)
-
 	}
 
 	uptime24h, err := s.aggregate.GetUptimePercent(ctx, monitorID, from24h, now)

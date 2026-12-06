@@ -35,7 +35,7 @@ type Reads struct {
 }
 
 // NewHandler uses the caller resolved by SessionOrAPIKey on every HTTP request.
-// The SDK owns protocol negotiation, cross-origin checks, and body limits.
+// The SDK owns protocol negotiation and body limits behind the cross-origin guard.
 func NewHandler(reads *Reads) echo.HandlerFunc {
 	cache := sdk.NewSchemaCache()
 	handler := sdk.NewStreamableHTTPHandler(func(r *http.Request) *sdk.Server {
@@ -71,7 +71,8 @@ func NewHandler(reads *Reads) echo.HandlerFunc {
 			}
 		})
 		return s
-	}, &sdk.StreamableHTTPOptions{Stateless: true, JSONResponse: true, CrossOriginProtection: http.NewCrossOriginProtection(), MaxRequestBodyBytes: 1 << 20})
+	}, &sdk.StreamableHTTPOptions{Stateless: true, JSONResponse: true, MaxRequestBodyBytes: 1 << 20})
+	protected := http.NewCrossOriginProtection().Handler(handler)
 	return func(c echo.Context) error {
 		id, ok := c.Get(handlers.ContextUserIDKey).(int64)
 		if !ok || id <= 0 {
@@ -82,7 +83,7 @@ func NewHandler(reads *Reads) echo.HandlerFunc {
 			p.Key = &key
 		}
 		r := c.Request()
-		handler.ServeHTTP(c.Response(), r.WithContext(context.WithValue(r.Context(), principalKey{}, p)))
+		protected.ServeHTTP(c.Response(), r.WithContext(context.WithValue(r.Context(), principalKey{}, p)))
 		return nil
 	}
 }
