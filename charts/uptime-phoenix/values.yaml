@@ -766,6 +766,13 @@ observability:
 #     image: ghcr.io/myteam/ecs-usage:1.2.3
 #     pullPolicy: IfNotPresent
 #     port: 80
+#     api:
+#       enabled: false       # signed calls from Phoenix to this release's extension Service
+#       mcpPath: ""          # optional receiver MCP route, e.g. /mcp
+#       maxRequestBytes: 10485760  # 1 byte through 64 MiB
+#     identityExistingSecret: ""   # pre-created Secret for this extension
+#     identitySecretKey: ""        # defaults to ext-<id>-identity-secret
+#     identitySecret: ""           # Helm generates a key on install if no other source is set
 #     replicas: 1
 #     readinessPath: /health/ready   # override if the image uses another path
 #     resources: {}          # optional

@@ -66,7 +66,7 @@ Administrators manage keys for the installation in **Settings → API Keys**. To
 | `read` | Reads monitors, groups, heartbeat history, stats, alerts, maintenance, insights and extension discovery within the owner's permissions. The installation-wide incident list retains its admin gate. |
 | `write` | Existing admin automation endpoints for user management, config-as-code and probe operations. |
 | `metrics` | Authenticates an administrative key to the Prometheus `/metrics` endpoint. |
-| `ext:<id>`, `ext:<id>:read`, `ext:*` | Extension API scopes reserved for the gateway. The read suffix caps the key's grant. The wildcard is administrative. |
+| `ext:<id>`, `ext:<id>:read`, `ext:*` | Call registered extension APIs through Phoenix. The read suffix caps the key's grant. The wildcard is administrative. |
 | `mcp`, `mcp:read` | Scopes reserved for Phoenix MCP. |
 
 Keys default to `read` when no scopes are specified. A delegated user can request `read`, the MCP scopes and concrete scopes for deployed extensions on which they hold at least `read`. Removing their key capability disables their keys on the next request. Changing an extension grant changes its effective access immediately. Existing Prometheus users should ensure their key includes `metrics` before upgrading.
@@ -89,6 +89,17 @@ curl -H "X-API-Key: $PHOENIX_API_KEY" https://phoenix.example.com/api/extensions
 | `POST/GET /api/me/api-keys`, `DELETE /api/me/api-keys/:id` | Owner with the key-creation capability |
 | `POST/GET /api/api-keys`, `DELETE /api/api-keys/:id` | Administrator. The list includes all owners. |
 | `GET/PUT /api/users/:id/extension-access` | Administrator. PUT atomically replaces the supplied array in `{"grants":[{"extension_id":"reports","level":"read"}]}`. Use an empty array to revoke every grant. |
+
+### Calling an extension
+
+An administrator grants a user **read** or **write** on the extension. The user creates a key containing `ext:<id>` or `ext:<id>:read`. Add `read` to the key to discover enabled endpoints through `GET /api/extensions`. For example, a deployment whose extension id is `storage` exposes the ECS identity endpoint here.
+
+```bash
+curl --fail-with-body -H "Authorization: ApiKey $PHOENIX_API_KEY" \
+  https://phoenix.example.com/api/extensions/storage/call/api/v1/whoami
+```
+
+If the catalog entry includes `mcp`, configure your MCP client to send the same header to that URL. Each receiver lists and runs tools for the signed user's effective access. The gateway allows 120 GET/HEAD requests and 30 other requests per minute per user and extension. A 403 indicates insufficient access, a 404 indicates an unavailable route or entry, and a 429 indicates the request budget is exhausted.
 
 ### Example: Prometheus Scrape Config
 

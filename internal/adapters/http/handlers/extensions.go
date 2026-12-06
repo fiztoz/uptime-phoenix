@@ -6,24 +6,29 @@ import (
 	"net/http"
 	"net/netip"
 
+	"os"
 	"strings"
 
+	"github.com/labstack/echo/v4"
+
+	"github.com/fiztoz/uptime-phoenix/internal/adapters/extensiongateway"
 	"github.com/fiztoz/uptime-phoenix/internal/core/domain"
 	"github.com/fiztoz/uptime-phoenix/internal/core/services"
-	"github.com/labstack/echo/v4"
 )
 
 // ExtensionView is the public catalog entry for one K8s-registered extension.
-// Only id, title, path, and icon are on the wire. Helm-only keys (image,
+// The public projection includes permissions and enabled API routes. Private keys (image,
 // secretName, credentials) are ignored even if present in PHOENIX_EXTENSIONS.
 // This is not a domain type and is never a monitor.
 type ExtensionView struct {
+	API        bool                  `json:"api,omitempty"`
+	MCP        string                `json:"mcp,omitempty"`
 	ID         string                `json:"id"`
 	Title      string                `json:"title"`
 	Path       string                `json:"path"`
 	Icon       string                `json:"icon"`
-	LaunchMode string                `json:"launchMode,omitempty"`
 	Level      domain.ExtensionLevel `json:"level"`
+	LaunchMode string                `json:"launchMode,omitempty"`
 }
 
 // extensionEntry is the internal catalog row. UIToken only recognizes the
@@ -31,7 +36,9 @@ type ExtensionView struct {
 // closed instead of releasing a durable credential to the browser.
 type extensionEntry struct {
 	ExtensionView
-	UIToken string `json:"uiToken"`
+	UIToken       string                   `json:"uiToken"`
+	GatewayConfig *extensiongateway.Config `json:"gateway,omitempty"`
+	gateway       *extensiongateway.Proxy
 }
 
 // ExtensionHandlers serves GET /api/extensions from the process-start catalog.
@@ -86,7 +93,7 @@ func parseExtensionEntries(raw string) []extensionEntry {
 			slog.Warn("extension entry uses unsupported uiToken; skipping insecure launch configuration", "id", id)
 			continue
 		}
-		out = append(out, extensionEntry{
+		entry := extensionEntry{
 			ExtensionView: ExtensionView{
 				ID:         id,
 				Title:      title,
@@ -94,7 +101,21 @@ func parseExtensionEntries(raw string) []extensionEntry {
 				Icon:       extensionIconPath(path, item.Icon),
 				LaunchMode: item.LaunchMode,
 			},
-		})
+		}
+		if cfg := item.GatewayConfig; cfg != nil {
+			envKey := "PHOENIX_EXT_IDENTITY_" + strings.ToUpper(strings.ReplaceAll(id, "-", "_"))
+			gateway, err := extensiongateway.New(id, path, *cfg, os.Getenv(envKey), nil)
+			if err != nil {
+				slog.Error("extension programmatic access disabled", "id", id, "error", err)
+			} else {
+				entry.gateway = gateway
+				entry.API = true
+				if gateway.MCPPath() != "" {
+					entry.MCP = "/api/extensions/" + id + "/call" + gateway.MCPPath()
+				}
+			}
+		}
+		out = append(out, entry)
 	}
 	return out
 }

@@ -101,12 +101,18 @@ helm upgrade uptime-phoenix ./charts/uptime-phoenix
 | `extensions[].port` | int | `80` | Container / Service port |
 | `extensions[].replicas` | int | `1` | Replica count |
 | `extensions[].resources` | object | `{}` | Optional CPU/memory |
+| `extensions[].api.enabled` | bool | `false` | Enable signed programmatic access through the release's extension Service |
+| `extensions[].api.mcpPath` | string | `""` | Optional MCP route within the extension, such as `/mcp` |
+| `extensions[].api.maxRequestBytes` | integer | `10485760` | Maximum request body from 1 byte to 64 MiB |
+| `extensions[].identityExistingSecret` | string | `""` | Pre-created Secret containing this extension's signing key |
+| `extensions[].identitySecretKey` | string | `ext-<id>-identity-secret` | Key inside the pre-created Secret |
+| `extensions[].identitySecret` | string | `""` | Explicit chart-managed signing key, at least 32 bytes |
 | `extensions[].env` | list | `[]` | Extra env vars |
 | `extensions[].envFromSecret` | string | `""` | Optional Secret; all keys injected as env |
 | `extensions[].database.secretName` | string | `""` | Optional Secret mounted as `DATABASE_DSN` (never Phoenix's `DB_DSN`) |
 | `extensions[].database.secretKey` | string | `dsn` | Key within `database.secretName` |
 
-Env vars exposed to container: `DB_ENGINE`, `DB_DSN`, `JWT_SECRET` (auto-generated for Helm CLI, supplied by `secret.jwt`, or read from `secret.existingSecret`), `JWT_EXPIRE_HOURS`, `TOTP_ISSUER`, `HOST`, `PORT`, `LOG_LEVEL`, `PHOENIX_EXTENSIONS` (JSON catalogue of `{id,title,path,icon}`, sourced from the managed Secret), and optional `REDIS_URL`. `DB_DSN` is read from the chart-managed Secret's `db-dsn` key, **not** a ConfigMap; chart upgrades remove the old ConfigMap field. Protect the GitOps values and Helm release records too: a Secret reference in the Pod does not erase credentials supplied as inline values upstream.
+Env vars exposed to container: `DB_ENGINE`, `DB_DSN`, `JWT_SECRET` (auto-generated for Helm CLI, supplied by `secret.jwt`, or read from `secret.existingSecret`), `JWT_EXPIRE_HOURS`, `TOTP_ISSUER`, `HOST`, `PORT`, `LOG_LEVEL`, `PHOENIX_EXTENSIONS` (internal JSON catalogue of sidebar metadata and opt-in gateway coordinates, sourced from the managed Secret), and optional `REDIS_URL`. `DB_DSN` is read from the chart-managed Secret's `db-dsn` key, **not** a ConfigMap; chart upgrades remove the old ConfigMap field. Protect the GitOps values and Helm release records too: a Secret reference in the Pod does not erase credentials supplied as inline values upstream.
 
 ## Usage Examples
 
@@ -329,6 +335,27 @@ Phoenix gates the sidebar entries and the `GET /api/extensions` catalog behind t
 per-user **View extensions** capability (`Settings → Users → Access`; admins always
 see extensions). The iframe launches through `GET /api/extensions/:id/frame`
 (same gates), which redirects into the plugin path.
+
+Set `extensions[].api.enabled: true` only for a receiver that validates Phoenix
+identity tokens. Phoenix derives its destination from the chart's Service name,
+release namespace, extension port and base path. A gateway-enabled extension
+receives `PHOENIX_IDENTITY_SECRET` and its own `PHOENIX_EXTENSION_ID`.
+The Phoenix API or all-in-one container receives the same key through
+`PHOENIX_EXT_IDENTITY_<ID>` (uppercase, hyphens converted to underscores).
+Keep independent keys per extension. The worker and split web workloads have
+no signing-key references. With NetworkPolicy enabled, a nonstandard gateway
+port is opened only from Phoenix API pods to that extension's pods.
+
+**Key management and rotation.** Helm CLI generates a random 48-character
+key on first install and retains the existing Secret key on upgrade. Supply
+a versioned `identityExistingSecret` when rendering offline, including Argo CD,
+because Helm's `lookup` has no cluster connection there. Each external key
+must contain at least 32 bytes. Rotating an explicit `identitySecret`, or
+changing the external Secret name or key, rolls the API and the affected
+extension. If you update an external Secret's bytes in place, restart both
+Deployments to reload their environment. Allow for a brief authentication
+failure while the two workloads switch keys. Keep independent values for
+browser launch tickets and programmatic identity tokens.
 
 Phoenix never puts an extension credential in the `/frame` redirect. The retired
 `extensions[].uiToken` field is rejected because a durable shared secret in a

@@ -355,6 +355,7 @@ func NewRouter(
 		e.GET("/api/extensions/:id/frame", extensionHandlers.Frame, middleware.BearerOrSessionCookie(authSvc))
 		e.POST("/api/extensions/:id/launch-ticket", extensionHandlers.IssueTicket, middleware.AuthMiddleware(authSvc))
 		e.POST("/api/internal/extension-launch/v1/redeem", extensionHandlers.RedeemTicket)
+		registerExtensionGateway(e, extensionHandlers, authSvc, apiKeyRepo, opts.RateLimit.RedisURL)
 	}
 
 	// Monitor routes (protected with auth middleware). Three different gates,

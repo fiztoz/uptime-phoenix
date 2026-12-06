@@ -512,9 +512,11 @@ func TestExtensionView_JSONTagsSnakeCase(t *testing.T) {
 		"Path":  "path",
 		"Icon":  "icon",
 		"Level": "level",
+		"API":   "api",
+		"MCP":   "mcp",
 	}
 	if typ.NumField() != len(want) {
-		t.Fatalf("ExtensionView has %d fields; want only id, title, path, icon, level", typ.NumField())
+		t.Fatalf("ExtensionView has %d fields; want only the approved public catalog fields", typ.NumField())
 	}
 	for i := 0; i < typ.NumField(); i++ {
 		f := typ.Field(i)
@@ -526,5 +528,19 @@ func TestExtensionView_JSONTagsSnakeCase(t *testing.T) {
 		if name == "" || name != strings.ToLower(name) || strings.ContainsAny(name, "ABCDEFGHIJKLMNOPQRSTUVWXYZ") {
 			t.Errorf("field %s json name %q is not snake_case", f.Name, name)
 		}
+	}
+}
+
+func TestExtensionGatewayRegistrationPublicFields(t *testing.T) {
+	t.Setenv("PHOENIX_EXT_IDENTITY_STORAGE", "short")
+	const raw = `[{"id":"storage","path":"/storage","title":"Storage","api":true,"mcp":"/untrusted","gateway":{"service":"ecs","namespace":"production","port":8080,"mcpPath":"/mcp"}}]`
+	list := decodeExtensionList(t, serveExtensions(t, raw))
+	if len(list) != 1 || list[0].API || list[0].MCP != "" {
+		t.Fatalf("invalid API configuration must leave only dashboard discovery: %+v", list)
+	}
+	t.Setenv("PHOENIX_EXT_IDENTITY_STORAGE", "0123456789abcdef0123456789abcdef")
+	list = decodeExtensionList(t, serveExtensions(t, raw))
+	if len(list) != 1 || !list[0].API || list[0].MCP != "/api/extensions/storage/call/mcp" {
+		t.Fatalf("unexpected public API registration: %+v", list)
 	}
 }

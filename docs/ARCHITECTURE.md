@@ -1019,10 +1019,9 @@ func init() {
 
 ### K8s extensions hook (not a monitor type)
 
-Operator-registered sidebar tabs that iframe a same-host Ingress path. This is
-**not** a 14th checker and carries no plugin client or credentials.
+Operators can register a same-host dashboard, a programmatic API, or both. Each extension manages its own backend credentials.
 
-`PHOENIX_EXTENSIONS` is a JSON array of `{id, title, path, icon}`. Empty or unset
+`PHOENIX_EXTENSIONS` contains the deployed id, title, path, icon and optional private gateway coordinates. Empty or unset
 serves `GET /api/extensions` as `[]`. `AccessService.ExtensionLevels` returns
 the visible deployed entries and their effective `view`, `read` or `write` level.
 An exact grant overrides the wildcard. Admins implicitly hold `write` on all
@@ -1035,9 +1034,7 @@ Helm cannot extract files from a container. Helm-only keys (`image`,
 `secretName`, credentials) are never echoed. The chart loops `extensions[]`
 into a Deployment, Service, NetworkPolicy, and an Ingress Prefix path
 inserted before `/`. Default is off; Compose / single-binary / SQLite-laptop
-still boot and get an empty list. This gate controls Phoenix discovery and
-launching only — the extension's direct Ingress path is not proxied through
-Phoenix and must enforce its own authorization.
+still boot and get an empty list. The extension enforces authorization on direct Ingress traffic.
 
 Extension `path` values are clean same-origin paths without query strings,
 fragments, backslashes, or parent traversal. Both Helm validation and the
@@ -1050,6 +1047,10 @@ durable shared secret in a browser-visible URL remains usable after Phoenix
 access is revoked. Private extension paths must enforce their own user-aware
 authentication and authorization. Operators can enable a one-use, 60-second launch ticket for a compatible receiver.
 The [dashboard launch reference](reference/extension-launch-tickets.md) describes the HTTPS exchange, grant checks, receiver keys and five-minute dashboard session.
+
+For an entry with `api.enabled`, Phoenix exposes its versioned REST API and optional MCP endpoint at `/api/extensions/:id/call/*`. The gateway combines the live owner grant with the API key's extension scope. REST mutations require write access. A registered MCP endpoint accepts POST with a read identity because the receiver authorizes each tool. The scoped Phoenix session cookie works on GET and HEAD. Other methods require a header credential.
+
+The gateway opens a direct connection to the chart-selected Kubernetes Service and signs a new HS256 identity for that extension and user on each request. Only versioned API paths and the configured MCP endpoint are eligible. The gateway strips incoming credentials and upstream cookies, enforces body limits and timeouts, streams JSON and SSE responses, and logs the principal, method, route, status and elapsed time. With Redis configured, replicas share the per-user, per-extension budgets. The public catalog publishes `api` and the same-origin `mcp` endpoint. The signing secret stays in the registered extension and Phoenix API pods.
 
 ### Example: HTTP Checker
 

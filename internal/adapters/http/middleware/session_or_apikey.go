@@ -2,11 +2,12 @@ package middleware
 
 import (
 	"context"
-	"github.com/fiztoz/uptime-phoenix/internal/adapters/http/handlers"
-	"github.com/fiztoz/uptime-phoenix/internal/core/domain"
 	"net/http"
 	"strings"
 	"time"
+
+	"github.com/fiztoz/uptime-phoenix/internal/adapters/http/handlers"
+	"github.com/fiztoz/uptime-phoenix/internal/core/domain"
 
 	"github.com/labstack/echo/v4"
 

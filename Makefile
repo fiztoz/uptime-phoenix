@@ -346,6 +346,7 @@ helm-validate: ## Assert the MariaDB topology renders its workload and the guard
 	helm template uptime-phoenix charts/uptime-phoenix --set database.engine=mariadb --set mariadb.enabled=true --set mode=worker > /dev/null
 	@echo "==> extension-only image changes must not roll Phoenix or MariaDB"
 	@./scripts/helm-checksum-scope.sh
+	@python3 -B scripts/test-helm-extension-gateway.py
 	@echo "==> static extension launch credentials must be rejected"
 	@bash scripts/issue67-ext-token-checksum.sh
 	@python3 -B scripts/test-helm-extension-tickets.py

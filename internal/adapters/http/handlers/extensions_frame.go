@@ -4,8 +4,9 @@ import (
 	"net/http"
 	"strings"
 
-	"github.com/fiztoz/uptime-phoenix/internal/core/domain"
 	"github.com/labstack/echo/v4"
+
+	"github.com/fiztoz/uptime-phoenix/internal/core/domain"
 )
 
 // Frame handles GET /api/extensions/:id/frame. It is the iframe launch point:
