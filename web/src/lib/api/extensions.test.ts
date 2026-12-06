@@ -125,16 +125,16 @@ describe("normalizeExtensions", () => {
 
 describe("dashboard launch tickets", () => {
   const raw = { id: "kafka", title: "Kafka", path: "/kafka" };
-  const extension = normalizeExtension({ ...raw, launchMode: "ticket-v1" })!;
+  const extension = normalizeExtension({ ...raw, launch_mode: "ticket-v1" })!;
   const ticket = "A".repeat(43);
   test("only enables an explicit known ticket mode for a canonical base", () => {
     expect(extension.launchMode).toEqual("ticket-v1");
     expect(
-      normalizeExtension({ ...raw, launchMode: "ingress" })?.launchMode,
+      normalizeExtension({ ...raw, launch_mode: "ingress" })?.launchMode,
     ).toBeUndefined();
-    expect(normalizeExtension({ ...raw, launchMode: "other" })).toBeNull();
+    expect(normalizeExtension({ ...raw, launch_mode: "other" })).toBeNull();
     expect(
-      normalizeExtension({ ...raw, launchMode: "ticket-v1", path: "/kafka/" }),
+      normalizeExtension({ ...raw, launch_mode: "ticket-v1", path: "/kafka/" }),
     ).toBeNull();
   });
   test("requires the action registered by this extension", () => {
