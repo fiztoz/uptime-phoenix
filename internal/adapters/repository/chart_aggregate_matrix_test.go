@@ -106,6 +106,24 @@ func runChartAggregateEquivalenceContract(t *testing.T, repos repositorySet) {
 		t.Fatalf("limited runs = %+v; want the newest three %+v", limited, runs[len(runs)-3:])
 	}
 
+	// The same stored UTC wall-clock rows must be selected when the caller
+	// supplies explicit offsets, including on a non-UTC MariaDB session.
+	offset := time.FixedZone("UTC-05", -5*60*60)
+	window, err := repos.heartbeats.(ports.AbsoluteHeartbeatChartReader).AbsoluteHeartbeatChart(ctx, monitor.ID, from.In(offset), to.In(offset), time.Hour, 3)
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantBuckets := services.BucketHeartbeats(rows, time.Hour)
+	wantBuckets[0].Time = from // The first hour is partial.
+	if len(window.Buckets) != len(wantBuckets) || !reflect.DeepEqual(window.Runs, limited) || !window.RunsTruncated {
+		t.Fatalf("absolute chart buckets=%d, runs=%v, truncated=%v", len(window.Buckets), window.Runs, window.RunsTruncated)
+	}
+	for i, b := range window.Buckets {
+		want := wantBuckets[i]
+		if !b.Start.Equal(want.Time) || b.MinPing != want.Min || b.MaxPing != want.Max || float64(b.PingSum)/float64(b.PingCount) != want.Avg {
+			t.Fatalf("absolute bucket %d = %+v, want %+v", i, b, want)
+		}
+	}
 	// An empty window is an empty result, not ErrNotFound.
 	empty, err := reader.ListLatencyBuckets(ctx, monitor.ID, to.Add(time.Hour), to.Add(2*time.Hour), 15*time.Minute)
 	if err != nil || len(empty) != 0 {

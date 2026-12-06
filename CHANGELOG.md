@@ -11,6 +11,12 @@ at the bottom.
 
 ## [Unreleased]
 
+### Added
+
+- Monitor response-time charts accept a fixed date and time range of up to
+  30 days in browser time or UTC. Shared links retain the selected interval
+  and region, and the chart shows how much history is available (#264).
+
 ### Fixed
 
 - Hub-local regional webhook pages and escalations now include the stored

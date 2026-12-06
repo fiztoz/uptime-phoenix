@@ -106,12 +106,16 @@ func (h *MonitorRegionalHandlers) GetHistoryChart(c echo.Context) error {
 	if probeID == "" {
 		return regionalError(c, http.StatusBadRequest, "invalid_probe_id", "invalid probe id")
 	}
-	hours := parseHeartbeatHours(c)
-	from, to := heartbeatWindow(hours)
-	// Bound rendered intervals, rather than truncating the raw samples used
-	// for all buckets to the last 2,000 observations.
+	window, err := parseChartWindow(c)
+	if err != nil {
+		return regionalError(c, http.StatusBadRequest, "invalid_chart_window", err.Error())
+	}
 	const maxRegionalChartRuns = 2000
-	chart, err := h.svc.RegionalChart(c.Request().Context(), userID, id, probeID, from, to, services.BucketDurationForRange(hours), maxRegionalChartRuns)
+	read := h.svc.RegionalChart
+	if window.absolute {
+		read = h.svc.AbsoluteRegionalChart
+	}
+	chart, err := read(c.Request().Context(), userID, id, probeID, window.from, window.to, window.width, maxRegionalChartRuns)
 	if err != nil {
 		return regionalHistoryError(c, err)
 	}

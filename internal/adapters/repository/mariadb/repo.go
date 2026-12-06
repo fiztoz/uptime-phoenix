@@ -870,6 +870,11 @@ func (r *HeartbeatRepo) ListStatusRuns(ctx context.Context, monitorID int64, fro
 	return out, translateError(err)
 }
 
+func (r *HeartbeatRepo) AbsoluteHeartbeatChart(ctx context.Context, monitorID int64, from, to time.Time, width time.Duration, limit int) (ports.ChartWindow, error) {
+	chart, err := repository.AbsoluteMeasuredChart(ctx, r.db, monitorID, "", from, to, width, limit)
+	return chart, translateError(err)
+}
+
 func (r *HeartbeatRepo) DeleteByMonitor(ctx context.Context, monitorID int64) error {
 	_, err := r.db.NewDelete().Model((*repository.HeartbeatModel)(nil)).
 		Where("monitor_id = ?", monitorID).

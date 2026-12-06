@@ -1,6 +1,13 @@
 <script lang="ts">
   import { page } from "$app/state";
   import {
+    readChartRange,
+    writeChartRange,
+    rangeKey,
+    type ChartRange,
+    type ChartZone,
+  } from "#lib/chart-range.js";
+  import {
     realtime,
     type Heartbeat as WsHeartbeat,
   } from "#lib/stores/ws.svelte.js";
@@ -117,18 +124,28 @@
   let chartKey: string | null = null;
   let statsRequestGeneration = 0;
   let conditionClock = $state(Date.now());
-  let chartHours = $state(24);
+  const chartUrl = $derived(page.shallow?.url ?? page.url);
+  const chartRange = $derived(readChartRange(chartUrl.searchParams));
+  const chartZone = $derived<ChartZone>(
+    chartUrl.searchParams.get("tz") === "utc" ? "utc" : "local",
+  );
+  const chartSource = $derived(chartUrl.searchParams.get("source"));
   let chartLoading = $state(false);
   let chartRequestGeneration = 0;
   let pendingChartKey: string | null = null;
   let chartRefreshQueued = false;
   /** Regional members for the latency-selection picker (empty for local-only). */
-  let regionProbes = $state<MonitorProbeAssignmentView[]>([]);
-  let selectedProbeId = $state<string | null>(null);
+  let assignments = $state<{ id: number; rows: MonitorProbeAssignmentView[] } | null>(null);
+  const regionProbes = $derived(assignments?.id === monitorId ? assignments.rows : []);
+  const selectedProbeId = $derived(
+    chartSource === "all" ? null : chartSource || defaultCheckProbe(regionProbes),
+  );
+  const chartRequestKey = $derived(
+    JSON.stringify([monitorId, selectedProbeId, rangeKey(chartRange)]),
+  );
   let regionalChecks = $state<Heartbeat[]>([]);
   let regionalChecksError = $state(false);
   let regionalChecksClearedAt = $state<string | null>(null);
-  let selectionInitialized = false;
   let assignmentRequestGeneration = 0;
   let checksRequestGeneration = 0;
   let regionalChecksVersion = 0;
@@ -211,14 +228,12 @@
       pendingHistory = null;
       pendingLiveBeats = null;
       historyRefreshQueued = false;
-      selectedProbeId = null;
-      selectionInitialized = false;
       regionalChecks = [];
       regionalChecksError = false;
       regionalChecksClearedAt = null;
       checksRequestGeneration += 1;
       assignmentRequestGeneration += 1;
-      regionProbes = [];
+      assignments = null;
       chartRequestGeneration += 1;
       historyRequestGeneration += 1;
       statsRequestGeneration += 1;
@@ -245,10 +260,10 @@
   // arrived while that snapshot was in flight.
   let chartTimer: ReturnType<typeof setTimeout> | undefined;
   function scheduleChart() {
-    if (chartTimer) return;
+    if (chartTimer || !chartRange || !("hours" in chartRange)) return;
     chartTimer = setTimeout(() => {
       chartTimer = undefined;
-      void loadChartData(chartHours, true);
+      void loadChartData(true);
     }, 2000);
   }
 
@@ -321,7 +336,7 @@
         void loadRegionProbes();
         void refreshOverallHistory(true);
         void loadStats();
-        void loadChartData(chartHours, true);
+        void loadChartData(true);
       }
       regionConnectionEpoch = epoch;
     });
@@ -332,8 +347,8 @@
     const timer = setInterval(() => {
       if (document.hidden || id !== monitorId) return;
       if (selectedProbeId) void loadRegionalChecks();
-      if (!realtime.isConnected && !pendingChartKey)
-        void loadChartData(chartHours);
+      if (chartRange && "hours" in chartRange && !realtime.isConnected && !pendingChartKey)
+        void loadChartData();
     }, 30_000);
     return () => clearInterval(timer);
   });
@@ -537,7 +552,7 @@
   /** Retry every observability request; each clears its own error on success. */
   function retryObservability() {
     void refreshOverallHistory();
-    void loadChartData(chartHours);
+    void loadChartData();
     void loadStats();
   }
 
@@ -549,10 +564,25 @@
     ]);
   }
 
-  async function loadChartData(hours: number, reconcile = false) {
-    chartHours = hours;
+  $effect(() => {
+    void chartRequestKey;
+    untrack(() => void loadChartData());
+  });
+
+  async function loadChartData(reconcile = false) {
+    const range = chartRange;
+    if (reconcile && (!range || !("hours" in range))) return;
     const id = monitorId;
-    const key = `${id}:${selectedProbeId ?? "overall"}:${hours}`;
+    const key = chartRequestKey;
+    if (!range) {
+      chartRequestGeneration++;
+      pendingChartKey = null;
+      chartLoading = false;
+      chartData = null;
+      chartError = false;
+      chartKey = null;
+      return;
+    }
     if (pendingChartKey === key) {
       chartRefreshQueued ||= reconcile;
       return;
@@ -569,18 +599,18 @@
     // endpoint; the overall stream carries no measured latency.
     const result = await settle<ChartPayload>(
       selectedProbeId
-        ? regionalApi.chart(monitorId, selectedProbeId, hours).then((c) => ({
+        ? regionalApi.chart(id, selectedProbeId, range).then((c) => ({
             ...c,
             scope: "regional" as const,
             latency_available: true,
           }))
-        : heartbeatsApi.chart(monitorId, hours),
+        : heartbeatsApi.chart(id, range),
     );
-    if (generation !== chartRequestGeneration || id !== monitorId) return;
+    if (generation !== chartRequestGeneration || key !== chartRequestKey) return;
     pendingChartKey = null;
     applyChart(result, key);
     chartLoading = false;
-    if (chartRefreshQueued) void loadChartData(hours);
+    if (chartRefreshQueued) void loadChartData();
   }
 
   /**
@@ -600,39 +630,29 @@
   }
 
   function handleRegionChange(probeId: string) {
-    selectedProbeId = probeId === "all" ? null : probeId;
-    selectionInitialized = true;
-    regionalChecks = [];
-    regionalChecksError = false;
-    checksRequestGeneration += 1;
-    void loadRegionalChecks();
-    void loadChartData(chartHours);
+    const url = new URL(chartUrl.href);
+    url.searchParams.set("source", probeId);
+    if (url.href !== chartUrl.href)
+      void goto(url, { shallow: true, state: page.state });
   }
+
+  $effect(() => {
+    void monitorId;
+    const probe = selectedProbeId;
+    untrack(() => {
+      regionalChecks = [];
+      regionalChecksError = false;
+      checksRequestGeneration++;
+      if (probe) void loadRegionalChecks();
+    });
+  });
 
   async function loadRegionProbes() {
     const id = monitorId;
     const generation = ++assignmentRequestGeneration;
-    // 503 (probes disabled) or a hidden monitor simply leaves the picker out.
-    const assignments = await regionalApi.assignments(id).catch(() => null);
+    const result = await regionalApi.assignments(id).catch(() => null);
     if (generation !== assignmentRequestGeneration || id !== monitorId) return;
-    if (assignments) {
-      regionProbes = assignments.assignments;
-      if (
-        !selectionInitialized ||
-        (selectedProbeId &&
-          !regionProbes.some((probe) => probe.probe_id === selectedProbeId))
-      ) {
-        const previous = selectedProbeId;
-        selectedProbeId = defaultCheckProbe(regionProbes);
-        selectionInitialized = true;
-        regionalChecks = [];
-        checksRequestGeneration += 1;
-        void loadRegionalChecks();
-        if (previous !== selectedProbeId) void loadChartData(chartHours);
-      } else if (selectedProbeId) {
-        void loadRegionalChecks();
-      }
-    }
+    if (result) assignments = { id, rows: result.assignments };
   }
 
   async function loadRegionalChecks() {
@@ -691,7 +711,6 @@
       });
     void loadStats();
     void refreshOverallHistory();
-    void loadChartData(chartHours);
     void loadNotifications();
     void settle(tagsApi.listForMonitor(id)).then((tags) => {
       if (current() && tags.ok) assignedTags = tags.value;
@@ -729,8 +748,13 @@
     if (available.ok) allNotifications = available.value;
   }
 
-  async function handleChartRangeChange(hours: number) {
-    await loadChartData(hours);
+  function handleChartRangeChange(range: ChartRange, zone: ChartZone) {
+    const url = new URL(chartUrl.href);
+    writeChartRange(url, range, zone);
+    // A link always identifies the source that was displayed when shared.
+    url.searchParams.set("source", selectedProbeId ?? "all");
+    if (url.href !== chartUrl.href)
+      void goto(url, { shallow: true, state: page.state });
   }
 
   async function assignNotification() {
@@ -893,7 +917,9 @@
     try {
       const cloned = await monitorsApi.clone(monitorId);
       toast.success(m.monitor_detail_page_cloned_toast({ name: cloned.name }));
-      goto(`/monitors/${cloned.id}`);
+      const url = new URL(`/monitors/${cloned.id}`, chartUrl.href);
+      if (chartRange) writeChartRange(url, chartRange, chartZone);
+      void goto(url);
     } catch (e: any) {
       toast.error(e?.message || m.monitor_detail_page_clone_failed());
     } finally {
@@ -1223,7 +1249,7 @@
       </div>
     </div>
 
-    {#if hasRemoteRegions}
+    {#if hasRemoteRegions || selectedProbeId}
       <div class="flex items-center gap-3">
         <span class="text-sm text-muted-foreground"
           >{m.monitor_detail_region_label()}</span
@@ -1232,6 +1258,8 @@
           <Select
             options={[
               { value: "all", label: m.monitor_detail_region_all() },
+              ...(selectedProbeId && !regionProbes.some((row) => row.probe_id === selectedProbeId)
+                ? [{ value: selectedProbeId, label: selectedProbeId }] : []),
               ...regionProbes.map((probe) => ({
                 value: probe.probe_id,
                 label: probe.name || probe.probe_id,
@@ -1356,11 +1384,12 @@
     <!-- Response time chart -->
     <ResponseTimeChart
       chart={chartData}
-      selectedHours={chartHours}
+      range={chartRange}
+      zone={chartZone}
       onRangeChange={handleChartRangeChange}
       loading={chartLoading}
-      loadError={chartError ? m.monitor_detail_chart_load_failed() : null}
-      onRetry={() => void loadChartData(chartHours)}
+      loadError={!chartRange ? m.chart_link_invalid() : chartError ? m.monitor_detail_chart_load_failed() : null}
+      onRetry={chartRange ? () => void loadChartData() : undefined}
     ></ResponseTimeChart>
 
     <!-- Status history table (clearing destroys data: admin-only, like the API) -->

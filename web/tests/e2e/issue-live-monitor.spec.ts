@@ -706,3 +706,162 @@ test("late local observations refresh aggregates without rolling back current he
   await expect(page.getByTestId("monitor-status-pill")).toContainText("Down");
   await expect(current).toContainText("42ms");
 });
+
+test.describe("absolute chart windows (#264)", () => {
+  test.use({ timezoneId: "America/New_York" });
+
+  test("keyboard selection, DST, frozen live updates and shared source survive navigation", async ({
+    page,
+  }) => {
+    await loginViaUI(page);
+    const monitor = await createHttpMonitorViaApi(
+      page,
+      await authToken(page),
+      uniqueName("absolute-range"),
+    );
+    const live = mockLiveSocket(page, () => [liveMonitorRow(monitor, "up")]);
+    const base = `**/api/monitors/${monitor.id}`;
+    await page.route(base + "/probes", (route) =>
+      route.fulfill({
+        json: {
+          assignments: [
+            { probe_id: "east", name: "East" },
+            { probe_id: "west", name: "West" },
+          ],
+        },
+      }),
+    );
+    const requested: URL[] = [];
+    const heldWest = Promise.withResolvers<void>();
+    const requestedWest = Promise.withResolvers<void>();
+    await page.route(base + "/**/chart?*", async (route) => {
+      const url = new URL(route.request().url());
+      requested.push(url);
+      if (url.pathname.includes("/probes/west/")) {
+        requestedWest.resolve();
+        await heldWest.promise;
+      }
+      const value = url.pathname.includes("/probes/east/") ? 44 : 20;
+      const time = "2025-03-09T17:00:00.000Z";
+      return route.fulfill({
+        json: {
+          buckets: [{ time, min: value, avg: value, max: value }],
+          downtime_intervals: [],
+          unknown_intervals: [],
+          coverage: { first_at: time, last_at: time },
+        },
+      });
+    });
+    await page.goto(`${BASE_URL}/monitors/${monitor.id}`);
+    const selector = page.getByLabel("Chart time range");
+    await selector.focus();
+    await page.keyboard.press("Enter");
+    await page.keyboard.press("End");
+    await page.keyboard.press("Enter");
+    const from = page.getByLabel("From", { exact: true });
+    const to = page.getByLabel("To (exclusive)", { exact: true });
+    await from.fill("2025-03-09T02:30");
+    await to.fill("2025-03-10T00:00");
+    await page.getByRole("button", { name: "Apply range" }).focus();
+    await page.keyboard.press("Enter");
+    await expect(
+      page.getByRole("alert").filter({ hasText: "skipped or repeated" }),
+    ).toBeVisible();
+    await from.fill("2025-03-09T00:00");
+    await page.getByRole("button", { name: "Apply range" }).click();
+    const expectedFrom = "2025-03-09T05:00:00.000Z",
+      expectedTo = "2025-03-10T04:00:00.000Z";
+    await expect(page.getByTestId("chart-coverage")).toContainText(
+      "Selected range: 20–20 ms",
+    );
+    await expect
+      .poll(() => requested.at(-1)?.searchParams.get("from"))
+      .toBe(expectedFrom);
+    expect(requested.at(-1)?.searchParams.get("to")).toBe(expectedTo);
+    expect(requested.at(-1)?.searchParams.has("hours")).toBe(false);
+    expect(new URL(page.url()).searchParams.get("source")).toBe("all");
+    const before = requested.length;
+    live.send("monitor.health", {
+      monitor_id: monitor.id,
+      overall_status: "up",
+    });
+    await page.waitForTimeout(2300); // Longer than the live chart's 2s debounce.
+    expect(requested).toHaveLength(before);
+
+    await page.getByLabel("Display timezone").selectOption("utc");
+    await page.getByRole("button", { name: "Apply range" }).click();
+    await expect(page.getByTestId("chart-coverage")).toContainText(
+      "17:00:00 UTC",
+    );
+    expect(requested).toHaveLength(before); // Changing display zone does not refetch data.
+    const region = page.getByLabel("Region", { exact: true });
+    await region.click();
+    await page.getByRole("option", { name: "West", exact: true }).click();
+    await requestedWest.promise;
+    try {
+      await region.click();
+      await page.getByRole("option", { name: "East", exact: true }).click();
+      await expect(page.getByTestId("chart-coverage")).toContainText(
+        "44–44 ms",
+      );
+    } finally {
+      const stale = page.waitForResponse((r) =>
+        r.url().includes("/probes/west/heartbeats/chart?"),
+      );
+      heldWest.resolve();
+      await (await stale).finished();
+    }
+    await expect(page.getByTestId("chart-coverage")).toContainText("44–44 ms");
+    await expect(page.getByTestId("chart-coverage")).toContainText(
+      "Part of the selected interval has no retained history.",
+    );
+    const shared = new URL(page.url());
+    expect(shared.searchParams.get("source")).toBe("east");
+    expect(shared.searchParams.get("from")).toBe(expectedFrom);
+    expect(shared.searchParams.get("tz")).toBe("utc");
+    await page.reload();
+    await expect(page.getByTestId("chart-coverage")).toContainText("44–44 ms");
+    await selector.click();
+    await page.getByRole("option", { name: "1h", exact: true }).click();
+    await expect(page.getByTestId("chart-coverage")).toHaveCount(0);
+    await page.goBack();
+    await expect(page.getByTestId("chart-coverage")).toContainText("44–44 ms");
+    expect(page.url()).toBe(shared.href);
+    await page.goForward();
+    await expect(page.getByTestId("chart-coverage")).toHaveCount(0);
+    expect(new URL(page.url()).searchParams.get("hours")).toBe("1");
+  });
+
+  test("real empty history, invalid shared links and repeated-hour timezone changes", async ({
+    page,
+  }) => {
+    await loginViaUI(page);
+    const monitor = await createHttpMonitorViaApi(
+      page,
+      await authToken(page),
+      uniqueName("historical-empty"),
+    );
+    const url = new URL(`${BASE_URL}/monitors/${monitor.id}`);
+    const from = "2025-11-02T06:30:00.000Z";
+    const to = "2025-11-03T00:00:00.000Z";
+    url.searchParams.set("from", from);
+    url.searchParams.set("to", to);
+    await page.goto(url.href);
+    await expect(page.getByTestId("chart-coverage")).toHaveText(
+      "No retained history is available in this interval.",
+    );
+    await page.getByLabel("Display timezone").selectOption("utc");
+    await page.getByRole("button", { name: "Apply range" }).click();
+    await expect
+      .poll(() => new URL(page.url()).searchParams.get("tz"))
+      .toBe("utc");
+    expect(new URL(page.url()).searchParams.get("from")).toBe(from);
+    expect(new URL(page.url()).searchParams.get("to")).toBe(to);
+    url.searchParams.set("to", from);
+    await page.goto(url.href);
+    await expect(
+      page.getByText("This link has an invalid time range.", { exact: false }),
+    ).toBeVisible();
+    await expect(page.getByTestId("chart-coverage")).toHaveCount(0);
+  });
+});

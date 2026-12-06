@@ -545,6 +545,34 @@ Fleet routes require an authenticated admin; follow the established session-or-w
 | `POST /api/monitors/:id/probe-alerts/:alert_id/ack` | Existing authenticated monitor-visibility acknowledgement authority (no new capability flag); returns 202 command receipt pending remote application |
 | `GET /api/monitors/:id/probe-alerts/:alert_id/ack/:command_id` | Command receipt for its requester or admin with current monitor visibility |
 
+Authenticated charts at `/api/monitors/:id/heartbeats/chart` and
+`/api/monitors/:id/probes/:probe_id/heartbeats/chart` accept either the
+rolling `hours` parameter or a pair of absolute `from` and `to` RFC3339
+timestamps. Supply UTC `Z` or an explicit numeric offset. The absolute
+window includes `from` and excludes `to`, covers at most 30 days, and may
+be any age. A missing bound, reversed or empty window, repeated bound, or
+combination with `hours` returns HTTP 400.
+
+Absolute responses report actual retained evidence in
+`coverage.first_at` and `coverage.last_at` as UTC timestamps. Measured
+charts include all statuses in these bounds, including checks without
+latency. Overall charts use the first and last covered instants of stored
+policy intervals, with the upper interval bound exclusive. The history
+projector can lag recent checks. Both fields are null for an empty window.
+The selected window stays fixed even when collection started later,
+history was cleared, or retention has removed older rows. Raw local
+heartbeat retention uses `HEARTBEAT_RETENTION_DAYS` (180 days by default).
+The recorded extent alone cannot distinguish those causes or prove
+continuous coverage between two samples.
+
+Latency buckets contain the minimum, mean and maximum positive ping. The
+first bucket is clipped to the requested start. Overall charts contain
+only policy downtime and unknown intervals. `coverage.runs_truncated`
+records whether more exact runs existed than the response could show.
+The newest 1,000 runs are returned for a local or overall chart, and the
+newest 2,000 for a selected probe. All retained measurements contribute
+to the latency buckets regardless of this cap.
+
 Manual enrollment uses the exact `probe_id`, `stream_id`, and certificate
 fingerprint emitted by probe initialization. The UI requires the source ID at
 registration. Omitted `probe_id` remains supported for older registration

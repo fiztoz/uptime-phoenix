@@ -155,22 +155,9 @@ func (s *MonitorRegionalService) OverallHistory(ctx context.Context, userID, mon
 		return nil, domain.ErrValidation
 	}
 	from, to = from.UTC(), to.UTC()
-	if err := s.health.denyIfHidden(ctx, userID, monitorID); err != nil {
-		return nil, err
-	}
-	// Decide the stream before reconstructing: a local-only monitor serves its
-	// measured rows and never reads the overall history, so a reconstruction
-	// failure must not fail its history request (GitHub #193).
-	monitor, set, err := s.health.loadMonitorAssignments(ctx, monitorID)
+	monitor, localOnly, err := s.historyScope(ctx, userID, monitorID)
 	if err != nil {
 		return nil, err
-	}
-	localOnly := true
-	for _, assignment := range set.Assignments {
-		if assignment.ProbeID != domain.LocalProbeID {
-			localOnly = false
-			break
-		}
 	}
 	if localOnly {
 		return &OverallHistoryResult{LocalOnly: true}, nil
@@ -201,6 +188,27 @@ func (s *MonitorRegionalService) OverallHistory(ctx context.Context, userID, mon
 		})
 	}
 	return &OverallHistoryResult{Rows: rows, Intervals: history.Intervals}, nil
+}
+
+func (s *MonitorRegionalService) historyScope(ctx context.Context, userID, monitorID int64) (*domain.Monitor, bool, error) {
+	if err := s.health.denyIfHidden(ctx, userID, monitorID); err != nil {
+		return nil, false, err
+	}
+	// Decide the stream before reconstructing: a local-only monitor serves its
+	// measured rows and never reads the overall history, so a reconstruction
+	// failure must not fail its history request (GitHub #193).
+	monitor, set, err := s.health.loadMonitorAssignments(ctx, monitorID)
+	if err != nil {
+		return nil, false, err
+	}
+	localOnly := true
+	for _, assignment := range set.Assignments {
+		if assignment.ProbeID != domain.LocalProbeID {
+			localOnly = false
+			break
+		}
+	}
+	return monitor, localOnly, nil
 }
 
 // probeRelated proves the monitor/probe relationship from the current desired

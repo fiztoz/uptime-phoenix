@@ -106,8 +106,13 @@ func TestM5HistoryAPI(t *testing.T) {
 				return rec
 			}
 
+			t.Run("AbsoluteWindows", func(t *testing.T) {
+				verifyAbsoluteHistoryAPI(t, r, repos, viewer, func(path string) *httptest.ResponseRecorder { return request(e, path, viewerToken) })
+			})
 			historyPath := fmt.Sprintf("/api/monitors/%d/probes/%s/heartbeats?order=asc", r.monitor, related)
-			for _, path := range []string{historyPath, fmt.Sprintf("/api/monitors/%d/probes/%s/heartbeats/chart", r.monitor, related)} {
+			chartPath := fmt.Sprintf("/api/monitors/%d/probes/%s/heartbeats/chart", r.monitor, related)
+			absoluteQuery := "?from=2026-03-01T00:00:00Z&to=2026-03-02T00:00:00Z"
+			for _, path := range []string{historyPath, chartPath, chartPath + absoluteQuery, fmt.Sprintf("/api/monitors/%d/heartbeats/chart", r.monitor) + absoluteQuery} {
 				if rec := request(e, path, ""); rec.Code != 401 {
 					t.Fatalf("missing authentication: %d %s", rec.Code, rec.Body.String())
 				}
@@ -116,7 +121,7 @@ func TestM5HistoryAPI(t *testing.T) {
 				}
 				if rec := request(e, path, outsiderToken); rec.Code != 404 {
 					t.Fatalf("ungranted monitor must read missing: %d %s", rec.Code, rec.Body.String())
-				} else if !strings.Contains(rec.Body.String(), "monitor_not_found") {
+				} else if strings.Contains(path, "/probes/") && !strings.Contains(rec.Body.String(), "monitor_not_found") {
 					t.Fatalf("ungranted monitor leaked a different answer: %s", rec.Body.String())
 				}
 			}
