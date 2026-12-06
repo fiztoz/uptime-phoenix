@@ -1045,7 +1045,8 @@ capability gates; the endpoint redirects only to `{path}` and never includes an
 extension credential. The retired Helm `uiToken` field is rejected because a
 durable shared secret in a browser-visible URL remains usable after Phoenix
 access is revoked. Private extension paths must enforce their own user-aware
-authentication and authorization.
+authentication and authorization. The [proposed ticket exchange](reference/extension-launch-tickets.md)
+records the wire contract awaiting Phoenix, Kafka and ECS agreement.
 
 ### Example: HTTP Checker
 
