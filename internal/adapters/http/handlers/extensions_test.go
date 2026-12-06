@@ -512,6 +512,8 @@ func TestExtensionView_JSONTagsSnakeCase(t *testing.T) {
 		"Path":  "path",
 		"Icon":  "icon",
 		"Level": "level",
+		"API":   "api",
+		"MCP":   "mcp",
 	}
 	if typ.NumField() != len(want) {
 		t.Fatalf("ExtensionView has %d fields; want only id, title, path, icon, level", typ.NumField())

@@ -2823,3 +2823,10 @@ func (r *OIDCIdentityRepo) Delete(ctx context.Context, id int64) error {
 	}
 	return nil
 }
+
+func (r *MonitorRepo) ListSummaries(ctx context.Context, f ports.MonitorFilter, status *domain.Status) ([]ports.MonitorSummary, error) {
+	return repository.ListMonitorSummaries(ctx, r.db, f, status)
+}
+func (r *HeartbeatRepo) HeartbeatCounts(ctx context.Context, id int64, from, to time.Time) (ports.HeartbeatCounts, error) {
+	return repository.CountHeartbeats(ctx, r.db, id, from, to)
+}

@@ -183,7 +183,19 @@ func (s *AggregateService) GetUptimePercent(ctx context.Context, monitorID int64
 		return &percent, nil
 	}
 
-	// Fallback: compute from raw heartbeats if no aggregates exist yet.
+	// Count stored checks in SQL on supported engines; existing in-memory
+	// repositories use the equivalent raw fallback.
+	if counter, ok := s.heartbeats.(ports.HeartbeatCountReader); ok {
+		c, err := counter.HeartbeatCounts(ctx, monitorID, from, to)
+		if err != nil {
+			return nil, err
+		}
+		if eligible := c.Total - c.Maintenance; eligible > 0 {
+			pct := (float64(c.Up) / float64(eligible)) * 100
+			return &pct, nil
+		}
+		return nil, nil
+	}
 	heartbeats, err := s.heartbeats.ListByMonitor(ctx, monitorID, from, to)
 	if err != nil {
 		return nil, fmt.Errorf("listing heartbeats for uptime: %w", err)

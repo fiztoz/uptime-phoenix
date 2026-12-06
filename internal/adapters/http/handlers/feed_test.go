@@ -450,3 +450,5 @@ func TestFeedCalendar_UnknownSlugNotFound(t *testing.T) {
 		t.Fatalf("status = %d", rec.Code)
 	}
 }
+
+func (feedFakeCronEval) StartsWithin(string, time.Time, time.Time, *time.Location) bool { return false }

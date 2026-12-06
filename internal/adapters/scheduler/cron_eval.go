@@ -15,6 +15,8 @@ func NewCronEvaluator() *CronEvaluator {
 	return &CronEvaluator{}
 }
 
+var maintenanceCronParser = cron.NewParser(cron.Minute | cron.Hour | cron.Dom | cron.Month | cron.Dow | cron.Descriptor)
+
 // IsWindowActive parses the cron expression and checks if now is within an
 // active half-open window [start, start+duration) after a scheduled start,
 // evaluated in loc. A nil loc is treated as UTC.
@@ -26,8 +28,7 @@ func (CronEvaluator) IsWindowActive(cronExpr string, durationMinutes int, now ti
 	if loc == nil {
 		loc = time.UTC
 	}
-	parser := cron.NewParser(cron.Minute | cron.Hour | cron.Dom | cron.Month | cron.Dow | cron.Descriptor)
-	sched, err := parser.Parse(cronExpr)
+	sched, err := maintenanceCronParser.Parse(cronExpr)
 	if err != nil {
 		return false
 	}
@@ -35,21 +36,43 @@ func (CronEvaluator) IsWindowActive(cronExpr string, durationMinutes int, now ti
 	// Evaluate in the window's location so wall-clock hours match the operator's intent.
 	nowLocal := now.In(loc)
 
-	// Walk backwards from now to find the most recent scheduled start.
-	// Use a bounded search (last 30 days in the same location).
-	searchStart := nowLocal.Add(-30 * 24 * time.Hour)
-	lastStart := searchStart
-	for {
-		next := sched.Next(lastStart)
-		if next.After(nowLocal) {
-			break
-		}
-		lastStart = next
-	}
-	if lastStart.IsZero() || lastStart.Equal(searchStart) {
+	// A window is active iff a start is in (now-duration,now]. Look up
+	// the first candidate directly, preserving the existing 30-day horizon.
+	if durationMinutes <= 0 {
 		return false
 	}
-	end := lastStart.Add(time.Duration(durationMinutes) * time.Minute)
-	// Half-open [start, end): inclusive start, exclusive end.
-	return !nowLocal.Before(lastStart) && nowLocal.Before(end)
+	duration := time.Duration(min(durationMinutes, 30*24*60)) * time.Minute
+	if interval, ok := sched.(cron.ConstantDelaySchedule); ok {
+		// Relative @every schedules use the historical evaluation anchor.
+		first := interval.Next(nowLocal.Add(-30 * 24 * time.Hour))
+		if first.After(nowLocal) {
+			return false
+		}
+		last := first.Add((nowLocal.Sub(first) / interval.Delay) * interval.Delay)
+		return nowLocal.Before(last.Add(duration))
+	}
+	next := sched.Next(nowLocal.Add(-duration))
+	return !next.IsZero() && !next.After(nowLocal)
+}
+
+// StartsWithin reports whether the next scheduled start falls in (now,until].
+func (CronEvaluator) StartsWithin(expr string, now, until time.Time, loc *time.Location) bool {
+	if loc == nil {
+		loc = time.UTC
+	}
+	sched, err := maintenanceCronParser.Parse(expr)
+	if err != nil || !until.After(now) {
+		return false
+	}
+	now = now.In(loc)
+	next := sched.Next(now)
+	if interval, ok := sched.(cron.ConstantDelaySchedule); ok {
+		// Preserve the same phase used by IsWindowActive for relative intervals.
+		first := interval.Next(now.Add(-30 * 24 * time.Hour))
+		next = first
+		if !first.After(now) {
+			next = first.Add((now.Sub(first)/interval.Delay + 1) * interval.Delay)
+		}
+	}
+	return !next.IsZero() && !next.After(until)
 }

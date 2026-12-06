@@ -92,3 +92,19 @@ func TestCronEvaluator_InvalidExpr(t *testing.T) {
 		t.Fatal("invalid cron must return false")
 	}
 }
+
+func TestMaintenanceCronBoundaries(t *testing.T) {
+	e := NewCronEvaluator()
+	now := time.Date(2026, 12, 1, 1, 0, 0, 0, time.UTC)
+	if !e.IsWindowActive("@every 3h", 1, now, nil) ||
+		e.StartsWithin("@every 3h", now, now.Add(time.Hour), nil) ||
+		!e.StartsWithin("@every 3h", now, now.Add(3*time.Hour), nil) {
+		t.Fatal("relative schedule must keep its current phase when listing future starts")
+	}
+	if e.StartsWithin("0 1 * * *", now, now.Add(time.Hour), nil) ||
+		!e.StartsWithin("0 2 * * *", now, now.Add(time.Hour), nil) ||
+		e.IsWindowActive("0 0 31 2 *", 20, now, nil) ||
+		e.StartsWithin("0 0 31 2 *", now, now.AddDate(2, 0, 0), nil) {
+		t.Fatal("cron boundaries or impossible schedule matched unexpectedly")
+	}
+}
