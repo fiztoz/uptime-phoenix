@@ -1,0 +1,33 @@
+{{- if .Values.networkPolicy.enabled }}
+{{- $targets := list -}}
+{{- range $ext := .Values.extensions | default list }}
+{{- $port := $ext.port | default 80 | int -}}
+{{- if and ($ext.api | default dict).enabled (ne $port 80) (ne $port 443) }}
+{{- $targets = append $targets $ext -}}
+{{- end }}
+{{- end }}
+{{- if $targets }}
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: {{ printf "%s-gw-egress" .Release.Name }}
+  labels:
+    {{- include "phoenix.labels" . | nindent 4 }}
+spec:
+  podSelector:
+    matchLabels:
+      {{- include "phoenix.selectorLabels" . | nindent 6 }}
+      uptime-phoenix.io/extension-gateway: "true"
+  policyTypes: [Egress]
+  egress:
+    {{- range $targets }}
+    - to:
+        - podSelector:
+            matchLabels:
+              {{- include "phoenix.extensionSelectorLabels" (dict "root" $ "id" .id) | nindent 14 }}
+      ports:
+        - protocol: TCP
+          port: {{ .port | int }}
+    {{- end }}
+{{- end }}
+{{- end }}

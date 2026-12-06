@@ -26,7 +26,13 @@ spec:
     metadata:
       labels:
         {{- include "phoenix.selectorLabels" . | nindent 8 }}
+        {{- if (include "phoenix.gatewayRotation" .Values.extensions | trim) }}
+        uptime-phoenix.io/extension-gateway: "true"
+        {{- end }}
       annotations:
+        {{- with (include "phoenix.gatewayRotation" .Values.extensions | trim) }}
+        checksum/extension-gateway: {{ . | sha256sum }}
+        {{- end }}
         {{- include "phoenix.configReloadAnnotations" . | nindent 8 }}
     spec:
       {{- with .Values.imagePullSecrets }}
@@ -81,6 +87,9 @@ spec:
                   name: {{ include "phoenix.fullname" . }}
                   key: totp-issuer
             {{- include "phoenix.envAppConfig" . | nindent 12 }}
+            {{- with (include "phoenix.gatewaySignerEnv" . | trim) }}
+            {{- . | nindent 12 }}
+            {{- end }}
             - name: HOST
               valueFrom:
                 configMapKeyRef:
