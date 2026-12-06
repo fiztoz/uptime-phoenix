@@ -742,6 +742,7 @@ func escalationAlertContext(monitor *domain.Monitor, alert *domain.Alert, policy
 		ProbeID:              domain.NormalizeProbeID(alert.ProbeID),
 		AssignmentGeneration: max(alert.AssignmentGeneration, 1),
 		DeliveryScope:        domain.IncidentScopeRegional,
+		SourceAlertID:        alert.SourceAlertID,
 		MonitorID:            monitor.ID,
 		MonitorName:          monitor.Name,
 		MonitorType:          monitor.Type,
