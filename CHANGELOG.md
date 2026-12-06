@@ -30,6 +30,10 @@ at the bottom.
   assignments change. Each claim rechecks eligibility before taking a lease.
   Local heartbeat recording avoids two MariaDB lock conflicts and briefly
   waits between attempts when another transaction changed its state (#256).
+- Concurrent probes can replay observations for the same monitor without
+  taking exclusive assignment locks or blocking unrelated local monitor
+  leases. After a telemetry write times out, the hub verifies the current
+  session and its durable progress before asking the probe to resend (#256).
 - The vulnerability gate checks the resolved `golang.org/x/crypto` version,
   including module replacements, against the existing minimum of v0.59.0 (#307).
 
