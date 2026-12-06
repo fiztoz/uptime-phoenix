@@ -871,6 +871,7 @@ Fail the render when extensions[] is incomplete, collides, or is not DNS-1123.
 {{- if empty $ext.image }}
 {{- fail (printf "extensions[%d].image is required" $i) }}
 {{- end }}
+{{- include "phoenix.validateLaunchTicket" (dict "root" $root "ext" $ext) -}}
 {{- $uiToken := $ext.uiToken | default "" | toString | trim -}}
 {{- if ne $uiToken "" }}
 {{- fail (printf "extensions[%d].uiToken is unsupported because durable browser launch credentials are unsafe; remove uiToken and enforce authorization at the extension ingress" $i) }}
@@ -909,11 +910,13 @@ Fail the render when extensions[] is incomplete, collides, or is not DNS-1123.
 {{- fail (printf "duplicate extensions path %q" $path) }}
 {{- end }}
 {{- $_ := set $paths $path true -}}
+{{- include "phoenix.validateExtensionGateway" (dict "root" $root "ext" $ext) }}
 {{- end }}
+{{- include "phoenix.validateGatewayKeys" . -}}
 {{- end }}
 
 {{/*
-Public catalogue JSON: [{id,title,path,icon}, …] only. Never image, extension
+Internal catalogue JSON: public sidebar fields and optional chart-owned gateway coordinates. Never image, extension
 credentials, or DB credentials. icon defaults to {path}/icon.svg — the plugin
 image must serve that file.
 Always validates extensions[] first so a bad values file fails the render.
@@ -928,6 +931,11 @@ Always validates extensions[] first so a bad values file fails the render.
 {{- $icon = printf "%s/icon.svg" (trimSuffix "/" $path) -}}
 {{- end }}
 {{- $entry := dict "id" (.id | toString) "title" (.title | toString) "path" $path "icon" $icon -}}
+{{- if eq (.launchMode | default "ingress") "ticket-v1" -}}{{- $_ := set $entry "launchMode" "ticket-v1" -}}{{- end -}}
+{{- $api := .api | default dict -}}
+{{- if $api.enabled }}
+{{- $_ := set $entry "gateway" (dict "service" (include "phoenix.extensionName" (dict "root" $ "id" .id)) "namespace" $.Release.Namespace "port" (.port | default 80 | int) "mcpPath" ($api.mcpPath | default "") "maxRequestBytes" ($api.maxRequestBytes | default 10485760 | int)) -}}
+{{- end }}
 {{- $catalog = append $catalog $entry -}}
 {{- end }}
 {{- $catalog | toJson -}}

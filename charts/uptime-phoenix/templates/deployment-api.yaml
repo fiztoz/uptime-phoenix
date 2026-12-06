@@ -18,7 +18,13 @@ spec:
       labels:
         {{- include "phoenix.selectorLabels" . | nindent 8 }}
         component: api
+        {{- if (include "phoenix.gatewayRotation" .Values.extensions | trim) }}
+        uptime-phoenix.io/extension-gateway: "true"
+        {{- end }}
       annotations:
+        {{- with (include "phoenix.gatewayRotation" .Values.extensions | trim) }}
+        checksum/extension-gateway: {{ . | sha256sum }}
+        {{- end }}
         {{- include "phoenix.configReloadAnnotations" . | nindent 8 }}
     spec:
       {{- with .Values.imagePullSecrets }}
@@ -107,6 +113,9 @@ spec:
               {{- end }}
             {{- end }}
             {{- include "phoenix.envAppConfig" . | nindent 12 }}
+            {{- with (include "phoenix.gatewaySignerEnv" . | trim) }}
+            {{- . | nindent 12 }}
+            {{- end }}
             {{- with .Values.config.env }}
             {{- toYaml . | nindent 12 }}
             {{- end }}
@@ -115,6 +124,7 @@ spec:
           volumeMounts:
             - name: tmp
               mountPath: /tmp
+            {{- include "phoenix.ticketHubMount" . | nindent 12 }}
             {{- include "phoenix.probeVolumeMounts" . | nindent 12 }}
             {{- if $installer.enabled }}
             {{- include "phoenix.probeInstallerMounts" . | nindent 12 }}
@@ -136,6 +146,7 @@ spec:
       volumes:
         - name: tmp
           emptyDir: {}
+        {{- include "phoenix.ticketHubVolume" . | nindent 8 }}
         {{- include "phoenix.probeVolumes" . | nindent 8 }}
         {{- if $installer.enabled }}
         {{- include "phoenix.probeInstallerVolumes" . | nindent 8 }}

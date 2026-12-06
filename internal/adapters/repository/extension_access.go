@@ -30,31 +30,11 @@ func readExtensionGrants(ctx context.Context, db bun.IDB, id int64) ([]domain.Ex
 	return out, err
 }
 
-// ReplaceExtensionGrants serializes all replacements on the user row. It locks
-// the actor at the same boundary so a demotion cannot race the authorization.
+// ReplaceExtensionGrants serializes all replacements on the user row. Authority
+// is re-checked inside the same transaction so a demotion cannot race it.
 func (s *ExtensionAccessStore) ReplaceExtensionGrants(ctx context.Context, actorID, userID int64, next []domain.ExtensionGrant, at time.Time) error {
 	return s.db.RunInTx(ctx, nil, func(ctx context.Context, tx bun.Tx) error {
-		// Ascending lock order also handles two administrators editing each other.
-		for _, id := range []int64{min(actorID, userID), max(actorID, userID)} {
-			if _, err := tx.ExecContext(ctx, "UPDATE users SET id=id WHERE id=?", id); err != nil {
-				return err
-			}
-			if actorID == userID {
-				break
-			}
-		}
-		var admin bool
-		if err := tx.NewRaw("SELECT active AND is_admin FROM users WHERE id=?", actorID).Scan(ctx, &admin); err != nil && !errors.Is(err, sql.ErrNoRows) {
-			return err
-		}
-		if !admin {
-			return domain.ErrUnauthorized
-		}
-		var target int64
-		if err := tx.NewRaw("SELECT id FROM users WHERE id=?", userID).Scan(ctx, &target); err != nil {
-			if errors.Is(err, sql.ErrNoRows) {
-				return ports.ErrNotFound
-			}
+		if err := authorizeExtensionMutation(ctx, tx, actorID, userID); err != nil {
 			return err
 		}
 		old, err := readExtensionGrants(ctx, tx, userID)
@@ -87,6 +67,77 @@ func (s *ExtensionAccessStore) ReplaceExtensionGrants(ctx context.Context, actor
 		_, err = tx.ExecContext(ctx, "UPDATE users SET can_view_extensions=? WHERE id=?", after["*"] == domain.ExtensionView, userID)
 		return err
 	})
+}
+
+// SetExtensionGrant changes exactly one exact grant on the same serialized
+// boundary as a bulk replacement, so it neither loses a concurrent edit nor
+// rewrites an unrelated grant's auditor or timestamp. An empty level revokes.
+func (s *ExtensionAccessStore) SetExtensionGrant(ctx context.Context, actorID, userID int64, extensionID string, level domain.ExtensionLevel, at time.Time) ([]domain.ExtensionGrant, error) {
+	var result []domain.ExtensionGrant
+	err := s.db.RunInTx(ctx, nil, func(ctx context.Context, tx bun.Tx) error {
+		if err := authorizeExtensionMutation(ctx, tx, actorID, userID); err != nil {
+			return err
+		}
+		grants, err := readExtensionGrants(ctx, tx, userID)
+		if err != nil {
+			return err
+		}
+		var current domain.ExtensionLevel
+		for _, g := range grants {
+			if g.ExtensionID == extensionID {
+				current = g.Level
+				break
+			}
+		}
+		// Re-applying the stored level is a true no-op: no audit row, and the
+		// original grantor and timestamp survive. The database CHECK constraint
+		// rejects an unknown level, which rolls the whole change back.
+		if current != level {
+			if err := writeExtensionChange(ctx, tx, userID, extensionID, current, level, actorID, at.UTC()); err != nil {
+				return err
+			}
+			if grants, err = readExtensionGrants(ctx, tx, userID); err != nil {
+				return err
+			}
+		}
+		result = grants
+		return nil
+	})
+	if err != nil {
+		return nil, err
+	}
+	return result, nil
+}
+
+// authorizeExtensionMutation re-checks live administrator authority inside the
+// transaction and requires the target row to exist. It first row-locks the actor
+// and the target: ascending lock order also handles two administrators editing
+// each other, and every grant mutation takes the same path so a single-grant
+// change and a bulk replacement cannot interleave.
+func authorizeExtensionMutation(ctx context.Context, tx bun.Tx, actorID, userID int64) error {
+	for _, id := range []int64{min(actorID, userID), max(actorID, userID)} {
+		if _, err := tx.ExecContext(ctx, "UPDATE users SET id=id WHERE id=?", id); err != nil {
+			return err
+		}
+		if actorID == userID {
+			break
+		}
+	}
+	var admin bool
+	if err := tx.NewRaw("SELECT active AND is_admin FROM users WHERE id=?", actorID).Scan(ctx, &admin); err != nil && !errors.Is(err, sql.ErrNoRows) {
+		return err
+	}
+	if !admin {
+		return domain.ErrUnauthorized
+	}
+	var target int64
+	if err := tx.NewRaw("SELECT id FROM users WHERE id=?", userID).Scan(ctx, &target); err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return ports.ErrNotFound
+		}
+		return err
+	}
+	return nil
 }
 
 func writeExtensionChange(ctx context.Context, tx bun.Tx, userID int64, id string, old, next domain.ExtensionLevel, actor int64, at time.Time) error {

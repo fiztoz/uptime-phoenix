@@ -1,3 +1,4 @@
+import type { ChartCoverage, ChartRange } from "#lib/chart-range.js";
 /**
  * M5 regional API client and TypeScript contracts.
  *
@@ -58,6 +59,7 @@ export interface RegionalChartPayload {
   buckets: Array<{ time: string; min: number; avg: number; max: number }>;
   downtime_intervals: Array<{ start: string; end: string }>;
   unknown_intervals: Array<{ start: string; end: string }>;
+  coverage?: ChartCoverage;
 }
 
 export interface RegionalHistoryOptions {
@@ -187,11 +189,11 @@ export const regionalApi = {
   chart(
     monitorId: number,
     probeId: string,
-    hours = 24,
+    range: ChartRange | number = 24,
   ): Promise<RegionalChartPayload> {
     return api.get(
       `/monitors/${monitorId}/probes/${encodeURIComponent(probeId)}/heartbeats/chart`,
-      { hours },
+      typeof range === "number" ? { hours: range } : range,
     );
   },
 };

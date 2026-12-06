@@ -48,6 +48,12 @@ func ProductionCSP(scriptHashes []string) string {
 	}, "; ")
 }
 
+// ExtensionLaunchIssuePath requires no-store even on authentication or rate-limit errors.
+const ExtensionLaunchIssuePath = "/api/extensions/:id/launch-ticket"
+
+// ExtensionLaunchRedeemPath is the receiver-only ticket redemption endpoint.
+const ExtensionLaunchRedeemPath = "/api/internal/extension-launch/v1/redeem"
+
 // SecurityHeaders sets common hardening headers on every response.
 func SecurityHeaders(cfg SecurityHeadersConfig) echo.MiddlewareFunc {
 	csp := devCSP
@@ -60,7 +66,13 @@ func SecurityHeaders(cfg SecurityHeadersConfig) echo.MiddlewareFunc {
 			h := c.Response().Header()
 			h.Set("X-Content-Type-Options", "nosniff")
 			h.Set("X-Frame-Options", "SAMEORIGIN")
-			h.Set("Referrer-Policy", "strict-origin-when-cross-origin")
+			switch c.Path() {
+			case ExtensionLaunchIssuePath, ExtensionLaunchRedeemPath:
+				h.Set("Referrer-Policy", "no-referrer")
+				h.Set("Cache-Control", "no-store")
+			default:
+				h.Set("Referrer-Policy", "strict-origin-when-cross-origin")
+			}
 			h.Set("Permissions-Policy", "camera=(), microphone=(), geolocation=()")
 			h.Set("Content-Security-Policy", csp)
 			return next(c)

@@ -169,6 +169,30 @@ func (s *AccessService) ReplaceExtensionAccess(ctx context.Context, actorID, use
 	return s.extensions.ReplaceExtensionGrants(ctx, actorID, userID, grants, time.Now().UTC())
 }
 
+// SetExtensionAccess sets or, with an empty level, revokes exactly one exact
+// grant. Every other grant keeps its stored level and grant attribution, so the
+// resulting set is returned instead of being reconstructed and replaced.
+func (s *AccessService) SetExtensionAccess(ctx context.Context, actorID, userID int64, extensionID string, level domain.ExtensionLevel) ([]domain.ExtensionGrant, error) {
+	if err := s.extensionAdmin(ctx, actorID); err != nil {
+		return nil, err
+	}
+	if s.extensions == nil {
+		return nil, fmt.Errorf("extension grants unavailable: %w", domain.ErrInternal)
+	}
+	// "*" is the legacy wildcard capability, not an exact grant: it is only
+	// changed through the capability and profile paths.
+	if !domain.ValidExtensionID(extensionID) {
+		return nil, fmt.Errorf("invalid extension id: %w", domain.ErrValidation)
+	}
+	if level != "" && !level.AtLeast(domain.ExtensionView) {
+		return nil, fmt.Errorf("invalid extension level: %w", domain.ErrValidation)
+	}
+	if userID <= 0 {
+		return nil, fmt.Errorf("invalid target user: %w", domain.ErrValidation)
+	}
+	return s.extensions.SetExtensionGrant(ctx, actorID, userID, extensionID, level, time.Now().UTC())
+}
+
 func updateUserWithAccess(ctx context.Context, users ports.UserRepository, u *domain.User, changeView, changeKeys bool) error {
 	if updater, ok := users.(ports.UserAccessUpdater); ok {
 		return updater.UpdateWithAccess(ctx, u, changeView, changeKeys)

@@ -61,11 +61,21 @@ func (s *MonitorStatsService) GetStats(ctx context.Context, monitorID int64) (*M
 	}
 
 	from24h := now.Add(-24 * time.Hour)
-	heartbeats, err := s.heartbeats.ListByMonitor(ctx, monitorID, from24h, now)
-	if err != nil {
-		return nil, fmt.Errorf("monitor stats: list heartbeats: %w", err)
+	if counter, ok := s.heartbeats.(ports.HeartbeatCountReader); ok {
+		counts, err := counter.HeartbeatCounts(ctx, monitorID, from24h, now)
+		if err != nil {
+			return nil, fmt.Errorf("monitor stats: count pings: %w", err)
+		}
+		if counts.PingCount > 0 {
+			stats.AvgPing24h = float64(counts.PingSum) / float64(counts.PingCount)
+		}
+	} else {
+		heartbeats, err := s.heartbeats.ListByMonitor(ctx, monitorID, from24h, now)
+		if err != nil {
+			return nil, fmt.Errorf("monitor stats: list heartbeats: %w", err)
+		}
+		stats.AvgPing24h = avgPing(heartbeats)
 	}
-	stats.AvgPing24h = avgPing(heartbeats)
 
 	uptime24h, err := s.aggregate.GetUptimePercent(ctx, monitorID, from24h, now)
 	if err != nil {

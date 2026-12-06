@@ -22,6 +22,8 @@ type CredentialRateLimitConfig struct {
 	// Scope namespaces the counters so two limiters (status-page access codes
 	// and sign-in, say) never share a budget. Empty keeps the original keys.
 	Scope string
+	// Key selects an authenticated principal and resource instead of the default IP and slug.
+	Key func(echo.Context) string
 	// Message is the 429 error text. Empty keeps the access-code wording.
 	Message string
 	// RefundSuccess gives an attempt back when the handler answers below 400,
@@ -73,7 +75,11 @@ func CredentialRateLimit(cfg CredentialRateLimitConfig) echo.MiddlewareFunc {
 
 	return func(next echo.HandlerFunc) echo.HandlerFunc {
 		return func(c echo.Context) error {
-			key := scope + c.RealIP() + ":" + c.Param("slug")
+			bucket := c.RealIP() + ":" + c.Param("slug")
+			if cfg.Key != nil {
+				bucket = cfg.Key(c)
+			}
+			key := scope + bucket
 			allowed := false
 			refund := func() { local.refund(key, time.Now().UTC()) }
 			if shared != nil {

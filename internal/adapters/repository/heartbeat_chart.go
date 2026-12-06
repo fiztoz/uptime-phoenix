@@ -39,6 +39,10 @@ func SQLiteChartBucketKey(width time.Duration) string {
 	return fmt.Sprintf("CAST(strftime('%%s', time) AS INTEGER) / %d", chartBucketSeconds(width))
 }
 
+func regionalSQLiteChartKey(width time.Duration) string {
+	return fmt.Sprintf("CAST(strftime('%%s', substr(time, 1, 19)) AS INTEGER) / %d", chartBucketSeconds(width))
+}
+
 func chartBucketSeconds(width time.Duration) int64 {
 	s := int64(width / time.Second)
 	if s < 1 {
@@ -86,7 +90,7 @@ func (r *RegionalCommitStore) AggregateRegionalChart(ctx context.Context, monito
 		if tx.Dialect().Name() == dialect.SQLite {
 			// strftime rounds fractional seconds to milliseconds, potentially
 			// moving xx:59.999999 to the next bucket. Observations store UTC.
-			key = fmt.Sprintf("CAST(strftime('%%s', substr(time, 1, 19)) AS INTEGER) / %d", chartBucketSeconds(width))
+			key = regionalSQLiteChartKey(width)
 		}
 		var err error
 		buckets, err = listChartBuckets(ctx, tx, samples, key, width)

@@ -68,6 +68,7 @@ type downtimeIntervalView struct {
 }
 
 type chartDataView struct {
+	Coverage          *chartCoverageView     `json:"coverage,omitempty"`
 	Buckets           []chartBucketView      `json:"buckets"`
 	DowntimeIntervals []downtimeIntervalView `json:"downtime_intervals"`
 	UnknownIntervals  []downtimeIntervalView `json:"unknown_intervals"`
@@ -79,6 +80,7 @@ type chartDataView struct {
 // stream the unqualified endpoints serve. Without it the endpoints keep
 // today's local measured behavior exactly.
 type overallHistoryReader interface {
+	AbsoluteOverallChart(context.Context, int64, int64, time.Time, time.Time, int) (*services.ChartData, error)
 	OverallHistory(context.Context, int64, int64, time.Time, time.Time) (*services.OverallHistoryResult, error)
 }
 
@@ -149,8 +151,29 @@ func (h *HeartbeatHandlers) GetChartData(c echo.Context) error {
 		return err
 	}
 
-	hours := parseHeartbeatHours(c)
-	from, to := heartbeatWindow(hours)
+	window, err := parseChartWindow(c)
+	if err != nil {
+		return badRequest(c, err.Error())
+	}
+	const chartIntervalMax = 1000
+	ctx := c.Request().Context()
+	if window.absolute {
+		if userID, ok := userIDFromContext(c); ok && h.overall != nil {
+			data, err := h.overall.AbsoluteOverallChart(ctx, userID, monitorID, window.from, window.to, chartIntervalMax)
+			if err != nil {
+				return mapMonitorError(c, err)
+			}
+			if data != nil {
+				return c.JSON(http.StatusOK, measuredChartView(*data, "overall"))
+			}
+		}
+		data, err := h.svc.AbsoluteChart(ctx, monitorID, window.from, window.to, window.width, chartIntervalMax)
+		if err != nil {
+			return mapMonitorError(c, err)
+		}
+		return c.JSON(http.StatusOK, measuredChartView(data, "local"))
+	}
+	from, to := window.from, window.to
 	if h.overall != nil {
 		if userID, ok := userIDFromContext(c); ok {
 			result, err := h.overall.OverallHistory(c.Request().Context(), userID, monitorID, from, to)
@@ -166,9 +189,8 @@ func (h *HeartbeatHandlers) GetChartData(c echo.Context) error {
 	// covers every labeled hour. The old guard kept only the newest 2000 raw
 	// beats — ~16.7 h of a 24 h range at 30 s (#195). The response is bounded
 	// instead by one row per bucket (<= 721 at 720 h) and chartIntervalMax.
-	const chartIntervalMax = 1000
 	data, err := h.svc.Chart(c.Request().Context(), monitorID, from, to,
-		services.BucketDurationForRange(hours), chartIntervalMax)
+		window.width, chartIntervalMax)
 	if err != nil {
 		return mapMonitorError(c, err)
 	}
@@ -182,11 +204,16 @@ func measuredChartView(data services.ChartData, scope string) chartDataView {
 		DowntimeIntervals: make([]downtimeIntervalView, 0, len(intervals)),
 		UnknownIntervals:  make([]downtimeIntervalView, 0, len(unknown)),
 		Scope:             scope,
-		LatencyAvailable:  true,
+		LatencyAvailable:  scope != "overall",
+	}
+	stamp := time.RFC3339
+	if data.Coverage != nil {
+		stamp = time.RFC3339Nano
+		view.Coverage = &chartCoverageView{FirstAt: coverageTime(data.Coverage.FirstAt), LastAt: coverageTime(data.Coverage.LastAt), RunsTruncated: data.Coverage.RunsTruncated}
 	}
 	for _, b := range buckets {
 		view.Buckets = append(view.Buckets, chartBucketView{
-			Time: b.Time.Format(time.RFC3339),
+			Time: b.Time.UTC().Format(stamp),
 			Min:  b.Min,
 			Avg:  b.Avg,
 			Max:  b.Max,
@@ -194,14 +221,14 @@ func measuredChartView(data services.ChartData, scope string) chartDataView {
 	}
 	for _, iv := range intervals {
 		view.DowntimeIntervals = append(view.DowntimeIntervals, downtimeIntervalView{
-			Start: iv.Start.Format(time.RFC3339),
-			End:   iv.End.Format(time.RFC3339),
+			Start: iv.Start.UTC().Format(stamp),
+			End:   iv.End.UTC().Format(stamp),
 		})
 	}
 	for _, iv := range unknown {
 		view.UnknownIntervals = append(view.UnknownIntervals, downtimeIntervalView{
-			Start: iv.Start.Format(time.RFC3339),
-			End:   iv.End.Format(time.RFC3339),
+			Start: iv.Start.UTC().Format(stamp),
+			End:   iv.End.UTC().Format(stamp),
 		})
 	}
 	return view

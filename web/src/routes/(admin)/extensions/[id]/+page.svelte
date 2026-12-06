@@ -11,11 +11,42 @@
 
 	let extensionId = $derived(page.params.id ?? '');
 	let extension = $derived(extensions.find((ext) => ext.id === extensionId) ?? null);
-	// Launch through the server-side redirect endpoint: it enforces the
-	// per-extension grant at load time.
-	let frameSrc = $derived(extension ? `/api/extensions/${extension.id}/frame` : '');
+	let frame = $state<HTMLIFrameElement>();
+	let frameName = $state('');
+	let failed = $state(false);
+	let attempt = $state(0);
+	let frameSrc = $derived(extension && extension.launchMode !== 'ticket-v1'
+		? `/api/extensions/${encodeURIComponent(extension.id)}/frame` : undefined);
+
+	$effect(() => {
+		const target = frame;
+		const item = extension;
+		const name = frameName;
+		// A retry always requests a new single-use ticket.
+		void attempt;
+		if (!target || !name || item?.launchMode !== 'ticket-v1') return;
+		const controller = new AbortController();
+		failed = false;
+		extensionsApi.issueTicket(item, controller.signal).then(({ action, ticket }) => {
+			if (controller.signal.aborted || !target.isConnected) return;
+			const form = document.createElement('form');
+			form.method = 'post';
+			form.action = action;
+			form.target = name;
+			form.hidden = true;
+			const field = document.createElement('input');
+			field.type = 'hidden';
+			field.name = 'ticket';
+			field.value = ticket;
+			form.append(field);
+			document.body.append(form);
+			try { form.submit(); } finally { form.remove(); }
+		}).catch(() => { if (!controller.signal.aborted) failed = true; });
+		return () => controller.abort();
+	});
 
 	onMount(async () => {
+		frameName = `phoenix-extension-${crypto.randomUUID?.() ?? 'dashboard'}`;
 		try {
 			extensions = await extensionsApi.list();
 		} catch {
@@ -44,10 +75,20 @@
 		it on an opaque sandbox origin: allow-same-origin, top navigation, or popup
 		escape would expose Phoenix DOM/storage again.
 	-->
+	{#if failed && extension.launchMode === 'ticket-v1'}
+		<div role="alert" class="flex items-center gap-3 p-4 text-sm">
+			{m.extension_page_launch_failed()}
+			<button class="underline" onclick={() => attempt++}>{m.extension_page_retry()}</button>
+		</div>
+	{/if}
+	{#key extension.id}
 	<iframe
+		bind:this={frame}
+		name={frameName}
 		src={frameSrc}
 		title={extension.title}
 		sandbox="allow-scripts allow-forms allow-modals allow-popups allow-downloads"
 		class="block h-full min-h-0 w-full flex-1 border-0"
 	></iframe>
+	{/key}
 {/if}

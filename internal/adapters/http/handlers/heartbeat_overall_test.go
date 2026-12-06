@@ -24,6 +24,9 @@ type overallHistoryFake struct {
 	calls  int
 }
 
+func (f *overallHistoryFake) AbsoluteOverallChart(context.Context, int64, int64, time.Time, time.Time, int) (*services.ChartData, error) {
+	return nil, f.err
+}
 func (f *overallHistoryFake) OverallHistory(_ context.Context, _, _ int64, _, _ time.Time) (*services.OverallHistoryResult, error) {
 	f.calls++
 	return f.result, f.err

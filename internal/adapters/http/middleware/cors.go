@@ -79,6 +79,11 @@ func CORS(cfg CORSConfig) echo.MiddlewareFunc {
 		cfg.AllowHeaders = DefaultCORSConfig().AllowHeaders
 	}
 	return echomw.CORSWithConfig(echomw.CORSConfig{
+		// The fixed receiver backchannel never participates in browser CORS,
+		// including when the operator enables cross-origin SPA development.
+		Skipper: func(c echo.Context) bool {
+			return c.Request().URL.Path == ExtensionLaunchRedeemPath
+		},
 		AllowOrigins: cfg.AllowOrigins,
 		AllowMethods: cfg.AllowMethods,
 		AllowHeaders: cfg.AllowHeaders,

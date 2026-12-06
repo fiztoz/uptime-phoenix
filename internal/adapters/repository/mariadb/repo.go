@@ -870,6 +870,11 @@ func (r *HeartbeatRepo) ListStatusRuns(ctx context.Context, monitorID int64, fro
 	return out, translateError(err)
 }
 
+func (r *HeartbeatRepo) AbsoluteHeartbeatChart(ctx context.Context, monitorID int64, from, to time.Time, width time.Duration, limit int) (ports.ChartWindow, error) {
+	chart, err := repository.AbsoluteMeasuredChart(ctx, r.db, monitorID, "", from, to, width, limit)
+	return chart, translateError(err)
+}
+
 func (r *HeartbeatRepo) DeleteByMonitor(ctx context.Context, monitorID int64) error {
 	_, err := r.db.NewDelete().Model((*repository.HeartbeatModel)(nil)).
 		Where("monitor_id = ?", monitorID).
@@ -2822,4 +2827,11 @@ func (r *OIDCIdentityRepo) Delete(ctx context.Context, id int64) error {
 		return ports.ErrNotFound
 	}
 	return nil
+}
+
+func (r *MonitorRepo) ListSummaries(ctx context.Context, f ports.MonitorFilter, status *domain.Status) ([]ports.MonitorSummary, error) {
+	return repository.ListMonitorSummaries(ctx, r.db, f, status)
+}
+func (r *HeartbeatRepo) HeartbeatCounts(ctx context.Context, id int64, from, to time.Time) (ports.HeartbeatCounts, error) {
+	return repository.CountHeartbeats(ctx, r.db, id, from, to)
 }

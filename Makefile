@@ -224,6 +224,7 @@ gate-full: ## The complete local pre-merge gate (CI also runs this surface on PR
 	@test -d web/node_modules || (cd web && bun install --frozen-lockfile)
 	cd web && bun run check && bun run test && bun run build && bun run lint && bun run test:e2e
 	helm lint charts/uptime-phoenix
+	python3 -B scripts/test-helm-extension-tickets.py
 	helm template uptime-phoenix charts/uptime-phoenix > /dev/null
 	helm template uptime-phoenix charts/uptime-phoenix --set mode=split --set database.engine=mariadb --set mariadb.enabled=true --set valkey.enabled=true > /dev/null
 	helm template uptime-phoenix charts/uptime-phoenix -f charts/uptime-phoenix/values-production-split.yaml --set mariadbExternal.password=ci > /dev/null
@@ -345,8 +346,10 @@ helm-validate: ## Assert the MariaDB topology renders its workload and the guard
 	helm template uptime-phoenix charts/uptime-phoenix --set database.engine=mariadb --set mariadb.enabled=true --set mode=worker > /dev/null
 	@echo "==> extension-only image changes must not roll Phoenix or MariaDB"
 	@./scripts/helm-checksum-scope.sh
+	@python3 -B scripts/test-helm-extension-gateway.py
 	@echo "==> static extension launch credentials must be rejected"
 	@bash scripts/issue67-ext-token-checksum.sh
+	@python3 -B scripts/test-helm-extension-tickets.py
 	@echo "==> remote-probe flag renders only with an explicit secret reference"
 	@./scripts/helm-probes-check.sh
 	@python3 -B scripts/test-helm-probe-installer.py

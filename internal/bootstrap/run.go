@@ -27,6 +27,7 @@ import (
 	"github.com/fiztoz/uptime-phoenix/internal/adapters/http/handlers"
 	"github.com/fiztoz/uptime-phoenix/internal/adapters/http/middleware"
 	"github.com/fiztoz/uptime-phoenix/internal/adapters/logger"
+	phoenixmcp "github.com/fiztoz/uptime-phoenix/internal/adapters/mcp"
 	"github.com/fiztoz/uptime-phoenix/internal/adapters/metrics"
 	notifieradapter "github.com/fiztoz/uptime-phoenix/internal/adapters/notifier"
 	"github.com/fiztoz/uptime-phoenix/internal/adapters/probe"
@@ -770,8 +771,31 @@ func Run(cfg Config) error {
 	alertHandlers.SetEscalationReader(escalationSvc)
 	escalationHandlers := handlers.NewEscalationHandlers(escalationSvc, accessSvc)
 	insightsHandlers := handlers.NewInsightsHandlers(insightsSvc)
-	extensionHandlers := handlers.NewExtensionHandlers(cfg.ExtensionsJSON, accessSvc)
-
+	var extensionHandlers *handlers.ExtensionHandlers
+	if isAPI {
+		extensionHandlers = handlers.NewExtensionHandlers(cfg.ExtensionsJSON, accessSvc)
+		ticketStore := repo.NewExtensionLaunchStore(db)
+		ticketsEnabled, err := extensionHandlers.ConfigureTicketLaunches(cfg.ExtensionsJSON, cfg.PublicURL, cfg.ExtensionLaunchSecretDir, ticketStore, trustedProxyCIDRs)
+		if err != nil {
+			return err
+		}
+		if ticketsEnabled {
+			go func() {
+				ticker := time.NewTicker(15 * time.Second)
+				defer ticker.Stop()
+				for {
+					select {
+					case <-ctx.Done():
+						return
+					case <-ticker.C:
+						if err := ticketStore.PruneExpired(ctx); err != nil && ctx.Err() == nil {
+							log.Warn("could not expire extension launch tickets", "error", err)
+						}
+					}
+				}
+			}()
+		}
+	}
 	heartbeatHandlers.SetOverall(regionalSvc)
 	regionalHandlers := handlers.NewMonitorRegionalHandlers(regionalSvc, cfg.ProbesEnabled)
 	if cfg.ProbesEnabled {
@@ -840,6 +864,7 @@ func Run(cfg Config) error {
 		defer func() { _ = installOperations.Close(context.Background()) }()
 	}
 	httpOpts := httppkg.RouterOptions{
+		MCP:                 phoenixmcp.NewHandler(&phoenixmcp.Reads{Access: accessSvc, Monitors: monitorSvc, Heartbeats: heartbeatSvc, Stats: monitorStatsSvc, Regional: regionalSvc, Alerts: alertSvc, CatalogReads: phoenixmcp.CatalogReads{Auth: authSvc, Incidents: statusPageSvc, Maintenance: maintenanceSvc, Extensions: extensionHandlers}}),
 		RegionalMonitors:    regionalHandlers,
 		ProbeFleet:          handlers.NewProbeFleetHandlers(fleetSvc, cfg.ProbesEnabled),
 		ProbeAdmin:          handlers.NewProbeAdminHandlers(adminSvc, fleetSvc, cfg.ProbesEnabled),

@@ -18,4 +18,6 @@ type CronEvaluator interface {
 	// A nil loc is treated as UTC. Fixed single windows are NOT evaluated here —
 	// only cron strategy uses this port.
 	IsWindowActive(cronExpr string, durationMinutes int, now time.Time, loc *time.Location) bool
+	// StartsWithin tests for a scheduled start in (now,until].
+	StartsWithin(expr string, now, until time.Time, loc *time.Location) bool
 }

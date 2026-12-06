@@ -245,22 +245,22 @@ func (s *MaintenanceService) IsActive(ctx context.Context, monitorID int64) (boo
 	}
 	now := time.Now().UTC()
 	for _, mw := range windows {
-		if !mw.Active {
-			continue
-		}
-		if mw.Strategy == "single" {
-			// Half-open [start, end): inclusive start, exclusive end.
-			if !now.Before(mw.StartDate.UTC()) && now.Before(mw.EndDate.UTC()) {
-				return true, nil
-			}
-		} else if mw.Strategy == "cron" && mw.CronExpr != "" {
-			loc := locationForTimezone(mw.Timezone)
-			if s.cronEval.IsWindowActive(mw.CronExpr, mw.Duration, now, loc) {
-				return true, nil
-			}
+		if mw.Active && s.windowActiveAt(mw, now) {
+			return true, nil
 		}
 	}
 	return false, nil
+}
+
+func (s *MaintenanceService) windowActiveAt(mw *domain.MaintenanceWindow, now time.Time) bool {
+	switch mw.Strategy {
+	case "single":
+		return !now.Before(mw.StartDate.UTC()) && now.Before(mw.EndDate.UTC())
+	case "cron":
+		return mw.CronExpr != "" && s.cronEval != nil && s.cronEval.IsWindowActive(mw.CronExpr, mw.Duration, now, locationForTimezone(mw.Timezone))
+	default:
+		return false
+	}
 }
 
 // locationForTimezone loads an IANA location; empty or invalid → UTC.

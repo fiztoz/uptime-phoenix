@@ -29,6 +29,7 @@ const (
 
 // RouterOptions configures global HTTP middleware (Phase 3 hardening).
 type RouterOptions struct {
+	MCP echo.HandlerFunc
 	// RegionalMonitors is the M5 read surface. A nil handler keeps the routes
 	// registered but unavailable, so staged builds never serve SPA HTML as data.
 	RegionalMonitors *handlers.MonitorRegionalHandlers
@@ -214,6 +215,15 @@ func NewRouter(
 	requireNotifications := middleware.RequireCapability(accessSvc, middleware.CapManageNotifications)
 	requireMaintenance := middleware.RequireCapability(accessSvc, middleware.CapManageMaintenance)
 	readAuth := middleware.SessionOrAPIKey(authSvc, apiKeyRepo, "read")
+	if opts.MCP != nil && authSvc != nil {
+		e.POST("/api/mcp", opts.MCP, middleware.SessionOrAPIKey(authSvc, apiKeyRepo, "mcp"))
+		// The GET wildcard serves the SPA. Keep unsupported MCP methods on
+		// the protocol route with an explicit HTTP response.
+		e.GET("/api/mcp", func(c echo.Context) error {
+			c.Response().Header().Set("Allow", http.MethodPost)
+			return c.NoContent(http.StatusMethodNotAllowed)
+		})
+	}
 	sessionAuth := middleware.AuthMiddleware(authSvc)
 	requireCreateMonitors := middleware.RequireCapability(accessSvc, middleware.CapCreateMonitors)
 	requireCreateGroups := middleware.RequireCapability(accessSvc, middleware.CapCreateGroups)
@@ -344,15 +354,15 @@ func NewRouter(
 		e.GET("/api/insights", insightsHandlers.GetInsights, readAuth)
 	}
 
-	// K8s extensions catalog. Admins always have access; non-admins need the
-	// view_extensions capability. Empty or unset PHOENIX_EXTENSIONS is []. This
-	// gates Phoenix discovery/launching; the :id/frame redirect is the launch
-	// point the iframe uses. Phoenix never places an extension credential in
-	// that redirect; the extension's direct Ingress path must enforce its own
-	// authorization.
+	// Catalog discovery and browser launch use the current per-extension grant.
+	// Default registrations redirect to Ingress; ticket-v1 also authorizes a
+	// separate server-to-server redemption before the receiver opens a dashboard.
 	if extensionHandlers != nil && authSvc != nil {
 		e.GET("/api/extensions", extensionHandlers.List, readAuth, middleware.IssueSessionCookieOnBearer)
 		e.GET("/api/extensions/:id/frame", extensionHandlers.Frame, middleware.BearerOrSessionCookie(authSvc))
+		e.POST(middleware.ExtensionLaunchIssuePath, extensionHandlers.IssueTicket, middleware.AuthMiddleware(authSvc))
+		e.POST(middleware.ExtensionLaunchRedeemPath, extensionHandlers.RedeemTicket)
+		registerExtensionGateway(e, extensionHandlers, authSvc, apiKeyRepo, opts.RateLimit.RedisURL)
 	}
 
 	// Monitor routes (protected with auth middleware). Three different gates,

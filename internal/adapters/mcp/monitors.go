@@ -1,0 +1,239 @@
+package mcp
+
+import (
+	"context"
+	"strings"
+	"time"
+
+	sdk "github.com/modelcontextprotocol/go-sdk/mcp"
+
+	"github.com/fiztoz/uptime-phoenix/internal/core/domain"
+	"github.com/fiztoz/uptime-phoenix/internal/core/ports"
+	"github.com/fiztoz/uptime-phoenix/internal/core/services"
+)
+
+type listMonitorsArgs struct {
+	Status  string `json:"status,omitempty" jsonschema:"up, down, pending, maintenance, unknown or paused"`
+	Type    string `json:"type,omitempty"`
+	Tag     string `json:"tag,omitempty"`
+	GroupID *int64 `json:"group_id,omitempty"`
+	Query   string `json:"query,omitempty"`
+	Limit   int    `json:"limit,omitempty" jsonschema:"1 to 100, default 50"`
+}
+type monitorArgs struct {
+	MonitorID int64 `json:"monitor_id"`
+}
+type heartbeatArgs struct {
+	MonitorID int64  `json:"monitor_id"`
+	Since     string `json:"since,omitempty" jsonschema:"RFC3339 timestamp up to 30 days ago, default 24 hours ago"`
+	Limit     int    `json:"limit,omitempty" jsonschema:"1 to 500, default 50"`
+}
+type alertArgs struct {
+	State     string `json:"state,omitempty" jsonschema:"open, firing, acked or resolved"`
+	MonitorID *int64 `json:"monitor_id,omitempty"`
+	Limit     int    `json:"limit,omitempty" jsonschema:"1 to 100, default 50"`
+}
+type summaryView struct {
+	ID      int64  `json:"id"`
+	Name    string `json:"name"`
+	Type    string `json:"type"`
+	GroupID *int64 `json:"group_id"`
+	Status  string `json:"status"`
+}
+type statsView struct {
+	CurrentPing    int      `json:"current_ping_ms"`
+	AveragePing    float64  `json:"avg_ping_24h"`
+	Day            *float64 `json:"uptime_24h"`
+	Month          *float64 `json:"uptime_30d"`
+	CertExpiryDate *string  `json:"cert_expiry_date"`
+	CertDaysLeft   *int     `json:"cert_days_left"`
+}
+
+func statsResponse(st *services.MonitorStats) statsView {
+	return statsView{st.CurrentPingMs, st.AvgPing24h, st.Uptime24h, st.Uptime30d, st.CertExpiryDate, st.CertDaysLeft}
+}
+func limitPage(n, max int) (int, error) {
+	if n == 0 {
+		return 50, nil
+	}
+	if n < 1 || n > max {
+		return 0, errInvalid
+	}
+	return n, nil
+}
+func (r *Reads) checkMonitor(ctx context.Context, userID, id int64) error {
+	if id <= 0 {
+		return errInvalid
+	}
+	ok, err := r.Access.CanViewMonitor(ctx, userID, id)
+	if err != nil {
+		return err
+	}
+	if !ok {
+		return errHidden
+	}
+	// Admin view rights cover the whole installation, so also prove the
+	// monitor exists before an empty list could disclose a different result.
+	_, err = r.Monitors.GetByID(ctx, id)
+	return err
+}
+func registerMonitors(s *sdk.Server, r *Reads, p principal) {
+	readTool(s, "phoenix_list_monitors", "List visible monitors and last recorded health. Filters apply before the limit.", func(ctx context.Context, a listMonitorsArgs) (any, error) {
+		limit, err := limitPage(a.Limit, 100)
+		if err != nil || len(a.Query) > 256 || len(a.Tag) > 255 || len(a.Type) > 64 || a.GroupID != nil && *a.GroupID <= 0 {
+			return nil, errInvalid
+		}
+		all, ids, err := r.Access.VisibleMonitorIDs(ctx, p.UserID)
+		if err != nil {
+			return nil, err
+		}
+		f := ports.MonitorFilter{RestrictToIDs: !all, MonitorIDs: ids, GroupID: a.GroupID, Search: a.Query, TagName: a.Tag, Type: a.Type, Limit: limit}
+		var status *domain.Status
+		if a.Status == "paused" {
+			active := false
+			f.Active = &active
+		} else if a.Status != "" {
+			val, ok := map[string]domain.Status{"up": domain.StatusUp, "down": domain.StatusDown, "pending": domain.StatusPending, "maintenance": domain.StatusMaintenance, "unknown": domain.StatusUnknown}[a.Status]
+			if !ok {
+				return nil, errInvalid
+			}
+			status = &val
+		}
+		rows, err := r.Monitors.ListSummaries(ctx, f, status)
+		if err != nil {
+			return nil, err
+		}
+		out := make([]summaryView, 0, len(rows))
+		for _, m := range rows {
+			health := strings.ToLower(m.Status.String())
+			if !m.Active {
+				health = "paused"
+			}
+			out = append(out, summaryView{m.ID, m.Name, m.Type, m.GroupID, health})
+		}
+		return map[string]any{"monitors": out}, nil
+	})
+	readTool(s, "phoenix_get_monitor", "Get a visible monitor's settings, redacted configuration and standard statistics.", func(ctx context.Context, a monitorArgs) (any, error) {
+		if a.MonitorID <= 0 {
+			return nil, errInvalid
+		}
+		allowed, err := r.Access.CanViewMonitor(ctx, p.UserID, a.MonitorID)
+		if err != nil {
+			return nil, err
+		}
+		if !allowed {
+			return nil, errHidden
+		}
+		m, err := r.Monitors.GetByID(ctx, a.MonitorID)
+		if err != nil {
+			return nil, err
+		}
+		stats, err := r.Stats.GetStats(ctx, m.ID)
+		if err != nil {
+			return nil, err
+		}
+		return map[string]any{"id": m.ID, "name": m.Name, "type": m.Type, "active": m.Active, "group_id": m.GroupID, "interval": m.Interval, "retry_interval": m.RetryInterval, "max_retries": m.MaxRetries, "timeout": m.Timeout, "config": domain.RedactSecretConfig(m.Config), "stats": statsResponse(stats)}, nil
+	})
+	readTool(s, "phoenix_monitor_stats", "Get current ping, 24-hour average ping, uptime percentages over 24 hours and 30 days, and certificate expiry.", func(ctx context.Context, a monitorArgs) (any, error) {
+		if err := r.checkMonitor(ctx, p.UserID, a.MonitorID); err != nil {
+			return nil, err
+		}
+		stats, err := r.Stats.GetStats(ctx, a.MonitorID)
+		if err != nil {
+			return nil, err
+		}
+		return statsResponse(stats), nil
+	})
+	readTool(s, "phoenix_monitor_heartbeats", "Get recent checks newest first. Multi-probe monitors return retained overall policy intervals with no latency.", func(ctx context.Context, a heartbeatArgs) (any, error) {
+		limit, err := limitPage(a.Limit, 500)
+		if err != nil {
+			return nil, err
+		}
+		now := time.Now().UTC()
+		from := now.Add(-24 * time.Hour)
+		if a.Since != "" {
+			from, err = time.Parse(time.RFC3339Nano, a.Since)
+			if err != nil || !from.Before(now) || now.Sub(from) > 30*24*time.Hour {
+				return nil, errInvalid
+			}
+		}
+		if err := r.checkMonitor(ctx, p.UserID, a.MonitorID); err != nil {
+			return nil, err
+		}
+		type check struct {
+			Time   time.Time  `json:"time"`
+			Status string     `json:"status"`
+			Ping   *int       `json:"ping_ms,omitempty"`
+			End    *time.Time `json:"end,omitempty"`
+		}
+		out := make([]check, 0)
+		intervals, overall, err := r.Regional.RecentOverallIntervals(ctx, p.UserID, a.MonitorID, from, now, limit)
+		if err != nil {
+			return nil, err
+		}
+		if overall {
+			for _, iv := range intervals {
+				end := iv.To.UTC()
+				out = append(out, check{Time: iv.From.UTC(), End: &end, Status: strings.ToLower(iv.Status.String())})
+			}
+			return map[string]any{"scope": "overall", "checks": out}, nil
+		}
+		rows, err := r.Heartbeats.ListRecentByMonitor(ctx, a.MonitorID, from.UTC(), now, limit)
+		if err != nil {
+			return nil, err
+		}
+		for _, h := range rows {
+			c := check{Time: h.Time.UTC(), Status: strings.ToLower(h.Status.String())}
+			if h.Ping > 0 {
+				c.Ping = &h.Ping
+			}
+			out = append(out, c)
+		}
+		return map[string]any{"scope": "local", "checks": out}, nil
+	})
+	readTool(s, "phoenix_list_alerts", "List visible alerts by lifecycle state and monitor.", func(ctx context.Context, a alertArgs) (any, error) {
+		limit, err := limitPage(a.Limit, 100)
+		if err != nil {
+			return nil, err
+		}
+		f := ports.AlertFilter{MonitorID: a.MonitorID, Limit: limit}
+		switch a.State {
+		case "":
+		case "open":
+			f.OpenOnly = true
+		case "firing", "acked", "resolved":
+			f.Statuses = []string{a.State}
+		default:
+			return nil, errInvalid
+		}
+		if a.MonitorID != nil {
+			if err := r.checkMonitor(ctx, p.UserID, *a.MonitorID); err != nil {
+				return nil, err
+			}
+		} else {
+			all, ids, err := r.Access.VisibleMonitorIDs(ctx, p.UserID)
+			if err != nil {
+				return nil, err
+			}
+			f.RestrictToMonitorIDs = !all
+			f.MonitorIDs = ids
+		}
+		rows, err := r.Alerts.List(ctx, f)
+		if err != nil {
+			return nil, err
+		}
+		type alert struct {
+			ID         int64      `json:"id"`
+			MonitorID  int64      `json:"monitor_id"`
+			Status     string     `json:"status"`
+			FiredAt    time.Time  `json:"fired_at"`
+			AckedAt    *time.Time `json:"acked_at,omitempty"`
+			ResolvedAt *time.Time `json:"resolved_at,omitempty"`
+		}
+		out := make([]alert, 0, len(rows))
+		for _, a := range rows {
+			out = append(out, alert{a.ID, a.MonitorID, a.Status, a.FiredAt.UTC(), a.AckedAt, a.ResolvedAt})
+		}
+		return map[string]any{"alerts": out}, nil
+	})
+}

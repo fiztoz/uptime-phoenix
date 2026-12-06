@@ -1,5 +1,6 @@
 {{- include "phoenix.validateExtensions" . -}}
 {{- range .Values.extensions | default list }}
+{{- $api := .api | default dict }}
 ---
 apiVersion: apps/v1
 kind: Deployment
@@ -16,6 +17,10 @@ spec:
     metadata:
       labels:
         {{- include "phoenix.extensionSelectorLabels" (dict "root" $ "id" .id) | nindent 8 }}
+      {{- if $api.enabled }}
+      annotations:
+        checksum/extension-gateway: {{ include "phoenix.gatewayRotation" (list .) | trim | sha256sum }}
+      {{- end }}
     spec:
       {{- with $.Values.imagePullSecrets }}
       imagePullSecrets:
@@ -39,8 +44,20 @@ spec:
                 name: {{ .envFromSecret | quote }}
           {{- end }}
           {{- $db := .database | default dict }}
-          {{- if or $db.secretName .env }}
+          {{- $ticket := eq (.launchMode | default "ingress") "ticket-v1" }}
+          {{- if or $api.enabled $db.secretName .env $ticket }}
           env:
+            {{- if $ticket }}
+            {{- include "phoenix.ticketReceiverEnv" (dict "root" $ "ext" .) | nindent 12 }}
+            {{- end }}
+            {{- if $api.enabled }}
+            - name: PHOENIX_EXTENSION_ID
+              value: {{ .id | quote }}
+            - name: PHOENIX_IDENTITY_SECRET
+              valueFrom:
+                secretKeyRef:
+                  {{- include "phoenix.gatewayKeyRef" (dict "root" $ "ext" .) | nindent 18 }}
+            {{- end }}
             {{- if $db.secretName }}
             - name: DATABASE_DSN
               valueFrom:
@@ -65,9 +82,25 @@ spec:
             {{- toYaml . | nindent 12 }}
           {{- end }}
           volumeMounts:
+            {{- if $ticket }}
+            - name: extension-launch-keys
+              mountPath: /var/run/phoenix/extension-receiver
+              readOnly: true
+            {{- end }}
             - name: tmp
               mountPath: /tmp
       volumes:
+        {{- if $ticket }}
+        - name: extension-launch-keys
+          secret:
+            secretName: {{ .launchTicket.secretName | quote }}
+            defaultMode: 0440
+            items:
+              - key: {{ .launchTicket.currentKey | default "receiver" | quote }}
+                path: current
+              - key: {{ .launchTicket.sessionKey | default "session" | quote }}
+                path: session
+        {{- end }}
         - name: tmp
           emptyDir: {}
       {{- with $.Values.nodeSelector }}
