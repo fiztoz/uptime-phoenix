@@ -150,10 +150,10 @@ func programmaticResponse(res *http.Response) error {
 	if res.StatusCode < 200 || (res.StatusCode >= 300 && res.StatusCode < 400) {
 		return errors.New("upstream redirected a programmatic request")
 	}
+	media, _, mediaErr := mime.ParseMediaType(res.Header.Get("Content-Type"))
 	if res.StatusCode != http.StatusNoContent && res.ContentLength != 0 && (res.Request == nil || res.Request.Method != http.MethodHead) {
-		media, _, err := mime.ParseMediaType(res.Header.Get("Content-Type"))
 		jsonType := media == "application/json" || (strings.HasPrefix(media, "application/") && strings.HasSuffix(media, "+json"))
-		if err != nil || (!jsonType && media != "text/plain" && media != "text/event-stream") {
+		if mediaErr != nil || (!jsonType && media != "text/plain" && media != "text/event-stream") {
 			return errors.New("unexpected response type")
 		}
 	}
@@ -165,6 +165,10 @@ func programmaticResponse(res *http.Response) error {
 		}
 	}
 	safe.Set("Cache-Control", "no-store")
+	if media == "text/event-stream" && mediaErr == nil {
+		// Split web and Ingress Nginx buffer proxy responses by default.
+		safe.Set("X-Accel-Buffering", "no")
+	}
 	safe.Set("X-Content-Type-Options", "nosniff")
 	safe.Set("Content-Security-Policy", "default-src 'none'; sandbox")
 	res.Header = safe
@@ -191,14 +195,28 @@ func (p *Proxy) Serve(w http.ResponseWriter, r *http.Request, suffix, requestID,
 		http.Error(w, "request body too large", http.StatusRequestEntityTooLarge)
 		return
 	}
-	r = r.Clone(r.Context())
+	ctx, cancel := context.WithTimeout(r.Context(), 120*time.Second)
+	defer cancel()
+	r = r.Clone(ctx)
 	r.Trailer = nil
 	r.TransferEncoding = nil
 	if r.Body != nil && r.Body != http.NoBody {
-		body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, p.bodyLimit))
+		// Enforce the same end-to-end budget while waiting for inbound body bytes.
+		controller := http.NewResponseController(w)
+		deadline, _ := ctx.Deadline()
+		if err := controller.SetReadDeadline(deadline); err == nil {
+			defer func() { _ = controller.SetReadDeadline(time.Time{}) }()
+		}
+		inbound := r.Body
+		stopClose := context.AfterFunc(ctx, func() { _ = inbound.Close() })
+		body, err := io.ReadAll(http.MaxBytesReader(w, inbound, p.bodyLimit))
+		stopClose()
 		if err != nil {
 			var limit *http.MaxBytesError
-			if errors.As(err, &limit) {
+			var timeout net.Error
+			if ctx.Err() != nil || (errors.As(err, &timeout) && timeout.Timeout()) {
+				http.Error(w, "request body timed out", http.StatusRequestTimeout)
+			} else if errors.As(err, &limit) {
 				http.Error(w, "request body too large", http.StatusRequestEntityTooLarge)
 			} else {
 				http.Error(w, "unreadable request body", http.StatusBadRequest)
@@ -214,8 +232,6 @@ func (p *Proxy) Serve(w http.ResponseWriter, r *http.Request, suffix, requestID,
 		http.Error(w, "extension identity unavailable", http.StatusServiceUnavailable)
 		return
 	}
-	ctx, cancel := context.WithTimeout(r.Context(), 120*time.Second)
-	defer cancel()
 	ctx = context.WithValue(ctx, callContextKey{}, callContext{token, suffix, requestID, clientIP})
 	p.handler.ServeHTTP(w, r.WithContext(ctx))
 }
