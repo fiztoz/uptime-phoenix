@@ -507,13 +507,14 @@ func TestExtensionHandlers_SkipsIncompleteRows(t *testing.T) {
 func TestExtensionView_JSONTagsSnakeCase(t *testing.T) {
 	typ := reflect.TypeOf(handlers.ExtensionView{})
 	want := map[string]string{
-		"ID":    "id",
-		"Title": "title",
-		"Path":  "path",
-		"Icon":  "icon",
-		"Level": "level",
-		"API":   "api",
-		"MCP":   "mcp",
+		"ID":         "id",
+		"Title":      "title",
+		"Path":       "path",
+		"Icon":       "icon",
+		"Level":      "level",
+		"API":        "api",
+		"MCP":        "mcp",
+		"LaunchMode": "launch_mode",
 	}
 	if typ.NumField() != len(want) {
 		t.Fatalf("ExtensionView has %d fields; want only the approved public catalog fields", typ.NumField())

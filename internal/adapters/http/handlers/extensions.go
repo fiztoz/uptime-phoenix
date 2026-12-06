@@ -29,7 +29,7 @@ type ExtensionView struct {
 	Path       string                `json:"path"`
 	Icon       string                `json:"icon"`
 	Level      domain.ExtensionLevel `json:"level"`
-	LaunchMode string                `json:"launchMode,omitempty"`
+	LaunchMode string                `json:"launch_mode,omitempty"`
 }
 
 // extensionEntry is the internal catalog row. UIToken only recognizes the
@@ -37,9 +37,10 @@ type ExtensionView struct {
 // closed instead of releasing a durable credential to the browser.
 type extensionEntry struct {
 	ExtensionView
-	UIToken       string                   `json:"uiToken"`
-	GatewayConfig *extensiongateway.Config `json:"gateway,omitempty"`
-	gateway       *extensiongateway.Proxy
+	ConfiguredMode string                   `json:"launchMode"`
+	UIToken        string                   `json:"uiToken"`
+	GatewayConfig  *extensiongateway.Config `json:"gateway,omitempty"`
+	gateway        *extensiongateway.Proxy
 }
 
 // ExtensionHandlers serves GET /api/extensions from the process-start catalog.
@@ -84,6 +85,7 @@ func parseExtensionEntries(raw string) []extensionEntry {
 		if !domain.ValidExtensionID(id) || title == "" || !safeExtensionPath(path) {
 			continue
 		}
+		item.LaunchMode = item.ConfiguredMode
 		if item.LaunchMode == "ingress" {
 			item.LaunchMode = ""
 		}

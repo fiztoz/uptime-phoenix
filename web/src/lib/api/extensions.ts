@@ -52,7 +52,7 @@ export function normalizeExtension(raw: unknown): Extension | null {
   ) {
     return null;
   }
-  const mode = rec.launchMode;
+  const mode = rec.launch_mode;
   if (mode !== undefined && mode !== "ingress" && mode !== "ticket-v1")
     return null;
   if (mode === "ticket-v1" && !/^([/][A-Za-z0-9_-]+)+$/.test(path)) return null;

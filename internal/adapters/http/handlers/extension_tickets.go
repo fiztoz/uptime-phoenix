@@ -48,7 +48,7 @@ func (h *ExtensionHandlers) ConfigureTicketLaunches(raw, publicOrigin, secretsDi
 	} // The legacy catalog parser already fails closed.
 	hasTickets := false
 	for _, e := range entries {
-		switch e.LaunchMode {
+		switch e.ConfiguredMode {
 		case "", "ingress":
 		case ticketMode:
 			hasTickets = true
@@ -80,7 +80,7 @@ func (h *ExtensionHandlers) ConfigureTicketLaunches(raw, publicOrigin, secretsDi
 			}
 		}
 		paths = append(paths, path)
-		if entry.LaunchMode != ticketMode {
+		if entry.ConfiguredMode != ticketMode {
 			continue
 		}
 		if strings.TrimSpace(entry.UIToken) != "" || !domain.ValidExtensionID(entry.ID) || strings.TrimSpace(entry.Title) == "" || !ticketPathAllowed(entry.Path) {
