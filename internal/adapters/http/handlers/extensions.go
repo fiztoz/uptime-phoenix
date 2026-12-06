@@ -6,9 +6,10 @@ import (
 	"net/http"
 	"strings"
 
+	"github.com/labstack/echo/v4"
+
 	"github.com/fiztoz/uptime-phoenix/internal/core/domain"
 	"github.com/fiztoz/uptime-phoenix/internal/core/services"
-	"github.com/labstack/echo/v4"
 )
 
 // ExtensionView is the public catalog entry for one K8s-registered extension.
