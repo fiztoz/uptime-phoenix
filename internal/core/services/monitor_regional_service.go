@@ -72,35 +72,54 @@ func (s *MonitorRegionalService) SetHistory(obs ports.RegionalObservationReader,
 var ErrProbeNotRelated = errors.New("probe not related to monitor")
 
 // RegionalHistory returns a visible monitor's ordered regional history for one
-// probe over [from, to). The monitor/probe relationship is validated first:
+// probe over [from, to]. The monitor/probe relationship is validated first:
 // the probe must be assigned now or have been assigned during the window, and
 // a probe that never belonged to this monitor reads exactly like a missing one.
 // Bounds are normalized to UTC before any storage read.
 func (s *MonitorRegionalService) RegionalHistory(ctx context.Context, userID, monitorID int64, probeID string, from, to time.Time) ([]domain.RegionalObservation, error) {
+	from, to = from.UTC(), to.UTC()
+	if err := s.authorizeHistory(ctx, userID, monitorID, probeID, from, to); err != nil {
+		return nil, err
+	}
+	return s.obs.ListObservations(ctx, monitorID, probeID, from, to)
+}
+
+// RegionalChart aggregates the authorized probe's full window in storage.
+func (s *MonitorRegionalService) RegionalChart(ctx context.Context, userID, monitorID int64, probeID string, from, to time.Time, width time.Duration, limit int) (ChartData, error) {
+	from, to = from.UTC(), to.UTC()
+	if err := s.authorizeHistory(ctx, userID, monitorID, probeID, from, to); err != nil {
+		return ChartData{}, err
+	}
+	if width < time.Second || width%time.Second != 0 || limit <= 0 {
+		return ChartData{}, domain.ErrValidation
+	}
+	buckets, runs, err := s.obs.AggregateRegionalChart(ctx, monitorID, probeID, from, to, width, limit)
+	if err != nil {
+		return ChartData{}, err
+	}
+	return chartWithRuns(chartLatencyBuckets(buckets), runs), nil
+}
+
+func (s *MonitorRegionalService) authorizeHistory(ctx context.Context, userID, monitorID int64, probeID string, from, to time.Time) error {
 	if s == nil || s.health == nil || s.obs == nil || s.assignHist == nil {
-		return nil, domain.ErrInternal
+		return domain.ErrInternal
 	}
 	if probeID == "" || from.IsZero() || to.IsZero() || !from.Before(to) {
-		return nil, domain.ErrValidation
+		return domain.ErrValidation
 	}
 	if err := s.health.denyIfHidden(ctx, userID, monitorID); err != nil {
-		return nil, err
+		return err
 	}
-	from, to = from.UTC(), to.UTC()
 	related, err := s.probeRelated(ctx, monitorID, probeID, from, to)
 	if err != nil {
-		return nil, err
+		return err
 	}
 	if !related {
 		// Same answer as a hidden monitor: never confirm that another monitor's
 		// probe exists or has evidence here.
-		return nil, ErrProbeNotRelated
+		return ErrProbeNotRelated
 	}
-	rows, err := s.obs.ListObservations(ctx, monitorID, probeID, from, to)
-	if err != nil {
-		return nil, err
-	}
-	return rows, nil
+	return nil
 }
 
 // OverallHistoryRow is one synthesized overall availability segment for the

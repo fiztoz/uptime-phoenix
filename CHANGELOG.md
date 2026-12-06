@@ -15,7 +15,8 @@ at the bottom.
 
 - Monitor details show completed metrics and chart requests while history and
   conditions are still loading. Live updates during a chart request trigger a
-  single follow-up refresh (#266).
+  single follow-up refresh (#266). Regional charts now aggregate the entire
+  selected range, including observations older than the newest 2,000.
 - The bounded load driver preserves its evidence and exit status if interrupted
   while handling an HTTP failure (#306).
 - Probe connectors retry a rolled-back MariaDB deadlock transaction up to three
