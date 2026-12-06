@@ -243,7 +243,7 @@ def main(argv=None):
         rows = read_observations(src)
     probes = [p for p in a.probes.split(",") if p] or None
     roster = None
-    if a.expected_pairs:
+    if a.expected_pairs is not None:
         try:
             with open(a.expected_pairs, encoding="utf-8") as f:
                 roster = read_expected_pairs(f)

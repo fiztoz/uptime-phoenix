@@ -314,6 +314,9 @@ class Evidence(unittest.TestCase):
                 self.assertEqual(analyzer.main(args + ["--expected-pairs", str(roster)]), 1)
                 c = json.loads(out.read_text())["completeness"]
                 self.assertEqual((c["pairs"], c["pairs_below_threshold"]), (2, 1))
+                with self.assertRaises(SystemExit) as exc:
+                    analyzer.main(args + ["--expected-pairs", ""])
+                self.assertEqual(exc.exception.code, 2)
                 for malformed in ("m1\n", "m1\t\n", "m1\tp1\tx\n"):
                     roster.write_text(malformed)
                     with self.assertRaises(SystemExit) as exc:
