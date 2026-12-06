@@ -117,15 +117,18 @@ a usage error (nothing sent), 130 for a run stopped with Ctrl-C (SIGINT), and 14
 stopped mid-run still writes its evidence file, with `result` and `failure.category` set to
 `interrupted` (SIGINT) or `terminated` (SIGTERM). The first signal wins: a later SIGINT or
 SIGTERM during shutdown or evidence writing is ignored, further SIGINT/SIGTERM stay
-ignored until the process exits, and the exit code follows that first signal.
+ignored until the process exits, and the exit code follows that first signal. This also applies
+if the first signal arrives while the driver classifies an HTTP error or writes the evidence.
+Once the driver commits its result, a later signal leaves the summary and exit code consistent
+with that result.
 
 A signal that lands after the TCP handshake but just before the blocking response wait can
 be consumed by CPython's C-level handler without interrupting the following `poll()`, so
 the driver would otherwise sit until the 30 s request timeout. That race is not specific to
 one Python version. The driver waits on the request socket together with a signal wakeup fd
 so an already-fired signal still aborts the wait immediately. The wait happens before
-`getresponse`, which is also what avoids finalizer tracebacks from a half-built
-`HTTPResponse`.
+`getresponse`. If a signal interrupts the response constructor while opening its stream,
+the partially initialized response can still close safely.
 
 Known limits: a signal that arrives before the run starts (during interpreter start-up or
 argument parsing, before any request is sent) exits without an evidence file. SIGKILL cannot
@@ -140,4 +143,6 @@ python3 -B -m unittest discover -s scripts -p test_bounded_load_driver.py -v
 
 The tests run against a fake hub on loopback that models the endpoints, the ingress token
 bucket on a shared fake clock, asynchronous config publication and injected faults. They make
-no external network calls.
+no external network calls. The HTTPS interruption test generates a temporary loopback certificate
+with `openssl` and trusts it only in the child driver process. The interrupt timing hooks require
+`LOAD_DRIVER_TEST_MODE=1` and accept finite delays of up to two seconds.
