@@ -771,6 +771,27 @@ func Run(cfg Config) error {
 	escalationHandlers := handlers.NewEscalationHandlers(escalationSvc, accessSvc)
 	insightsHandlers := handlers.NewInsightsHandlers(insightsSvc)
 	extensionHandlers := handlers.NewExtensionHandlers(cfg.ExtensionsJSON)
+	ticketStore := repo.NewExtensionLaunchStore(db)
+	ticketsEnabled, err := extensionHandlers.ConfigureTicketLaunches(cfg.ExtensionsJSON, cfg.PublicURL, cfg.ExtensionLaunchSecretDir, ticketStore, trustedProxyCIDRs)
+	if err != nil {
+		return err
+	}
+	if ticketsEnabled {
+		go func() {
+			ticker := time.NewTicker(15 * time.Second)
+			defer ticker.Stop()
+			for {
+				select {
+				case <-ctx.Done():
+					return
+				case <-ticker.C:
+					if err := ticketStore.PruneExpired(ctx); err != nil && ctx.Err() == nil {
+						log.Warn("could not expire extension launch tickets", "error", err)
+					}
+				}
+			}
+		}()
+	}
 
 	heartbeatHandlers.SetOverall(regionalSvc)
 	regionalHandlers := handlers.NewMonitorRegionalHandlers(regionalSvc, cfg.ProbesEnabled)

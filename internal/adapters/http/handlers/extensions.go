@@ -4,6 +4,9 @@ import (
 	"encoding/json"
 	"log/slog"
 	"net/http"
+	"net/netip"
+
+	"github.com/fiztoz/uptime-phoenix/internal/core/services"
 	"strings"
 
 	"github.com/labstack/echo/v4"
@@ -14,10 +17,11 @@ import (
 // secretName, credentials) are ignored even if present in PHOENIX_EXTENSIONS.
 // This is not a domain type and is never a monitor.
 type ExtensionView struct {
-	ID    string `json:"id"`
-	Title string `json:"title"`
-	Path  string `json:"path"`
-	Icon  string `json:"icon"`
+	ID         string `json:"id"`
+	Title      string `json:"title"`
+	Path       string `json:"path"`
+	Icon       string `json:"icon"`
+	LaunchMode string `json:"launchMode,omitempty"`
 }
 
 // extensionEntry is the internal catalog row. UIToken only recognizes the
@@ -30,7 +34,10 @@ type extensionEntry struct {
 
 // ExtensionHandlers serves GET /api/extensions from the process-start catalog.
 type ExtensionHandlers struct {
-	items []extensionEntry
+	items          []extensionEntry
+	launcher       *services.ExtensionLauncher
+	launchOrigin   string
+	trustedProxies []netip.Prefix
 }
 
 // NewExtensionHandlers parses raw PHOENIX_EXTENSIONS JSON once and stores the
@@ -58,16 +65,23 @@ func parseExtensionEntries(raw string) []extensionEntry {
 		if id == "" || title == "" || !safeExtensionPath(path) {
 			continue
 		}
+		if item.LaunchMode == "ingress" {
+			item.LaunchMode = ""
+		}
+		if item.LaunchMode != "" && item.LaunchMode != ticketMode {
+			continue
+		}
 		if strings.TrimSpace(item.UIToken) != "" {
 			slog.Warn("extension entry uses unsupported uiToken; skipping insecure launch configuration", "id", id)
 			continue
 		}
 		out = append(out, extensionEntry{
 			ExtensionView: ExtensionView{
-				ID:    id,
-				Title: title,
-				Path:  path,
-				Icon:  extensionIconPath(path, item.Icon),
+				ID:         id,
+				Title:      title,
+				Path:       path,
+				Icon:       extensionIconPath(path, item.Icon),
+				LaunchMode: item.LaunchMode,
 			},
 		})
 	}

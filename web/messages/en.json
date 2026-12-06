@@ -345,6 +345,8 @@
   "monitor_detail_page_back_to_monitors_lower": "Back to monitors",
   "monitor_detail_page_not_found_title": "Monitor not found.",
   "monitor_detail_page_not_found_description": "It may have been deleted or you may not have access to it.",
+  "extension_page_launch_failed": "The extension could not be opened.",
+  "extension_page_retry": "Try again",
   "extension_page_not_found_title": "Extension not found.",
   "extension_page_not_found_description": "It may have been removed or you may not have access to it.",
   "monitor_detail_page_every_seconds": "every {seconds}s",

@@ -352,6 +352,8 @@ func NewRouter(
 	if extensionHandlers != nil && authSvc != nil {
 		e.GET("/api/extensions", extensionHandlers.List, middleware.AuthMiddleware(authSvc), middleware.IssueSessionCookieOnBearer, requireExtensions)
 		e.GET("/api/extensions/:id/frame", extensionHandlers.Frame, middleware.BearerOrSessionCookie(authSvc), requireExtensions)
+		e.POST("/api/extensions/:id/launch-ticket", extensionHandlers.IssueTicket, middleware.AuthMiddleware(authSvc))
+		e.POST("/api/internal/extension-launch/v1/redeem", extensionHandlers.RedeemTicket)
 	}
 
 	// Monitor routes (protected with auth middleware). Three different gates,

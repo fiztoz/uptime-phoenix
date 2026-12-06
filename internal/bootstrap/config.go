@@ -142,7 +142,8 @@ type Config struct {
 	// entries. Empty or unset → GET /api/extensions returns []. Only id,
 	// title, path, and icon are consumed; image, secretName, and credentials
 	// are ignored even if present. This is a sidebar iframe hook, not a monitor type.
-	ExtensionsJSON string `env:"PHOENIX_EXTENSIONS" envDefault:""`
+	ExtensionsJSON           string `env:"PHOENIX_EXTENSIONS" envDefault:""`
+	ExtensionLaunchSecretDir string `env:"PHOENIX_EXTENSION_LAUNCH_SECRET_DIR" envDefault:"/var/run/phoenix/extension-launch"`
 
 	// ProbeSecretKeyFile is the path to the 32-byte protected configuration key (optional).
 	// When empty, protected configuration verification is inactive.

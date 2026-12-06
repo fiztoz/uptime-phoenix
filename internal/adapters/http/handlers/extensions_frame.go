@@ -19,6 +19,9 @@ func (h *ExtensionHandlers) Frame(c echo.Context) error {
 			continue
 		}
 		c.Response().Header().Set("Cache-Control", "no-store")
+		if item.LaunchMode == ticketMode {
+			return c.String(http.StatusConflict, "Relaunch this dashboard from the Phoenix extensions page.")
+		}
 		return c.Redirect(http.StatusFound, item.Path)
 	}
 	return c.JSON(http.StatusNotFound, map[string]string{"error": "extension not found"})
