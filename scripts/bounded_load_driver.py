@@ -510,10 +510,11 @@ class Client:
         request = urllib.request.Request(url if absolute else self._base + url, data=data,
                                          method=method, headers=headers)
         response = None
+        status = None
         try:
             response = self._opener.open(request, timeout=REQUEST_TIMEOUT)
+            status = response.status
             with response:
-                status = response.status
                 raw = response.read()
         except urllib.error.HTTPError as exc:
             status = exc.code
@@ -527,7 +528,7 @@ class Client:
                 except Exception:  # noqa: BLE001 - swallow close errors
                     pass
             category = classify_transport(exc)
-            record = self._record(method, endpoint_class, None)
+            record = self._record(method, endpoint_class, status)
             raise DriverFailure(category, record) from None
         except BaseException:
             if response is not None:
@@ -606,6 +607,7 @@ def poll_until_converged(client, probe_id, peer_snapshot_url, timeout, expected_
     while True:
         polls += 1
         status, desired, applied, count = snapshot_config(client, probe_id)
+        probe_record = client.records[-1]
         if peer_snapshot_url:
             client.call("GET", "peer.snapshot", peer_snapshot_url, auth=False, absolute=True)
         elapsed = client.clock.monotonic() - started
@@ -614,7 +616,7 @@ def poll_until_converged(client, probe_id, peer_snapshot_url, timeout, expected_
             return {"converged": True, "polls": polls, "seconds": round(elapsed, 1),
                     "applied_assignment_count": count}
         if elapsed >= timeout:
-            raise DriverFailure("not_converged", client.records[-1])
+            raise DriverFailure("not_converged", probe_record)
         client.clock.sleep(SNAPSHOT_POLL_SECONDS)
 
 
