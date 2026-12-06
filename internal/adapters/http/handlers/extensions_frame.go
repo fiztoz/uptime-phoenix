@@ -36,6 +36,7 @@ func (h *ExtensionHandlers) Frame(c echo.Context) error {
 		}
 		c.Response().Header().Set("Cache-Control", "no-store")
 		if item.LaunchMode == ticketMode {
+			c.Response().Header().Set("Referrer-Policy", "no-referrer")
 			return c.String(http.StatusConflict, "Relaunch this dashboard from the Phoenix extensions page.")
 		}
 		return c.Redirect(http.StatusFound, item.Path)

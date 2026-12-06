@@ -127,14 +127,8 @@ func (h *ExtensionHandlers) ticketTLS(r *http.Request) bool {
 	return false
 }
 
-func ticketHeaders(c echo.Context) {
-	c.Response().Header().Set("Cache-Control", "no-store")
-	c.Response().Header().Set("Referrer-Policy", "no-referrer")
-}
-
 // IssueTicket returns a single dashboard ticket to the authenticated Phoenix SPA.
 func (h *ExtensionHandlers) IssueTicket(c echo.Context) error {
-	ticketHeaders(c)
 	if h.launcher == nil {
 		return c.NoContent(http.StatusNotFound)
 	}
@@ -165,7 +159,6 @@ func (h *ExtensionHandlers) IssueTicket(c echo.Context) error {
 
 // RedeemTicket accepts only independent receiver credentials. Browser and API sessions have no authority here.
 func (h *ExtensionHandlers) RedeemTicket(c echo.Context) error {
-	ticketHeaders(c)
 	if h.launcher == nil {
 		return c.NoContent(http.StatusNotFound)
 	}

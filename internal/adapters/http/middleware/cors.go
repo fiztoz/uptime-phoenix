@@ -82,7 +82,7 @@ func CORS(cfg CORSConfig) echo.MiddlewareFunc {
 		// The fixed receiver backchannel never participates in browser CORS,
 		// including when the operator enables cross-origin SPA development.
 		Skipper: func(c echo.Context) bool {
-			return c.Request().URL.Path == "/api/internal/extension-launch/v1/redeem"
+			return c.Request().URL.Path == ExtensionLaunchRedeemPath
 		},
 		AllowOrigins: cfg.AllowOrigins,
 		AllowMethods: cfg.AllowMethods,

@@ -344,17 +344,14 @@ func NewRouter(
 		e.GET("/api/insights", insightsHandlers.GetInsights, readAuth)
 	}
 
-	// K8s extensions catalog. Admins always have access; non-admins need the
-	// view_extensions capability. Empty or unset PHOENIX_EXTENSIONS is []. This
-	// gates Phoenix discovery/launching; the :id/frame redirect is the launch
-	// point the iframe uses. Phoenix never places an extension credential in
-	// that redirect; the extension's direct Ingress path must enforce its own
-	// authorization.
+	// Catalog discovery and browser launch use the current per-extension grant.
+	// Default registrations redirect to Ingress; ticket-v1 also authorizes a
+	// separate server-to-server redemption before the receiver opens a dashboard.
 	if extensionHandlers != nil && authSvc != nil {
 		e.GET("/api/extensions", extensionHandlers.List, readAuth, middleware.IssueSessionCookieOnBearer)
 		e.GET("/api/extensions/:id/frame", extensionHandlers.Frame, middleware.BearerOrSessionCookie(authSvc))
-		e.POST("/api/extensions/:id/launch-ticket", extensionHandlers.IssueTicket, middleware.AuthMiddleware(authSvc))
-		e.POST("/api/internal/extension-launch/v1/redeem", extensionHandlers.RedeemTicket)
+		e.POST(middleware.ExtensionLaunchIssuePath, extensionHandlers.IssueTicket, middleware.AuthMiddleware(authSvc))
+		e.POST(middleware.ExtensionLaunchRedeemPath, extensionHandlers.RedeemTicket)
 		registerExtensionGateway(e, extensionHandlers, authSvc, apiKeyRepo, opts.RateLimit.RedisURL)
 	}
 

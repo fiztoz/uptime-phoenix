@@ -14,6 +14,7 @@ import (
 	"testing"
 
 	"github.com/fiztoz/uptime-phoenix/internal/adapters/http/handlers"
+	"github.com/fiztoz/uptime-phoenix/internal/adapters/http/middleware"
 	"github.com/fiztoz/uptime-phoenix/internal/core/domain"
 	"github.com/fiztoz/uptime-phoenix/internal/core/ports"
 	"github.com/labstack/echo/v4"
@@ -59,6 +60,7 @@ func TestExtensionTicketHTTP(t *testing.T) {
 		})
 	}
 	e := echo.New()
+	e.Use(middleware.SecurityHeaders(middleware.SecurityHeadersConfig{Production: true}))
 	e.POST("/api/extensions/:id/launch-ticket", func(c echo.Context) error {
 		if c.Request().Header.Get("X-Test-User") == "yes" {
 			c.Set(handlers.ContextUserIDKey, int64(42))
