@@ -84,14 +84,32 @@ the largest gap, pairs with a gap over 2 × configured, and duplicate
 
 ## Usage
 
-Export the observations (hub database, UTC session):
+For fleet acceptance, capture the expected monitor/probe pairs from the test
+plan or the applied assignments before the window. Choose a window with stable
+membership and a common configured interval. For a dedicated fixture with only
+test monitors running, export the applied remote roster after convergence.
+For example, save this query's two tab-separated columns as `roster.tsv`
+and supply the remote probe IDs used for the run with `--probes`.
+
+```sql
+SELECT a.monitor_id, a.probe_id
+FROM monitor_probe_assignments a
+JOIN monitors m ON m.id = a.monitor_id
+WHERE a.active = 1 AND m.active = 1 AND a.probe_id <> 'local'
+ORDER BY a.monitor_id, a.probe_id;
+```
+
+After the final window observations have reached the hub, export observations
+using a UTC database session. Include rows received inside the window to
+measure ingest delay across its start boundary.
 
 ```sql
 SET time_zone = '+00:00';
 SELECT monitor_id, probe_id,
        UNIX_TIMESTAMP(observed_at), UNIX_TIMESTAMP(received_at)
 FROM probe_observations
-WHERE observed_at >= FROM_UNIXTIME(<start>) AND observed_at < FROM_UNIXTIME(<end>);
+WHERE (observed_at >= FROM_UNIXTIME(<start>) AND observed_at < FROM_UNIXTIME(<end>))
+   OR (received_at >= FROM_UNIXTIME(<start>) AND received_at < FROM_UNIXTIME(<end>));
 ```
 
 For example with `mariadb --batch --skip-column-names … > observations.tsv`,
@@ -100,6 +118,7 @@ using your own client options file for credentials. Then:
 ```sh
 python3 -B scripts/m6_load_analyzer.py \
   --observations observations.tsv \
+  --expected-pairs roster.tsv --probes <remote-probe-ids> \
   --start <epoch> --end <epoch> \
   --configured-interval 20 \
   --label ten-probe-1000 \
@@ -108,7 +127,11 @@ python3 -B scripts/m6_load_analyzer.py \
 
 `--probes id1,id2` limits the analysis to some probes. The exit status is 0
 when every pair meets the threshold and 1 otherwise; the summary line goes to
-stderr.
+stderr. With a roster, only selected roster pairs contribute to completeness,
+latency and duplicates. Each pair with zero samples has zero completeness.
+An empty selection fails. Evidence records `completeness.pair_source` as
+`roster`. Without `--expected-pairs`, `pair_source` is `observations` and only
+pairs observed inside the window can be evaluated.
 
 `schema_version` is 2 (version 1 had no cap, duplicate handling or
 `median_gap_s`). Near-duplicate timestamps within 1 ms are counted once,
