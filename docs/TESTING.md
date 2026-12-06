@@ -1531,6 +1531,37 @@ The replay/delete lock-observer tests also require `GRANT PROCESS ON *.* TO
 allows 40 minutes per race-test package; the former 15-minute repository limit
 could expire while ordinary migration fixtures were still making progress.
 
+### Lease deadlock, reconnect and watchdog regressions (#256–#258)
+
+The reconnect tests exercise a failed dial, a short session following a
+validated health frame, another failed dial, and an immediate post-health close.
+The expected failure counts are `[1, 1, 2, 3]`. The TLS/WebSocket test uses a
+degraded frame to establish contact. The watchdog test covers a cut 13 seconds
+after a healthy frame, leaving 77 seconds on the 90-second loss timer.
+
+```sh
+go test -race -count=1 ./internal/core/services ./internal/adapters/probe ./internal/bootstrap \
+  -run 'Issue257|Issue258|ReconnectDelay|ProbeWatchdog|ProbeConnector'
+```
+
+Use the disposable MariaDB setup above for the lease tests. The test user
+needs `PROCESS` to observe native lock waits. Set the database session time
+zone to UTC. The Go driver's `loc=UTC` parameter controls Go timestamp decoding.
+
+```sh
+: "${TEST_MARIADB_DSN:?Set an owned disposable MariaDB test database}"
+go test -race -count=1 -timeout 40m -json ./internal/adapters/repository \
+  -run '^TestIssue256|^TestMonitorDeleteConcurrencyDiagnostic$'
+```
+
+Check the JSON for zero skips. `TestIssue256NativeClaimDeadlock` observes a
+real lock wait and exactly one 1213 victim, then checks that both leases
+committed with epoch 1. `TestIssue256NativeSnapshotConflict` exercises MariaDB
+error 1020 through a stale snapshot. The driver-injection tests cover retry
+limits, cancellation, fresh authority checks and ambiguous commits. Check the
+`/mariadb/claim` and `/mariadb/refresh` cases of
+`TestIssue256LeaseAmbiguousCommitDoesNotReplay` and the
+`DeleteVersusWorkerLeaseLifecycle` case of `TestMonitorDeleteConcurrencyDiagnostic`.
 
 ### 2.7 External fixture tests (Redis, MongoDB, edge disk-full)
 

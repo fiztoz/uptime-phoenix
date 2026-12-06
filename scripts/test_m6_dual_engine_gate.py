@@ -123,6 +123,8 @@ M7_LEAVES |= {
 M7_LEAVES |= {f"TestOperativeCutoverContract/mariadb/{case}" for case in ("ColdMembership", "DrainAmbiguousResumes", "DrainExpiredInFlightResumes", "DrainPendingAndStarted", "FencesAndStageOrder", "GateSuppression", "LocalProviderJournal", "MigrationConstraints", "MissingPreparation", "RemoteMembership", "aggregate", "both",)}
 M7_LEAVES |= {f"TestOperativeRefinementContract/mariadb/{case}" for case in ("AdoptionFutureReceipt", "AdoptionObservationBoundary", "AdoptionReceiptBoundary", "BusyCodeAlignsAndRearms", "CorruptionBlocks", "DigestMismatchRefused", "DigestOnlyPlans", "DisableDrainsApplying", "DisableDrainsQuiesced", "DisableDrainsQuiescing", "RemoteBusyRearmsFromReceipt", "RepeatThrottle", "ResumeWithdrawsQueuedPhase", "StandbyNeverPreventsOperativeOpen",)}
 M7_LEAVES |= {f"TestOperativeProviderLifecycle/mariadb/{case}" for case in ("AmbiguousSendDoesNotRefuseQuiesce", "ProviderErrorDoesNotBlockDrain", "aggregate", "both",)}
+M7_LEAVES |= {f"TestOperativeProviderLifecycle/mariadb/WebhookScopes/{mode}"
+              for mode in ("regional", "aggregate", "both")}
 M7_LEAVES |= {f"TestOperativeCutoverSessionContract/mariadb/{case}" for case in ("aggregate", "both",)}
 M7_LEAVES |= {f"TestOperativeUpgradeContract/mariadb/{case}" for case in ("LegacyAmbiguity", "HeldRuntime",)}
 M7_LEAVES |= {f"TestOperativeProviderFences/mariadb/{case}" for case in ("MissingRegionalFact", "MissingPreparation", "AvailableAt", "FinishClockRollback")}

@@ -2,12 +2,17 @@ package repository_test
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
+	"net/http"
+	"net/http/httptest"
+	"slices"
 	"testing"
 	"time"
 
 	"github.com/google/uuid"
 
+	"github.com/fiztoz/uptime-phoenix/internal/adapters/notifier"
 	"github.com/fiztoz/uptime-phoenix/internal/core/domain"
 	"github.com/fiztoz/uptime-phoenix/internal/core/ports"
 	"github.com/fiztoz/uptime-phoenix/internal/core/services"
@@ -95,7 +100,128 @@ func TestOperativeProviderLifecycle(t *testing.T) {
 			})
 			t.Run("BusyQuiesceKeepsRegionalPaging", func(t *testing.T) { testBusyQuiesceKeepsRegionalPaging(t, engine) })
 			t.Run("AmbiguousSendDoesNotRefuseQuiesce", func(t *testing.T) { testAmbiguousSendDoesNotRefuseQuiesce(t, engine) })
+			for _, mode := range []domain.AlertDelivery{domain.AlertDeliveryRegional, domain.AlertDeliveryAggregate, domain.AlertDeliveryBoth} {
+				t.Run("WebhookScopes/"+string(mode), func(t *testing.T) { testWebhookScopes(t, engine, mode) })
+			}
 		})
+	}
+}
+
+// Exercise both delivery workers against one real HTTP receiver. A successful
+// outbox claim alone cannot show which scopes a channel actually received.
+func testWebhookScopes(t *testing.T, engine string, mode domain.AlertDelivery) {
+	type page struct {
+		Scope    domain.IncidentScope `json:"delivery_scope"`
+		Incident string               `json:"source_alert_id"`
+		Severity string               `json:"severity"`
+		Probe    *struct{ ID string } `json:"probe"`
+	}
+	inbox := make(chan page, 16)
+	sink := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var p page
+		if err := json.NewDecoder(r.Body).Decode(&p); err != nil {
+			t.Errorf("invalid webhook payload: %v", err)
+			w.WriteHeader(http.StatusBadRequest)
+			return
+		}
+		select {
+		case inbox <- p:
+		default:
+			t.Error("too many webhook deliveries")
+		}
+		w.WriteHeader(http.StatusNoContent)
+	}))
+	t.Cleanup(sink.Close)
+
+	o := newOperativeFixture(t, engine, "", 1, false)
+	ctx := t.Context()
+	links, err := o.p.repos.MonitorNotificationRepo.ListByMonitor(ctx, o.p.monitor.ID)
+	if err != nil || len(links) != 1 {
+		t.Fatalf("channel links: got %d, error %v", len(links), err)
+	}
+	channel, err := o.p.repos.NotificationRepo.GetByID(ctx, links[0].NotificationID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	channel.Config = map[string]any{"url": sink.URL}
+	if err := o.p.repos.NotificationRepo.Update(ctx, channel); err != nil {
+		t.Fatal(err)
+	}
+	replaceBindingMode(t, o.p.f, o.p.monitor.ID, 1, domain.LocalProbeID, mode)
+	active, err := refreshService(t, o.p.f, o.p.f.db).Refresh(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := o.p.active.(ports.LocalDeliveryPreparationRoundReconciler).ReconcileLocalDeliveryPreparationRounds(ctx, *active); err != nil {
+		t.Fatal(err)
+	}
+	if mode != domain.AlertDeliveryRegional {
+		driveOperativeActive(t, o)
+	}
+	o.p.consumer.SetProviderAuthority(o.store, o.store)
+	o.p.consumer.RegisterSender(notifier.WebhookSender{})
+	service, err := services.NewOperativeDeliveryService(o.store, o.store, o.store, operativeOwner, true, notifier.Get)
+	if err != nil {
+		t.Fatal(err)
+	}
+	scopes := map[domain.AlertDelivery][]domain.IncidentScope{
+		domain.AlertDeliveryRegional:  {domain.IncidentScopeRegional},
+		domain.AlertDeliveryAggregate: {domain.IncidentScopeAggregate},
+		domain.AlertDeliveryBoth:      {domain.IncidentScopeAggregate, domain.IncidentScopeRegional},
+	}[mode]
+	incidents := make(map[domain.IncidentScope]string)
+	for _, status := range []domain.Status{domain.StatusDown, domain.StatusUp} {
+		o.record(t, status)
+		o.p.send(t)
+		if mode == domain.AlertDeliveryRegional {
+			if _, err := service.ReconcileBatch(ctx); err != nil {
+				t.Fatal(err)
+			}
+		} else {
+			o.run(t, true)
+		}
+		worked, err := service.ProcessNext(ctx)
+		if err != nil || worked != slices.Contains(scopes, domain.IncidentScopeAggregate) {
+			t.Fatalf("%s aggregate work: %t, error %v", status, worked, err)
+		}
+		o.p.send(t)
+		if extra, err := service.ProcessNext(ctx); err != nil || extra {
+			t.Fatalf("%s extra aggregate work: %t, error %v", status, extra, err)
+		}
+
+		var received []domain.IncidentScope
+		for len(inbox) > 0 {
+			p := <-inbox
+			received = append(received, p.Scope)
+			if p.Incident == "" || p.Severity != status.String() {
+				t.Fatalf("%s received wrong severity or empty incident: %+v", status, p)
+			}
+			if p.Scope == domain.IncidentScopeRegional && (p.Probe == nil || p.Probe.ID != domain.LocalProbeID) ||
+				p.Scope == domain.IncidentScopeAggregate && p.Probe != nil {
+				t.Fatalf("%s received mismatched probe for %s: %+v", status, p.Scope, p.Probe)
+			}
+			if status == domain.StatusDown {
+				if p.Scope == domain.IncidentScopeRegional {
+					alert, err := o.p.repos.AlertRepo.GetOpenByMonitorID(ctx, o.p.monitor.ID)
+					if err != nil {
+						t.Fatal(err)
+					}
+					if p.Incident != alert.SourceAlertID {
+						t.Fatalf("regional webhook incident %q, want %q", p.Incident, alert.SourceAlertID)
+					}
+				}
+				incidents[p.Scope] = p.Incident
+			} else if incidents[p.Scope] != p.Incident {
+				t.Fatalf("%s recovery incident = %s, want %s", p.Scope, p.Incident, incidents[p.Scope])
+			}
+		}
+		slices.Sort(received)
+		if !slices.Equal(received, scopes) {
+			t.Fatalf("%s received scopes %v, want %v", status, received, scopes)
+		}
+	}
+	if mode == domain.AlertDeliveryBoth && incidents[domain.IncidentScopeRegional] == incidents[domain.IncidentScopeAggregate] {
+		t.Fatal("aggregate and regional pages shared one incident identity")
 	}
 }
 

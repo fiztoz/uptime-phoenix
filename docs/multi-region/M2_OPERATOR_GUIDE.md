@@ -237,19 +237,26 @@ endpoint answers 501 `watchdog_unavailable`; `PROBES_ENABLED=false` answers 503
 config pipeline prepares a new revision from them, and the probe detail
 watchdog diagnostics report when the probe applies it.
 
-`lost_after_seconds` counts from the last healthy application-health frame, not
-from the transport disconnect. A disconnect or a degraded health frame does not
-restart it. With 15-second health frames and a 5-second idle check, a network
-cut is usually detected 75 to 95 seconds later at the 90-second default, and later
-under load. Keep the
-value comfortably above 20 seconds. See
-[PROTOCOL.md](PROTOCOL.md) for the exact deadline rules.
-
 Channel deletion removes its saved reference and changes the next complete
 snapshot without requiring a settings edit. Disabled channels and watchdog-only
 templates remain in the complete dependency graph, even with zero assigned
 monitors. Settings revisions are separate from complete config revisions and
 applied receipts. Do not infer one from the other.
+
+The watchdog measures `lost_after_seconds` (CLI `--lost-after-seconds`) from the
+last healthy application-health frame. Before the first healthy frame, it uses
+the startup or restore baseline. With 15-second health frames and 5-second idle
+checks, a cut is usually detected 75–95 seconds later at the 90-second default.
+A frame received 13 seconds before the cut leaves 77 seconds until the deadline.
+Scheduling and storage delays can extend detection time. Choose a loss interval
+comfortably above 20 seconds. [Watchdog deadline rules](PROTOCOL.md)
+
+Dial or handshake failures back off for 1, 2, 4, 8, 16, then 30 seconds, with
+jitter capped at 30 seconds. A validated, authenticated application-health frame
+followed by at least one second of session operation resets the next delay to
+the first step (1–1.25 seconds). Degraded frames qualify for this reconnect
+reset. A handshake alone or an immediate post-health close keeps the escalating
+delay. Only healthy frames advance the watchdog's health deadline.
 
 Each side pages after sustained loss of valid application health, and recovery
 requires continuous healthy frames for the configured interval. A handshake alone

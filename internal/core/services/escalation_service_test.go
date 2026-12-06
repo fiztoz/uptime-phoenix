@@ -347,9 +347,10 @@ func (r *escFakeStateRepo) CancelByAlertID(_ context.Context, alertID int64) err
 }
 
 type escSend struct {
-	ids     []int64
-	message string
-	ackURL  string
+	ids           []int64
+	message       string
+	ackURL        string
+	sourceAlertID string
 }
 
 type escFakeNotifier struct {
@@ -362,7 +363,7 @@ type escFakeNotifier struct {
 func (n *escFakeNotifier) DispatchToNotificationIDs(_ context.Context, ids []int64, alert domain.AlertContext) error {
 	n.mu.Lock()
 	defer n.mu.Unlock()
-	n.sends = append(n.sends, escSend{ids: append([]int64(nil), ids...), message: alert.Message, ackURL: alert.AckURL})
+	n.sends = append(n.sends, escSend{ids: append([]int64(nil), ids...), message: alert.Message, ackURL: alert.AckURL, sourceAlertID: alert.SourceAlertID})
 	return n.err
 }
 
@@ -752,6 +753,32 @@ func TestEscalationRun_ExactlyDueSendsTheStepsChannels(t *testing.T) {
 	}
 	if len(sends[0].ids) != 2 || sends[0].ids[0] != 100 || sends[0].ids[1] != 101 {
 		t.Fatalf("dispatched to %v; want exactly [100 101]", sends[0].ids)
+	}
+}
+
+func TestEscalationRun_PreservesSourceAlertID(t *testing.T) {
+	for _, tc := range []struct{ name, id string }{
+		{"identified", "10101010-1234-4abc-8abc-123412341234"},
+		{"legacy_without_identity", ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h := newEscHarness(t)
+			m := h.monitor(nil)
+			p := h.policies.seed(true, step(1, 0, 100))
+			if err := h.assign.AssignMonitor(t.Context(), m.ID, p.ID); err != nil {
+				t.Fatal(err)
+			}
+			alert := h.openFiringAlert(t, m)
+			alert.SourceAlertID = tc.id
+			if err := h.alerts.Update(t.Context(), alert); err != nil {
+				t.Fatal(err)
+			}
+			h.runDue(t)
+			sends := h.notifier.all()
+			if len(sends) != 1 || sends[0].sourceAlertID != tc.id {
+				t.Fatalf("provider calls = %+v, want one with source_alert_id %q", sends, tc.id)
+			}
+		})
 	}
 }
 

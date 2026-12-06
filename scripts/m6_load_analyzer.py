@@ -30,7 +30,8 @@ A single missed heartbeat always counts as missing, and a perfect cadence
 scores 100 % wherever the window happens to start.
 
 Input: tab-separated rows "monitor_id probe_id observed_at received_at" with
-epoch seconds (fractional allowed); see scripts/M6_LOAD_ANALYZER.md for the
+epoch seconds (fractional allowed). For fleet acceptance, also supply the expected assignment
+roster as two tab-separated fields: monitor_id and probe_id. See scripts/M6_LOAD_ANALYZER.md for the
 export query. Standard library only.
 """
 import argparse
@@ -122,7 +123,7 @@ def pair_completeness(times, start, end, configured):
         "duplicates": duplicates,
         "missing": missing,
         "expected": expected,
-        "completeness": round(len(ts) / expected, 6) if expected else 1.0,
+        "completeness": round(len(ts) / expected, 6) if expected else 0.0,
         "max_gap_s": round(max(gaps), 3) if gaps else None,
     }
 
@@ -181,14 +182,31 @@ def read_observations(lines):
     return rows
 
 
-def analyze(rows, start, end, configured, probes=None, label=""):
+def read_expected_pairs(lines):
+    """Read the stable assignment roster captured at the beginning of the window."""
+    pairs = set()
+    for n, line in enumerate(lines, 1):
+        fields = line.rstrip("\r\n").split("\t")
+        if not line.strip() or fields == ["monitor_id", "probe_id"]:
+            continue
+        if len(fields) != 2 or not all(field.strip() for field in fields):
+            raise ValueError(f"roster line {n}: expected tab-separated monitor_id and probe_id")
+        pairs.add(tuple(fields))
+    return pairs
+
+
+def analyze(rows, start, end, configured, probes=None, label="", expected_pairs=None):
     keep = set(probes) if probes else None
     rows = [r for r in rows if keep is None or r[1] in keep]
-    in_window = [r for r in rows if start <= r[2] < end]
     pairs = {}
+    if expected_pairs is not None:
+        pairs = {pair: [] for pair in expected_pairs if keep is None or pair[1] in keep}
+        rows = [r for r in rows if (r[0], r[1]) in pairs]
+    in_window = [r for r in rows if start <= r[2] < end]
     for monitor_id, probe_id, observed, _ in in_window:
         pairs.setdefault((monitor_id, probe_id), []).append(observed)
     completeness = completeness_summary(pairs, start, end, configured)
+    completeness["pair_source"] = "roster" if expected_pairs is not None else "observations"
     delays = [r[3] - r[2] for r in rows if r[3] is not None and start <= r[3] < end]
     gaps = [p["max_gap_s"] for p in completeness["per_pair"] if p["max_gap_s"] is not None]
     return {
@@ -210,6 +228,7 @@ def analyze(rows, start, end, configured, probes=None, label=""):
 def main(argv=None):
     ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     ap.add_argument("--observations", required=True, help="TSV export of probe observations ('-' for stdin)")
+    ap.add_argument("--expected-pairs", metavar="TSV", help="roster of monitor_id and probe_id pairs to score, including silent assignments")
     ap.add_argument("--start", type=float, required=True, help="window start, epoch seconds UTC")
     ap.add_argument("--end", type=float, required=True, help="window end, epoch seconds UTC")
     ap.add_argument("--configured-interval", type=int, required=True, help="configured monitor check interval, seconds")
@@ -223,7 +242,14 @@ def main(argv=None):
     with src:
         rows = read_observations(src)
     probes = [p for p in a.probes.split(",") if p] or None
-    result = analyze(rows, a.start, a.end, a.configured_interval, probes, a.label)
+    roster = None
+    if a.expected_pairs is not None:
+        try:
+            with open(a.expected_pairs, encoding="utf-8") as f:
+                roster = read_expected_pairs(f)
+        except (OSError, ValueError) as exc:
+            ap.error(str(exc))
+    result = analyze(rows, a.start, a.end, a.configured_interval, probes, a.label, roster)
     text = json.dumps(result, indent=1, sort_keys=True) + "\n"
     if a.out == "-":
         sys.stdout.write(text)

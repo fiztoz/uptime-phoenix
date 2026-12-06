@@ -1991,6 +1991,14 @@ incident and delivery writes and is not retried as an evaluation-state race.
 Local scheduler and push ingestion deliberately carry no worker fence. A
 fenced result on the legacy non-transactional save path fails closed.
 
+MariaDB lease claim, refresh and release retry a typed InnoDB deadlock (1213)
+immediately, up to four attempts in total. Claim and refresh open a fresh
+transaction, reacquire their locks and read the clock again on every attempt.
+Only the committed attempt supplies candidates or affected-row counts. Release
+retries its single atomic statement. Cancellation stops further attempts and
+preserves both the context error and the deadlock. Other errors, including
+ambiguous commit outcomes, return to the caller.
+
 Do not rely on this fencing during a mixed-version rollout while old sharded
 workers can still write unfenced results; drain/stop those workers first.
 

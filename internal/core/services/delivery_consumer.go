@@ -724,6 +724,7 @@ func (c *DeliveryOutboxConsumer) buildAlertContext(
 	alert := domain.AlertContext{
 		AlertScope: domain.AlertScopeMonitor,
 		ProbeID:    delivery.ProbeID, AssignmentGeneration: delivery.AssignmentGeneration, DeliveryScope: domain.IncidentScopeRegional,
+		SourceAlertID:      delivery.SourceAlertID,
 		MonitorID:          delivery.MonitorID,
 		MonitorName:        monitorName,
 		MonitorType:        monitorType,

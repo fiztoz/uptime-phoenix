@@ -277,6 +277,52 @@ class Evidence(unittest.TestCase):
         self.assertEqual(by["m1"]["seen"], len(series()))
         self.assertEqual(ev["completeness"]["duplicates"], 1)
 
+    def test_roster_keeps_silent_pairs_and_scopes_all_metrics(self):
+        rows = [("m1", "p1", t, t + 0.1) for t in series()]
+        rows += [("unrelated", "p1", T1, T1 + 100)] * 2
+        rows += [("m2", "p1", T1 - 1, None), ("m2", "p1", T2, None)]
+        roster = [("m1", "p1"), ("m2", "p1"), ("m3", "p2")]
+        ev = analyzer.analyze(rows, T1, T2, CFG, probes=["p1"], expected_pairs=roster)
+        c = ev["completeness"]
+        self.assertFalse(c["pass"])
+        self.assertEqual((c["pairs"], c["pairs_below_threshold"], c["pair_source"]), (2, 1, "roster"))
+        silent = c["per_pair"][1]
+        self.assertEqual((silent["monitor_id"], silent["seen"], silent["completeness"]), ("m2", 0, 0.0))
+        self.assertGreater(silent["missing"], 0)
+        self.assertEqual(ev["duplicate_monitor_probe_time"], 0)
+        self.assertEqual(ev["ingest_delay_s"]["max"], 0.1)
+
+    def test_empty_selected_roster_cannot_pass(self):
+        for roster in ([], [("m1", "p2")]):
+            c = analyzer.analyze(self.rows(), T1, T2, CFG, probes=["p1"], expected_pairs=roster)["completeness"]
+            self.assertEqual((c["pass"], c["pairs"]), (False, 0))
+
+    def test_silent_pair_in_short_window_cannot_pass(self):
+        c = analyzer.analyze([], T1, T1 + 1, CFG, expected_pairs=[("m1", "p1")])["completeness"]
+        self.assertEqual((c["pass"], c["min_completeness"]), (False, 0.0))
+
+    def test_cli_roster_missing_all_observations_for_one_assignment(self):
+        with tempfile.TemporaryDirectory() as d:
+            obs, roster, out = (Path(d, name) for name in ("obs.tsv", "roster.tsv", "out.json"))
+            roster.write_text("monitor_id\tprobe_id\nm1\tp1\nm2\tp1\n", encoding="utf-8")
+            obs.write_text("".join(f"m1\tp1\t{t}\n" for t in series()), encoding="utf-8")
+            args = ["--observations", str(obs), "--start", str(T1), "--end", str(T2),
+                    "--configured-interval", str(CFG), "--out", str(out)]
+            with redirect_stderr(io.StringIO()):
+                self.assertEqual(analyzer.main(args), 0)
+                self.assertEqual(json.loads(out.read_text())["completeness"]["pair_source"], "observations")
+                self.assertEqual(analyzer.main(args + ["--expected-pairs", str(roster)]), 1)
+                c = json.loads(out.read_text())["completeness"]
+                self.assertEqual((c["pairs"], c["pairs_below_threshold"]), (2, 1))
+                with self.assertRaises(SystemExit) as exc:
+                    analyzer.main(args + ["--expected-pairs", ""])
+                self.assertEqual(exc.exception.code, 2)
+                for malformed in ("m1\n", "m1\t\n", "m1\tp1\tx\n"):
+                    roster.write_text(malformed)
+                    with self.assertRaises(SystemExit) as exc:
+                        analyzer.main(args + ["--expected-pairs", str(roster)])
+                    self.assertEqual(exc.exception.code, 2)
+
     def test_capped_pairs_are_counted(self):
         rows = self.rows() + [("m4", "p3", t, None) for t in series(cadence=28.0)]
         c = analyzer.analyze(rows, T1, T2, CFG)["completeness"]

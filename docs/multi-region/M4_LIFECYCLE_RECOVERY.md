@@ -137,11 +137,9 @@ See [M3 source reset acceptance](M3_SOURCE_RESET_ACCEPTANCE.md) and
    (`restore_loss`) and current state; it cannot reconstruct data no longer
    stored anywhere.
 3. **Re-run clear-history for any monitor whose history was cleared after the
-   backup's timestamp.** A backup taken before a clear contains neither the
-   cleared evidence nor its fence, so replayed pre-backup queues can resurrect
-   rows the operator had removed. Re-running the clear removes them again and
-   installs the fence for everything that follows. This step is what makes the
-   T36 guarantee hold across a hub restore.
+   backup's timestamp.** Restoring a pre-clear backup can bring back old rows
+   and loses the later clear-history fence. Re-running the clear removes the
+   restored rows and reinstates the fence against queued evidence (T36).
 4. Reconcile inactive enrollment records: a restored hub must not accept an old
    enrollment token, and a probe whose credential was lost reenrolls through
    `phoenix-probe-admin register` + `enroll` (register adopts and re-enables a
@@ -158,13 +156,20 @@ See [M3 source reset acceptance](M3_SOURCE_RESET_ACCEPTANCE.md) and
    … --stream-id …`, then `probe reset-stream --plan-file` on the stopped
    source, then `activate-reset` with the receipt. Old sequence space is
    retired; nothing may reuse it.
-3. Restart the source. It replays retained telemetry under the new epoch; the
-   hub accepts it as new sequence space, and any evidence covered by a
-   clear-history fence is still dropped and acknowledged (the fence is scoped
-   by monitor/probe/generation, not by stream).
-4. If the source's local identity or credential is missing, reenroll before
+3. Preserve and verify the reset archive before restarting. Reset archives the
+   old SQLite state under its original epoch, clears the active telemetry queue,
+   alerts, regional state, delivery outbox, watchdog state and gaps, and starts
+   the new stream at sequence zero. It does **not** automatically replay the
+   archived telemetry into the new epoch. Uncommitted old-epoch observations
+   remain archive evidence, not recovered hub history. New checks produce new
+   telemetry after restart. Validate pending-history recovery separately before
+   resetting a current, intact source when that recovery is possible.
+4. Retain the hub's clear-history fences. They continue to reject covered
+   evidence; a stream reset must not be treated as permission to restore cleared
+   history. This is distinct from replaying an old queue, which reset removes.
+5. If the source's local identity or credential is missing, reenroll before
    reconnecting.
-5. **If step 2 was skipped** (the snapshot was restored and the source restarted
+6. **If step 2 was skipped** (the snapshot was restored and the source restarted
    on its old stream), the hub does not reuse the old sequence space and does
    not wedge either (#192). While the source has created fewer sequences than
    the hub committed, the handshake is refused (`committed_cursor_ahead`) and the
@@ -174,7 +179,8 @@ See [M3 source reset acceptance](M3_SOURCE_RESET_ACCEPTANCE.md) and
    committed sequence are rejected as `sequence_reused` (logged at error level,
    not stored) and everything past the hub cursor is stored again. The rejected
    events, from the restore until the source passed the hub cursor, are lost.
-   Run step 2 to avoid that loss.
+   Run step 2 before resuming checks to give new observations fresh sequence
+   numbers. Account for any old observations remaining in the reset archive.
 
 ### 5.3 Combined hub + edge recovery order
 

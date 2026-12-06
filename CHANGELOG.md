@@ -13,6 +13,8 @@ at the bottom.
 
 ### Fixed
 
+- Hub-local regional webhook pages and escalations now include the stored
+  `source_alert_id`, so receivers can correlate pages for the same incident.
 - Monitor details show completed metrics and chart requests while history and
   conditions are still loading. Live updates during a chart request trigger a
   single follow-up refresh (#266). Regional charts now aggregate the entire

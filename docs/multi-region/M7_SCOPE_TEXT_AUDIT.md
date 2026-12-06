@@ -40,6 +40,38 @@ Every provider's most visible title was rendered for one regional and one aggreg
 3. Aggregate webhook payload carries `delivery_scope: "aggregate"` and `source_alert_id`: **closed** (#178).
 4. The two scopes have different titles: **closed** for the shared title (#178). Slack built its header block from the monitor name alone, so in `both` mode the two Slack pages still looked the same. This change adds the suffix there (`TestSlackSender_Send_AggregateHeaderNamesScope`).
 
+## Webhook delivery through the selected modes (2026-12-06)
+
+A disposable SQLite hub selected each mode through the assignment API. Two
+native TLS-enrolled probes checked the same target. After both cutovers became
+active, the target returned HTTP 503 and then recovered. On `af01c8e` the
+loopback webhook recorded the following counts twice, with no additional pages
+in the 15 seconds following recovery.
+
+| Selected mode | DOWN pages | UP pages |
+|---|---|---|
+| `regional` | 2 regional | 2 regional |
+| `aggregate` | 1 aggregate | 1 aggregate |
+| `both` | 2 regional and 1 aggregate | 2 regional and 1 aggregate |
+
+Replacing one remote probe with the hub-local source exposed an empty
+`source_alert_id` on its four regional DOWN and UP pages. The local sender now
+forwards the stored incident UUID. Each recovery carries the same identity as
+its DOWN page, and the aggregate and regional incidents have separate IDs.
+
+To repeat the database and HTTP receiver regression, run this command with
+`TEST_MARIADB_DSN` pointing to a disposable MariaDB schema. The test also runs
+on SQLite.
+
+```sh
+go test ./internal/adapters/repository -run '^TestOperativeProviderLifecycle$/(sqlite|mariadb)/WebhookScopes/' -count=1 -v
+```
+
+Earlier four-region AWS runs verified aggregate-only DOWN and UP delivery and
+regional fallback during a lost region. The single-host checks above extend
+coverage to deliberately selected `regional` and active `both` modes.
+[Aggregate results](https://github.com/fiztoz/uptime-phoenix/issues/228#issuecomment-6729034624) · [Fallback results](https://github.com/fiztoz/uptime-phoenix/issues/220#issuecomment-6716064267)
+
 ## Still open
 
 - Live opt-in acceptance: an operator turns on `PROBES_AGGREGATE_PAGING_ENABLED`, selects each mode, and receives only the configured scopes on a real channel. That needs a multi-region deployment.

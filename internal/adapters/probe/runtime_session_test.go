@@ -5,13 +5,16 @@ import (
 	"context"
 	"crypto/sha256"
 	"crypto/tls"
+	"database/sql"
 	"encoding/base64"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"net/http"
 	"net/http/httptest"
 	"net/netip"
 	"os"
+	"path/filepath"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -51,7 +54,7 @@ func TestEdgeRuntimeFencingConfigReceiptAndShutdown(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer func() { _ = id.Close() }()
-	store, err := edge.Open(t.Context(), dir, domain.EdgeIdentity{ProbeID: id.ProbeID, StreamID: id.StreamID, Fingerprint: id.Fingerprint})
+	store, err := edge.Open(t.Context(), dir, domain.EdgeIdentity{ProbeID: id.ProbeID, StreamID: id.StreamID, Fingerprint: id.Fingerprint}, edge.WithTelemetryEncoder(EdgeTelemetryEncoder{}))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -76,7 +79,7 @@ func TestEdgeRuntimeFencingConfigReceiptAndShutdown(t *testing.T) {
 	runtime, err := NewEdgeRuntime(func(ctx context.Context) (domain.EdgeIdentity, int64, error) {
 		d, err := store.ReadDiagnostics(ctx)
 		return d.Identity, d.FirstRetainedSeq, err
-	}, store, configs, EdgeRuntimeConfig{AgentVersion: "test", Capabilities: []string{"snapshot.v1", "checker.http.v1", "notifier.webhook.v1", "proxy.socks5.v1"}}, func(ctx context.Context) (Health, error) {
+	}, store, configs, EdgeRuntimeConfig{AgentVersion: "test", Capabilities: []string{"snapshot.v1", AcknowledgementCapability, "checker.http.v1", "notifier.webhook.v1", "proxy.socks5.v1"}}, func(ctx context.Context) (Health, error) {
 		i, err := store.ReadIdentity(ctx)
 		healthy, queue := true, int64(0)
 		return Health{Role: "probe", Ready: i.ConfigRevision > 0, DBWritable: true, SchedulerHealthy: &healthy, ConfigRevision: Decimal(i.ConfigRevision), QueueBytes: &queue, ClockTime: Timestamp(time.Now().UTC()), Errors: []string{}}, err
@@ -84,6 +87,7 @@ func TestEdgeRuntimeFencingConfigReceiptAndShutdown(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	runtime.SetCommands(store)
 	defer func() { _ = runtime.Close() }()
 	handler, err := NewEdgeHTTPHandler(id, enrollment, runtime.Handle, func(context.Context) EdgeReadiness { return EdgeReadiness{} })
 	if err != nil {
@@ -266,12 +270,96 @@ func TestEdgeRuntimeFencingConfigReceiptAndShutdown(t *testing.T) {
 	if err != nil || !bytes.Equal(plain, document) {
 		t.Fatal("applied receipt preceded exact-byte persistence")
 	}
+	// Seed one isolated firing incident (no scheduler or provider executes in
+	// this fixture). Validate that an otherwise valid ACK cannot run with a
+	// stale envelope, and that the identical payload succeeds with authority.
+	resolved, err := configs.Load(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	a := resolved.Assignments[0]
+	now := time.Now().UTC().Truncate(time.Microsecond)
+	sourceID := uuid.NewString()
+	incident := domain.RegionalIncident{SourceAlertID: sourceID, ProbeID: id.ProbeID, MonitorID: a.Monitor.ID, AssignmentGeneration: a.Generation, ConfigRevision: resolved.Metadata.Revision, Scope: domain.IncidentScopeRegional, SubjectKind: domain.IncidentSubjectAvailability, Status: domain.AlertStatusFiring, TransitionVersion: 1, StartedAt: now}
+	_, err = store.CommitEdgeCheck(t.Context(), domain.EdgeCheckRecord{Observation: domain.RegionalObservation{ProbeID: id.ProbeID, StreamID: id.StreamID, MonitorID: a.Monitor.ID, AssignmentGeneration: a.Generation, ConfigRevision: resolved.Metadata.Revision, Status: domain.StatusDown, RawStatus: domain.StatusDown, DownCount: 1, Important: true, ObservedAt: now, ReceivedAt: now}, Incident: &incident})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ack := domain.ProbeAlertAcknowledgement{CommandID: uuid.NewString(), ProbeID: id.ProbeID, SourceAlertID: sourceID, AssignmentGeneration: a.Generation, ActorDisplayName: "Test operator", CreatedAt: now, ExpiresAt: now.Add(time.Minute)}
+	payload, err := (AcknowledgementCodec{}).EncodeAcknowledgement(t.Context(), ack)
+	if err != nil {
+		t.Fatal(err)
+	}
+	inspect, err := sql.Open("sqlite", "file:"+filepath.Join(dir, "edge.db")+"?mode=ro")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = inspect.Close() }()
+	receiptCount := func() int {
+		t.Helper()
+		var count int
+		if err := inspect.QueryRowContext(t.Context(), "SELECT COUNT(*) FROM edge_applied_commands WHERE command_id = ?", ack.CommandID).Scan(&count); err != nil {
+			t.Fatal(err)
+		}
+		return count
+	}
+	if receiptCount() != 0 {
+		t.Fatal("command receipt existed before attempt")
+	}
+	before, err := store.ReadIdentity(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	sendCommand := func(conn *websocket.Conn, generation Decimal) {
+		t.Helper()
+		frame, err := encodeCommandRequestFrame(generation, payload)
+		if err != nil {
+			t.Fatal(err)
+		}
+		ctx, cancel := context.WithTimeout(t.Context(), 3*time.Second)
+		defer cancel()
+		if err := conn.Write(ctx, websocket.MessageText, frame); err != nil {
+			t.Fatal(err)
+		}
+	}
+	sendCommand(current, 2) // live socket belongs to generation 3
+	requireClosed(current)
+	after, err := store.ReadIdentity(t.Context())
+	if err != nil || after.LastCreatedSeq != before.LastCreatedSeq || after.ConnectionGeneration != 3 || receiptCount() != 0 {
+		t.Fatal("stale command mutated durable state", err)
+	}
+	evidence, err := store.ReadEdgeEvidence(t.Context(), a.Monitor.ID, a.Generation)
+	if err != nil || evidence.Incident == nil || evidence.Incident.Status != domain.AlertStatusFiring || evidence.Incident.TransitionVersion != 1 {
+		t.Fatal("stale command changed incident", err)
+	}
+	authorized := dial(4, nil)
+	if h, readErr := read(authorized); readErr != nil || h.Type != "health" {
+		t.Fatal("command control session unavailable")
+	}
+	sendCommand(authorized, 4)
+	for {
+		response, readErr := read(authorized)
+		if readErr != nil {
+			t.Fatal(readErr)
+		}
+		if response.Type == "health" {
+			continue
+		}
+		var outcome CommandResult
+		if response.Type != "command.result" || json.Unmarshal(response.Payload, &outcome) != nil || outcome.CommandID != ack.CommandID || outcome.Status != "applied" {
+			t.Fatal("valid command positive control failed")
+		}
+		break
+	}
+	evidence, err = store.ReadEdgeEvidence(t.Context(), a.Monitor.ID, a.Generation)
+	after, identityErr := store.ReadIdentity(t.Context())
+	if err != nil || identityErr != nil || evidence.Incident == nil || evidence.Incident.Status != domain.AlertStatusAcked || evidence.Incident.TransitionVersion != 2 || receiptCount() != 1 || after.LastCreatedSeq != before.LastCreatedSeq+1 {
+		t.Fatal("positive control lacked one durable receipt/transition", err, identityErr)
+	}
 	if err := runtime.Close(); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := read(current); err == nil {
-		t.Fatal("runtime shutdown left session alive")
-	}
+	requireClosed(authorized)
 	if err := runtime.Close(); err != nil {
 		t.Fatal("repeated close failed")
 	}
