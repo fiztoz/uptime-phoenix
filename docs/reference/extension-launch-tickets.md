@@ -79,3 +79,23 @@ Each receiver uses `BASE_PATH` and the following settings.
 | `PHOENIX_LAUNCH_SESSION_KEY_FILE` | Mounted receiver-local signing key, shared by replicas |
 
 Enable one registration after all hub, SPA and receiver replicas support the contract. Old SPA clients using the frame route get a relaunch instruction. A failed ticket exchange stays closed. To roll back, configure independent Ingress authentication for the direct dashboard and explicitly select `ingress` on both sides. Changing a registration's destination requires rolling all hub replicas consistently. Disabling an account or grant prevents further issuance and redemption. A dashboard session already created at a receiver expires within five minutes.
+
+## Staging verification — 2026-12-06
+
+For [#332](https://github.com/fiztoz/uptime-phoenix/issues/332), the Helm chart and SPA from Phoenix [`a7cb6b2`](https://github.com/fiztoz/uptime-phoenix/commit/a7cb6b23c240b2ff588f8a7d4cc0de052b620f33) were tested with Kafka [`8c82a51`](https://github.com/fiztoz/kafka-phoenix-ext/commit/8c82a518da5d73859fe282db3b08134379d7110f) and ECS [`7e719f2`](https://github.com/fiztoz/ecs-phoenix-ext/commit/7e719f27e1c56d1bed96b4dd909b6ee2d56bbc21). The fixture was a single K3s node on disposable EC2, with two ready pods per receiver, a private HTTPS origin and an independent ingress credential. The browsers and receivers trusted the test CA. No production credentials, Kafka brokers, or ECS storage endpoints were used.
+
+| Helm registration state | Chromium and Firefox result |
+| --- | --- |
+| Both `ingress` | Both dashboards opened through their credential-free frame redirects; neither requested a ticket. |
+| Kafka `ticket-v1`, ECS `ingress` | Kafka completed the ticket exchange; ECS continued using ingress. |
+| Both `ticket-v1` | Both dashboards completed the POST/303 flow with clean URLs. Issuance and exchange responses were `no-store`. Each receiver set a path-scoped, `Secure`, `HttpOnly`, `SameSite=None`, partitioned cookie with `Max-Age=300`. |
+| Both rolled back to `ingress` | Fresh browser profiles could launch both dashboards using independent ingress authentication, without requesting tickets. |
+
+Two checks distinguish a working rollout from a misleading pass:
+
+- **Cross-pod session:** route the exchange and dashboard requests to known receiver pods and compare the upstream peers on the first dashboard GET and the iframe reload. Both GETs rendered the dashboard on different pods; the reload did not issue a replacement dashboard cookie. Two replicas alone do not prove this.
+- **Read-only authority:** confirm at the ingress that the dashboard cookie is **present** (record only a boolean), then navigate the iframe to the receiver's `/api/v1/whoami`. Both receivers returned `401` with the cookie present. A `401` without the cookie would only test anonymous access.
+
+A separate HTTPS check verified that unauthenticated issuance returned `401`. A fresh Kafka ticket submitted to ECS returned `400` without a cookie or redirect; Kafka then accepted it exactly once. A second submission and a separate unredeemed ECS ticket held past 60 seconds both returned `400` without creating a session.
+
+The EC2 instance was terminated after rollback. Its encrypted root disk, network interface, temporary security group and public address were released. This verified the browser handoff and rollback across **pods**, not multi-node failover, upstream telemetry, or a production rollout. The reusable-credential fix remains attributed to **v0.6.10**; this rehearsal did not tag a release.
