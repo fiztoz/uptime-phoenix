@@ -1,0 +1,274 @@
+package repository_test
+
+import (
+	"embed"
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+
+	sdk "github.com/modelcontextprotocol/go-sdk/mcp"
+
+	"github.com/fiztoz/uptime-phoenix/internal/adapters/auth"
+	httppkg "github.com/fiztoz/uptime-phoenix/internal/adapters/http"
+	"github.com/fiztoz/uptime-phoenix/internal/adapters/http/handlers"
+	phoenixmcp "github.com/fiztoz/uptime-phoenix/internal/adapters/mcp"
+	"github.com/fiztoz/uptime-phoenix/internal/adapters/repository/mariadb"
+	"github.com/fiztoz/uptime-phoenix/internal/adapters/repository/sqlite"
+	"github.com/fiztoz/uptime-phoenix/internal/adapters/scheduler"
+	"github.com/fiztoz/uptime-phoenix/internal/core/domain"
+	"github.com/fiztoz/uptime-phoenix/internal/core/ports"
+	"github.com/fiztoz/uptime-phoenix/internal/core/services"
+)
+
+type mcpKeyTransport string
+
+func (k mcpKeyTransport) RoundTrip(req *http.Request) (*http.Response, error) {
+	req = req.Clone(req.Context())
+	req.Header.Set("Authorization", string(k))
+	return http.DefaultTransport.RoundTrip(req)
+}
+
+func TestMCPReadAPI(t *testing.T) {
+	for _, engine := range []string{"sqlite", "mariadb"} {
+		t.Run(engine, func(t *testing.T) { verifyMCPReadAPI(t, engine) })
+	}
+}
+
+func verifyMCPReadAPI(t *testing.T, engine string) {
+	ctx := t.Context()
+	f := newProbeRegistryFixture(t, engine)
+	var repos repositorySet
+	var keys ports.APIKeyRepository
+	var incidents ports.IncidentRepository
+	if engine == "sqlite" {
+		r := sqlite.NewRepository(f.db)
+		repos = sqliteRepositorySet(r)
+		keys = r.APIKeyRepo
+		incidents = r.IncidentRepo
+	} else {
+		r := mariadb.NewRepository(f.db)
+		repos = mariadbRepositorySet(r)
+		keys = r.APIKeyRepo
+		incidents = r.IncidentRepo
+	}
+	authSvc := services.NewAuthService(repos.users, keys, auth.NewJWTAuthenticator(strings.Repeat("mcp-test-", 6), 1, repos.users), nil)
+	access := services.NewAccessService(repos.users, repos.userPermissions, repos.monitorGroups, repos.monitors)
+	user, err := authSvc.CreateUser(ctx, "mcp-reader", "SafePassword1", true, false, "UTC", services.UserCapabilities{CanCreateAPIKeys: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	admin, err := authSvc.CreateUser(ctx, "mcp-admin", "SafePassword1", true, true, "UTC", services.UserCapabilities{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	visible := createMonitor(t, ctx, repos, admin.ID, "visible-check")
+	hidden := createMonitor(t, ctx, repos, admin.ID, "other-check")
+	visible.Active = true
+	visible.Config = map[string]any{"password": "only-in-storage", "push_token": "private-push", "url": "https://alice:private-url@example.com/ok"}
+	if err := repos.monitors.Update(ctx, visible); err != nil {
+		t.Fatal(err)
+	}
+	if err := repos.userPermissions.Grant(ctx, &domain.UserPermission{UserID: user.ID, MonitorID: &visible.ID}); err != nil {
+		t.Fatal(err)
+	}
+	at := time.Now().UTC().Truncate(time.Second).Add(-time.Hour)
+	for i, status := range []domain.Status{domain.StatusUp, domain.StatusMaintenance, domain.StatusDown} {
+		if err := repos.heartbeats.Save(ctx, &domain.Heartbeat{MonitorID: visible.ID, Time: at.Add(time.Duration(i) * time.Second), Status: status, Ping: 10 * (i + 1)}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := f.db.ExecContext(ctx, "INSERT INTO tags(name,color) VALUES('mcp-tag','#333333')"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.db.ExecContext(ctx, "INSERT INTO monitor_tags(monitor_id,tag_id,value) SELECT ?,id,'' FROM tags WHERE name='mcp-tag'", visible.ID); err != nil {
+		t.Fatal(err)
+	}
+	ext := handlers.NewExtensionHandlers("[]", access)
+	health := services.NewMonitorHealthService(repos.monitors, f.assignments, f.commits, access)
+	health.SetProjections(f.projections)
+	reads := &phoenixmcp.Reads{Access: access, Monitors: services.NewMonitorService(repos.monitors, nil), Heartbeats: services.NewHeartbeatService(repos.heartbeats, nil), Regional: services.NewMonitorRegionalService(health, f.registry), Stats: services.NewMonitorStatsService(repos.heartbeats, repos.monitors, nil, services.NewAggregateService(repos.heartbeats, repos.monitors, nil)), Alerts: services.NewAlertService(repos.alerts),
+		CatalogReads: phoenixmcp.CatalogReads{Auth: authSvc, Incidents: services.NewStatusPageService(repos.statusPages, incidents, nil, repos.statusPageMonitors, repos.monitors, repos.heartbeats, nil), Maintenance: services.NewMaintenanceService(repos.maintenance, nil, scheduler.NewCronEvaluator()), Extensions: ext}}
+	router := httppkg.NewRouter(handlers.NewHealthHandlers(func() bool { return true }), handlers.NewAuthHandlers(authSvc), nil, nil, nil,
+		nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, ext, authSvc, access, keys, nil, embed.FS{}, httppkg.RouterOptions{MCP: phoenixmcp.NewHandler(reads)}, nil, "")
+	ts := httptest.NewServer(router)
+	defer ts.Close()
+	mint := func(id int64, scope string) string {
+		t.Helper()
+		exp := time.Now().Add(24 * time.Hour)
+		key, _, err := authSvc.CreateAPIKey(ctx, id, "mcp", []string{scope}, &exp)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return "ApiKey " + key
+	}
+	for _, m := range []*domain.Monitor{visible, hidden} {
+		if _, err := reads.Alerts.OpenOnDown(ctx, m, at); err != nil {
+			t.Fatal(err)
+		}
+	}
+	key := mint(user.ID, "mcp")
+	connect := func(credential string) (*sdk.ClientSession, error) {
+		t.Helper()
+		c := sdk.NewClient(&sdk.Implementation{Name: "mcp-integration", Version: "1"}, nil)
+		return c.Connect(ctx, &sdk.StreamableClientTransport{Endpoint: ts.URL + "/api/mcp", MaxRetries: -1, HTTPClient: &http.Client{Transport: mcpKeyTransport(credential)}}, nil)
+	}
+	want := []string{"phoenix_whoami", "phoenix_list_monitors", "phoenix_get_monitor", "phoenix_monitor_heartbeats", "phoenix_monitor_stats", "phoenix_list_alerts", "phoenix_list_incidents", "phoenix_list_maintenance", "phoenix_list_extensions"}
+	slices.Sort(want)
+	open := func(k string) *sdk.ClientSession {
+		t.Helper()
+		s, err := connect(k)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = s.Close() })
+		if !strings.Contains(s.InitializeResult().Instructions, "Paused") {
+			t.Fatal("missing uptime instructions")
+		}
+		list, err := s.ListTools(ctx, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var names []string
+		for _, tool := range list.Tools {
+			names = append(names, tool.Name)
+			if tool.Annotations == nil || !tool.Annotations.ReadOnlyHint {
+				t.Fatal("not a read tool", tool.Name)
+			}
+		}
+		slices.Sort(names)
+		if !slices.Equal(names, want) {
+			t.Fatalf("tools=%v", names)
+		}
+		if _, err = s.CallTool(ctx, &sdk.CallToolParams{Name: "phoenix_pause_monitor", Arguments: map[string]any{"monitor_id": visible.ID}}); err == nil {
+			t.Fatal("unregistered mutation succeeded")
+		}
+		return s
+	}
+	if s, err := connect(mint(user.ID, "read")); err == nil {
+		_ = s.Close()
+		t.Fatal("read-only REST scope admitted to MCP")
+	}
+	c := open(key)
+	open(mint(admin.ID, "mcp"))
+	a := open(mint(admin.ID, "mcp:read"))
+	call := func(c *sdk.ClientSession, name string, args map[string]any, wantError bool) string {
+		t.Helper()
+		res, err := c.CallTool(ctx, &sdk.CallToolParams{Name: "phoenix_" + name, Arguments: args})
+		if err != nil {
+			t.Fatal(name, err)
+		}
+		if res.IsError != wantError {
+			t.Fatalf("%s unexpected result: %+v", name, res.Content)
+		}
+		data, err := json.Marshal(res.StructuredContent)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return string(data)
+	}
+	call(c, "whoami", map[string]any{}, false)
+	call(c, "list_extensions", map[string]any{}, false)
+	call(c, "list_maintenance", map[string]any{}, false)
+	call(c, "list_incidents", map[string]any{}, true)
+	call(a, "list_incidents", map[string]any{}, false)
+	list := call(c, "list_monitors", map[string]any{"status": "down", "tag": "mcp-tag", "type": visible.Type, "query": "check", "limit": 1}, false)
+	if !strings.Contains(list, "visible-check") || strings.Contains(list, "other-check") {
+		t.Fatal("monitor scope/filter", list)
+	}
+	for _, filter := range []map[string]any{{"status": "up"}, {"tag": "missing"}, {"group_id": 9999}, {"type": "missing"}, {"query": "absent"}} {
+		if rows := call(c, "list_monitors", filter, false); strings.Contains(rows, "visible-check") {
+			t.Fatal("unapplied monitor filter", filter)
+		}
+	}
+	if rows := call(c, "list_monitors", nil, false); strings.Contains(rows, "other-check") {
+		t.Fatal("cross-user list")
+	}
+	for _, n := range []string{"get_monitor", "monitor_stats", "monitor_heartbeats", "list_alerts"} {
+		call(c, n, map[string]any{"monitor_id": hidden.ID}, true)
+	}
+	args := map[string]any{"monitor_id": visible.ID}
+	out := call(c, "get_monitor", args, false)
+	for _, secret := range []string{"only-in-storage", "private-push", "private-url"} {
+		if strings.Contains(out, secret) {
+			t.Fatal("monitor config credential exposed")
+		}
+	}
+	if !strings.Contains(out, domain.SecretConfigPlaceholder) {
+		t.Fatal("missing redaction")
+	}
+	out = call(c, "monitor_stats", args, false)
+	if !strings.Contains(out, `"avg_ping_24h":20`) || !strings.Contains(out, `"uptime_24h":50`) {
+		t.Fatal("stats", out)
+	}
+	out = call(c, "monitor_heartbeats", map[string]any{"monitor_id": visible.ID, "since": at.Format(time.RFC3339), "limit": 1}, false)
+	if !strings.Contains(out, `"status":"down"`) || strings.Contains(out, `"status":"up"`) {
+		t.Fatal("newest check", out)
+	}
+	call(c, "monitor_heartbeats", map[string]any{"monitor_id": visible.ID, "limit": 501}, true)
+	call(c, "monitor_heartbeats", map[string]any{"monitor_id": visible.ID, "since": at.Add(-31 * 24 * time.Hour).Format(time.RFC3339)}, true)
+	out = call(c, "list_alerts", map[string]any{"state": "open"}, false)
+	var alertList struct {
+		Alerts []struct {
+			Monitor int64 `json:"monitor_id"`
+		}
+	}
+	if err := json.Unmarshal([]byte(out), &alertList); err != nil || len(alertList.Alerts) != 1 || alertList.Alerts[0].Monitor != visible.ID {
+		t.Fatal("alert visibility", out)
+	}
+	if out := call(c, "list_alerts", map[string]any{"state": "resolved"}, false); out != `{"alerts":[]}` {
+		t.Fatal("alert state filter", out)
+	}
+	call(c, "list_alerts", map[string]any{"state": "bad"}, true)
+	req := func(method, origin, body string) int {
+		r := httptest.NewRequest(method, "/api/mcp", strings.NewReader(body))
+		r.Header.Set("Authorization", key)
+		r.Header.Set("Content-Type", "application/json")
+		r.Header.Set("Accept", "application/json, text/event-stream")
+		if origin != "" {
+			r.Header.Set("Origin", origin)
+			r.Header.Set("Sec-Fetch-Site", "cross-site")
+		}
+		w := httptest.NewRecorder()
+		router.ServeHTTP(w, r)
+		return w.Code
+	}
+	ping := `{"jsonrpc":"2.0","id":1,"method":"ping"}`
+	if status := req("GET", "", ""); status != 405 {
+		t.Fatal("GET", status)
+	}
+	if status := req("POST", "https://other.test", ping); status != 403 {
+		t.Fatal("cross-origin POST", status)
+	}
+	if status := req("POST", "", strings.Repeat(" ", 1<<20)+ping); status != 413 {
+		t.Fatal("body cap", status)
+	}
+	// On a multi-probe monitor, local samples must not stand in for
+	// missing or contradictory policy health.
+	probe := f.remote(t, probeRegistryID1, "mcp-region")
+	set, err := f.assignments.GetByMonitorID(ctx, visible.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.assignments.Replace(ctx, visible.ID, set.Revision, []string{domain.LocalProbeID, probe.ID}, domain.HealthPolicyAnyDown); err != nil {
+		t.Fatal(err)
+	}
+	if rows := call(c, "list_monitors", map[string]any{"status": "down"}, false); strings.Contains(rows, "visible-check") {
+		t.Fatal("local DOWN substituted for unknown overall health", rows)
+	}
+	start, end := at.Add(-time.Minute), at.Add(time.Minute)
+	if err := f.projections.ReplaceHealthHistory(ctx, visible.ID, start, end, []domain.MonitorHealthInterval{{From: start, To: end, Status: domain.StatusUnknown, Policy: domain.HealthPolicyAnyDown, PolicyRevision: 1, Reason: "No remote evidence"}}); err != nil {
+		t.Fatal(err)
+	}
+	out = call(c, "monitor_heartbeats", args, false)
+	if !strings.Contains(out, `"scope":"overall"`) || !strings.Contains(out, `"status":"unknown"`) || strings.Contains(out, "ping_ms") {
+		t.Fatal("policy stream confused with local checks", out)
+	}
+	if _, err := f.db.ExecContext(ctx, "DELETE FROM user_permissions WHERE user_id=?", user.ID); err != nil {
+		t.Fatal(err)
+	}
+	call(c, "get_monitor", args, true)
+}

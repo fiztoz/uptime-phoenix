@@ -27,6 +27,7 @@ import (
 	"github.com/fiztoz/uptime-phoenix/internal/adapters/http/handlers"
 	"github.com/fiztoz/uptime-phoenix/internal/adapters/http/middleware"
 	"github.com/fiztoz/uptime-phoenix/internal/adapters/logger"
+	phoenixmcp "github.com/fiztoz/uptime-phoenix/internal/adapters/mcp"
 	"github.com/fiztoz/uptime-phoenix/internal/adapters/metrics"
 	notifieradapter "github.com/fiztoz/uptime-phoenix/internal/adapters/notifier"
 	"github.com/fiztoz/uptime-phoenix/internal/adapters/probe"
@@ -864,6 +865,7 @@ func Run(cfg Config) error {
 		defer func() { _ = installOperations.Close(context.Background()) }()
 	}
 	httpOpts := httppkg.RouterOptions{
+		MCP:                 phoenixmcp.NewHandler(&phoenixmcp.Reads{Access: accessSvc, Monitors: monitorSvc, Heartbeats: heartbeatSvc, Stats: monitorStatsSvc, Regional: regionalSvc, Alerts: alertSvc, CatalogReads: phoenixmcp.CatalogReads{Auth: authSvc, Incidents: statusPageSvc, Maintenance: maintenanceSvc, Extensions: extensionHandlers}}),
 		RegionalMonitors:    regionalHandlers,
 		ProbeFleet:          handlers.NewProbeFleetHandlers(fleetSvc, cfg.ProbesEnabled),
 		ProbeAdmin:          handlers.NewProbeAdminHandlers(adminSvc, fleetSvc, cfg.ProbesEnabled),

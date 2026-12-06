@@ -221,3 +221,5 @@ type announceFunc func(context.Context, *domain.MaintenanceWindow, []int64) erro
 func (f announceFunc) NotifyMaintenanceScheduled(ctx context.Context, w *domain.MaintenanceWindow, ids []int64) error {
 	return f(ctx, w, ids)
 }
+
+func (*fakeCronEval) StartsWithin(string, time.Time, time.Time, *time.Location) bool { return false }

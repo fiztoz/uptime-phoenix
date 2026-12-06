@@ -1,6 +1,7 @@
 package handlers
 
 import (
+	"context"
 	"encoding/json"
 	"log/slog"
 	"net/http"
@@ -164,9 +165,21 @@ func (h *ExtensionHandlers) List(c echo.Context) error {
 	if h.access == nil {
 		return c.JSON(http.StatusForbidden, errorBody("access control unavailable"))
 	}
-	levels, err := h.access.ExtensionLevels(c.Request().Context(), userID)
+	out, err := h.VisibleCatalog(c.Request().Context(), userID)
 	if err != nil {
 		return mapAuthError(c, err)
+	}
+	return c.JSON(http.StatusOK, out)
+}
+
+// VisibleCatalog projects only public entry metadata after checking the user's deployed grants.
+func (h *ExtensionHandlers) VisibleCatalog(ctx context.Context, userID int64) ([]ExtensionView, error) {
+	if h.access == nil {
+		return nil, domain.ErrUnauthorized
+	}
+	levels, err := h.access.ExtensionLevels(ctx, userID)
+	if err != nil {
+		return nil, err
 	}
 	out := make([]ExtensionView, 0, len(levels))
 	for _, item := range h.items {
@@ -176,5 +189,5 @@ func (h *ExtensionHandlers) List(c echo.Context) error {
 			out = append(out, view)
 		}
 	}
-	return c.JSON(http.StatusOK, out)
+	return out, nil
 }
