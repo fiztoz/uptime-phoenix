@@ -19,7 +19,14 @@ func registerExtensionGateway(e *echo.Echo, h *handlers.ExtensionHandlers, auth 
 	protection := http.NewCrossOriginProtection()
 	checkOrigin := func(next echo.HandlerFunc) echo.HandlerFunc {
 		return func(c echo.Context) error {
-			if err := protection.Check(c.Request()); err != nil {
+			// These GET responses can contain private data and accept cookies. Apply
+			// net/http's unsafe-method origin rules to reads as well.
+			probe := new(http.Request)
+			probe.Method = http.MethodPost
+			probe.Host = c.Request().Host
+			probe.Header = c.Request().Header
+			probe.URL = c.Request().URL
+			if err := protection.Check(probe); err != nil {
 				return c.JSON(http.StatusForbidden, map[string]string{"error": "cross-origin extension call denied"})
 			}
 			return next(c)

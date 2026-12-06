@@ -186,9 +186,23 @@ func TestGatewayStreamsBeforeCompletion(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer resp.Body.Close()
+	defer func() { _ = resp.Body.Close() }()
 	line, err := bufio.NewReader(resp.Body).ReadString('\n')
 	if err != nil || line != "data: first\n" {
 		t.Fatalf("first event %q, %v", line, err)
+	}
+}
+
+func TestGatewayDeadlineIncludesInboundBody(t *testing.T) {
+	p := fixtureProxy(t, http.HandlerFunc(func(http.ResponseWriter, *http.Request) { t.Error("expired request reached extension") }), 64)
+	reader, writer := io.Pipe()
+	defer func() { _ = writer.Close() }()
+	ctx, cancel := context.WithTimeout(t.Context(), 100*time.Millisecond)
+	defer cancel()
+	req := httptest.NewRequestWithContext(ctx, "POST", "/proxy", reader)
+	rec := httptest.NewRecorder()
+	p.Serve(rec, req, "/mcp", "r", "", Identity{UserID: 1})
+	if rec.Code != http.StatusRequestTimeout {
+		t.Fatalf("got %d, want 408", rec.Code)
 	}
 }

@@ -1,6 +1,7 @@
 package http
 
 import (
+	"bufio"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -84,7 +85,21 @@ func TestRegisteredGatewayAuthAndDiscovery(t *testing.T) {
 	resolveFixtureServices(t, storageIP)
 	t.Setenv("PHOENIX_EXT_IDENTITY_STORAGE", signing)
 	t.Setenv("PHOENIX_EXT_IDENTITY_QUEUE", "abcdefghijklmnop0123456789abcdef")
+	finishStream := make(chan struct{})
 	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/queue/mcp" {
+			w.Header().Set("Content-Type", "text/event-stream; charset=utf-8")
+			w.Header().Set("X-Accel-Buffering", "yes")
+			_, _ = io.WriteString(w, "data: ready\n\n")
+			if err := http.NewResponseController(w).Flush(); err != nil {
+				t.Error(err)
+			}
+			select {
+			case <-finishStream:
+			case <-r.Context().Done():
+			}
+			return
+		}
 		w.Header().Set("Content-Type", "application/json")
 		_, _ = io.WriteString(w, `{"forwarded":true}`)
 	}))
@@ -98,7 +113,7 @@ func TestRegisteredGatewayAuthAndDiscovery(t *testing.T) {
 	}
 	catalog := fmt.Sprintf(`[
  {"id":"storage","title":"Storage","path":"/storage","gateway":{"service":"storage","namespace":"fixture","port":%d,"mcpPath":"/mcp"}},
- {"id":"queue","title":"Queue","path":"/queue","gateway":{"service":"queue","namespace":"fixture","port":%d}},
+ {"id":"queue","title":"Queue","path":"/queue","gateway":{"service":"queue","namespace":"fixture","port":%d,"mcpPath":"/mcp"}},
  {"id":"legacy","title":"Legacy","path":"/legacy"}]`, storagePort, port)
 	users, keys := memory.NewUserRepo(), memory.NewAPIKeyRepo()
 	access := services.NewAccessService(users, memory.NewUserPermissionRepo(), nil, nil)
@@ -136,6 +151,32 @@ func TestRegisteredGatewayAuthAndDiscovery(t *testing.T) {
 	}
 	readKey := newKey(member.ID, "read", "ext:storage:read")
 	adminKey := newKey(admin.ID, "ext:*")
+	t.Run("first SSE event reaches the authenticated Echo client before upstream completion", func(t *testing.T) {
+		gateway := httptest.NewServer(e)
+		defer gateway.Close()
+		defer close(finishStream)
+		ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+		defer cancel()
+		req, err := http.NewRequestWithContext(ctx, http.MethodGet, gateway.URL+"/api/extensions/queue/call/mcp", nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		req.Header.Set("Authorization", adminKey)
+		resp, err := gateway.Client().Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer func() { _ = resp.Body.Close() }()
+		if resp.StatusCode != http.StatusOK || resp.Header.Get("X-Accel-Buffering") != "no" {
+			t.Fatalf("unexpected event-stream response: status=%d buffering=%q", resp.StatusCode, resp.Header.Get("X-Accel-Buffering"))
+		}
+		reader := bufio.NewReader(resp.Body)
+		for _, want := range []string{"data: ready\n", "\n"} {
+			if got, err := reader.ReadString('\n'); err != nil || got != want {
+				t.Fatalf("streamed event line %q, want %q: %v", got, want, err)
+			}
+		}
+	})
 	token, err := svc.Login(ctx, "member", "example-password")
 	if err != nil {
 		t.Fatal(err)
@@ -200,6 +241,7 @@ func TestRegisteredGatewayAuthAndDiscovery(t *testing.T) {
 	call("GET", route+"/api/v1/whoami", "cookie-and-invalid", "", 401)
 	call("POST", route+"/mcp", "cookie", "{}", 401)
 	call("POST", route+"/mcp", "foreign", "{}", 403)
+	call("GET", route+"/api/v1/whoami", "foreign", "", 403)
 	call("PUT", route+"/api/v1/thresholds", readKey, "{}", 403)
 	call("GET", "/api/extensions/queue/call/api/v1/whoami", readKey, "", 403)
 	call("GET", "/api/extensions/unknown/call/api/v1/whoami", adminKey, "", 404)
