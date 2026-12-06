@@ -72,11 +72,6 @@ func TestObservationReplayLockOrderWithAppliedSourceReader(t *testing.T) {
 			if _, err := reader.ActivateLocal(ctx, ports.LocalActivationParams{Target: local.ProbeConfigTarget, Revision: local.Revision, SHA256: local.SHA256, AppliedAt: r.at, AssignmentCount: 0}); err != nil {
 				t.Fatal(err)
 			}
-			var connection int64
-			if err := readerDB.NewRaw("SELECT CONNECTION_ID()").Scan(ctx, &connection); err != nil {
-				t.Fatal(err)
-			}
-			observer := reopenConfigDB(t, r.f)
 			first, second := r.monitor, high
 			if descending {
 				first, second = high, r.monitor
@@ -92,7 +87,7 @@ func TestObservationReplayLockOrderWithAppliedSourceReader(t *testing.T) {
 			unblock := func() { releaseOnce.Do(func() { close(release) }) }
 			defer unblock()
 			writerHook := &replayAssignmentLockHook{after: func(ctx context.Context, e *bun.QueryEvent) {
-				if e.Err == nil && strings.HasPrefix(e.Query, "UPDATE monitor_probe_assignment_sets SET revision = revision WHERE monitor_id IN (") {
+				if e.Err == nil && strings.Contains(e.Query, "monitor_probe_assignment_sets") && strings.Contains(e.Query, "LOCK IN SHARE MODE") {
 					once.Do(func() {
 						close(reached)
 						select {
@@ -110,7 +105,6 @@ func TestObservationReplayLockOrderWithAppliedSourceReader(t *testing.T) {
 				err    error
 			}
 			replayDone := make(chan outcome, 1)
-			readDone := make(chan error, 1)
 			go func() {
 				v, e := r.store.IngestReplayBatch(ctx, r.session, batch, &services.AccessService{})
 				replayDone <- outcome{v, e}
@@ -120,50 +114,29 @@ func TestObservationReplayLockOrderWithAppliedSourceReader(t *testing.T) {
 			case <-ctx.Done():
 				t.Fatal("replay did not hold first assignment", ctx.Err())
 			}
-			go func() {
-				v, e := reader.ReadAppliedLocal(ctx)
-				if e == nil && len(v.Assignments) != 0 {
-					e = fmt.Errorf("remote-only source acquired local assignments")
-				}
-				readDone <- e
-			}()
-			ticker := time.NewTicker(10 * time.Millisecond)
-			defer ticker.Stop()
-			var lockData string
-			for {
-				// MariaDB omits this read-only trx id 0 from INNODB_LOCK_WAITS.
-				// Observe the actual wait in InnoDB status instead of relying on a sleep.
-				var status struct {
-					Type   string
-					Name   string
-					Status string
-				}
-				if err := observer.QueryRowContext(ctx, "SHOW ENGINE INNODB STATUS").Scan(&status.Type, &status.Name, &status.Status); err != nil {
-					t.Fatal(err)
-				}
-				waiting := false
-				for _, block := range strings.Split(status.Status, "---TRANSACTION") {
-					if strings.Contains(block, fmt.Sprintf("MariaDB thread id %d,", connection)) && strings.Contains(block, "LOCK WAIT") && strings.Contains(block, "monitor_probe_assignment_sets") {
-						waiting = true
-						lockData = "shared assignment lock; read-only trx id 0"
-						break
-					}
-				}
-				if waiting {
-					break
-				}
-				select {
-				case e := <-readDone:
-					t.Fatalf("reader returned before wait: %v, legacy_attempts=%d", e, readerHook.legacyAttempts.Load())
-				case <-ticker.C:
-				case <-ctx.Done():
-					t.Fatalf("reader did not wait: %v legacy_attempts=%d", ctx.Err(), readerHook.legacyAttempts.Load())
+			// An independent authority reader can finish before replay commits.
+			readCtx, stopRead := context.WithTimeout(ctx, 2*time.Second)
+			applied, err := reader.ReadAppliedLocal(readCtx)
+			stopRead()
+			if err != nil || len(applied.Assignments) != 0 {
+				t.Fatalf("overlapping applied source read: %v", err)
+			}
+			// Both rows still exclude assignment changes and deletion. NOWAIT
+			// exposes a real InnoDB lock conflict without a timing assertion.
+			for _, change := range []struct {
+				query string
+				id    int64
+			}{
+				{"UPDATE monitor_probe_assignment_sets SET revision = revision + 1 WHERE monitor_id = ?", first},
+				{"DELETE FROM monitor_probe_assignment_sets WHERE monitor_id = ?", second},
+			} {
+				_, err := readerDB.ExecContext(ctx, "SET STATEMENT innodb_lock_wait_timeout = 0 FOR "+change.query, change.id)
+				var conflict *mysql.MySQLError
+				if !errors.As(err, &conflict) || conflict.Number != 1205 {
+					t.Fatalf("concurrent assignment mutation returned %v, want MariaDB 1205", err)
 				}
 			}
 			unblock()
-			if err := <-readDone; err != nil {
-				t.Fatal("reader failed after retry", err)
-			}
 			got := <-replayDone
 			if got.err != nil {
 				t.Fatal("replay failed", got.err)
@@ -189,7 +162,7 @@ func TestObservationReplayLockOrderWithAppliedSourceReader(t *testing.T) {
 			if again.DuplicateCount != 2 || again.AcceptedCount != 0 {
 				t.Fatalf("retry duplicated evidence: %+v", again)
 			}
-			t.Logf("first_monitor=%d second_monitor=%d reader_wait_lock=%s reader_1213=%d replay_1213=%d legacy_attempts=%d cursor=%d accepted=%d duplicate_retry=%d", first, second, lockData, readerHook.deadlocks.Load(), writerHook.deadlocks.Load(), readerHook.legacyAttempts.Load(), got.result.CommittedSeq, got.result.AcceptedCount, again.DuplicateCount)
+			t.Logf("first_monitor=%d second_monitor=%d reader_1213=%d replay_1213=%d legacy_attempts=%d cursor=%d accepted=%d duplicate_retry=%d", first, second, readerHook.deadlocks.Load(), writerHook.deadlocks.Load(), readerHook.legacyAttempts.Load(), got.result.CommittedSeq, got.result.AcceptedCount, again.DuplicateCount)
 		})
 	}
 }

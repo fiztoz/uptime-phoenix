@@ -71,7 +71,7 @@ func (c *replayStatementCounter) take() []string {
 
 var (
 	replayDirtyStmt  = regexp.MustCompile(`^INSERT INTO probe_dirty_buckets\b`)
-	replayLockStmt   = regexp.MustCompile(`^UPDATE monitor_probe_assignment_sets\b|\bFROM monitors( |$)`)
+	replayLockStmt   = regexp.MustCompile(`^UPDATE monitor_probe_assignment_sets\b|\b(?:FROM|STRAIGHT_JOIN) (?:monitors|monitor_probe_assignment_sets)\b`)
 	replayStateStmt  = regexp.MustCompile(`\b(monitor_probe_state|probe_missing_state|tls_info)\b|\bFROM monitor_probe_assignments( |$)`)
 	replayReplaceCat = []string{"dirty", "assignment_lock", "current_state"}
 )

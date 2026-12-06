@@ -341,26 +341,28 @@ func lockObservationBatchAssignments(ctx context.Context, tx bun.Tx, events []do
 	if len(ids) == 0 {
 		return monitors, nil
 	}
-	// One read and one write lock every monitor in ascending ID order, with
-	// the same rows and SERIALIZABLE absent-monitor predicates as
-	// lockReplayAssignment takes per monitor.
+	// Assignment revisions fence evidence through commit. Concurrent probes can
+	// read the same revisions while replacement and deletion wait for them.
 	slices.Sort(ids)
 	var found []int64
-	if err := tx.NewSelect().Table("monitors").Column("id").Where("id IN (?)", bun.List(ids)).Order("id ASC").Scan(ctx, &found); err != nil {
-		return nil, err
-	}
-	if len(found) == 0 {
-		return monitors, nil
+	if tx.Dialect().Name() == dialect.MySQL {
+		var err error
+		found, err = lockMariaDBObservationMonitors(ctx, tx, ids)
+		if err != nil {
+			return nil, err
+		}
+	} else {
+		if err := tx.NewSelect().Table("monitors").Column("id").Where("id IN (?)", bun.List(ids)).Order("id ASC").Scan(ctx, &found); err != nil {
+			return nil, err
+		}
+		if len(found) > 0 {
+			if _, err := tx.ExecContext(ctx, "UPDATE monitor_probe_assignment_sets SET revision = revision WHERE monitor_id IN (?)", bun.List(found)); err != nil {
+				return nil, err
+			}
+		}
 	}
 	for _, id := range found {
 		monitors[id] = true
-	}
-	lock := "UPDATE monitor_probe_assignment_sets SET revision = revision WHERE monitor_id IN (?)"
-	if tx.Dialect().Name() == dialect.MySQL {
-		lock += " ORDER BY monitor_id"
-	}
-	if _, err := tx.ExecContext(ctx, lock, bun.List(found)); err != nil {
-		return nil, err
 	}
 	return monitors, nil
 }
