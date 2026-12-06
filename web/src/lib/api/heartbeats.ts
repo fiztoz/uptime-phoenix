@@ -49,6 +49,9 @@ export const heartbeatsApi = {
     unknown_intervals?: Array<{ start: string; end: string }>;
     coverage?: ChartCoverage;
   }> {
-    return api.get(`/monitors/${monitorId}/heartbeats/chart`, typeof range === "number" ? { hours: range } : range);
+    return api.get(
+      `/monitors/${monitorId}/heartbeats/chart`,
+      typeof range === "number" ? { hours: range } : range,
+    );
   },
 };

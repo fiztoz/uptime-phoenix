@@ -253,7 +253,9 @@ describe("ResponseTimeChart wiring", () => {
     // axis end at mount because `new Date()` inside is not reactive state.
     expect(source).toContain("advanceChartWindowEnd(");
     expect(source).toMatch(/chartTimeDomain\(hours, new Date\(windowEndMs/);
-    expect(source).toMatch(/new Date\(absolute.from\), new Date\(absolute.to\)/);
+    expect(source).toMatch(
+      /new Date\(absolute.from\), new Date\(absolute.to\)/,
+    );
     expect(source).not.toMatch(/chartTimeDomain\(hours\)/);
   });
 });
