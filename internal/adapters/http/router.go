@@ -353,6 +353,7 @@ func NewRouter(
 	if extensionHandlers != nil && authSvc != nil {
 		e.GET("/api/extensions", extensionHandlers.List, readAuth, middleware.IssueSessionCookieOnBearer)
 		e.GET("/api/extensions/:id/frame", extensionHandlers.Frame, middleware.BearerOrSessionCookie(authSvc))
+		registerExtensionGateway(e, extensionHandlers, authSvc, apiKeyRepo, opts.RateLimit.RedisURL)
 	}
 
 	// Monitor routes (protected with auth middleware). Three different gates,

@@ -31,3 +31,9 @@ On December 6, 2026, each receiver passed the following tests with its pinned Go
 | Kafka | `./internal/identity ./internal/mcp` | `TestVerifyRoundTrip`, `TestMCPInitialize`, `TestMCPToolsFollowScopes`, `TestMCPReadTools` |
 
 To repeat the version comparison, copy the receiver's `go.mod` and `go.sum` to a temporary directory under matching names. Use `go mod edit -modfile=<copy>.mod -require=github.com/modelcontextprotocol/go-sdk@v1.9.0`, then run `go test -mod=mod -modfile=<copy>.mod -count=1 -run '<test-name-pattern>'` for the packages above.
+
+## Gateway acceptance
+
+The production gateway route and an unmodified ECS binary from `57c6cf3` ran on a private interface with a disposable SQLite database and a fresh per-extension signing key. A delegated user's `ext:storage:read` key successfully called REST `whoami`, initialized MCP, listed tools, and called `ecs_namespace_summary`. The test used an empty storage installation with no live Dell backend. The real receiver recorded the expected Phoenix subject and `api_key` kind. Separate streaming and independent HMAC-verifier tests cover response flushing and the signed identity contract.
+
+To repeat with a local ECS fixture, configure its id as `storage`, base path as `/storage`, namespace as `fixture`, and use a fresh signing key. Set `PHOENIX_TEST_ECS_GATEWAY_ADDR` to its private IPv4 address and port and `PHOENIX_TEST_ECS_SIGNING_KEY` to the matching secret. Run `go test -race -count=1 -run '^TestRegisteredGatewayAuthAndDiscovery$' ./internal/adapters/http` in Phoenix. The test maps its two fixture Service names inside the test process. The SDK applies its localhost Host protection to a loopback listener, so the DNS-named Service fixture uses a private interface.

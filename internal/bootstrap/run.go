@@ -770,7 +770,10 @@ func Run(cfg Config) error {
 	alertHandlers.SetEscalationReader(escalationSvc)
 	escalationHandlers := handlers.NewEscalationHandlers(escalationSvc, accessSvc)
 	insightsHandlers := handlers.NewInsightsHandlers(insightsSvc)
-	extensionHandlers := handlers.NewExtensionHandlers(cfg.ExtensionsJSON, accessSvc)
+	var extensionHandlers *handlers.ExtensionHandlers
+	if isAPI {
+		extensionHandlers = handlers.NewExtensionHandlers(cfg.ExtensionsJSON, accessSvc)
+	}
 
 	heartbeatHandlers.SetOverall(regionalSvc)
 	regionalHandlers := handlers.NewMonitorRegionalHandlers(regionalSvc, cfg.ProbesEnabled)
