@@ -115,16 +115,15 @@ func (r *RegionalCommitStore) CommitLocalHeartbeat(ctx context.Context, commit d
 			return ports.ErrConflict
 		}
 		var activeConfig probeActiveConfigModel
-		activeConfigQuery := tx.NewSelect().Model(&activeConfig).Column("revision", "hub_id", "sha256").Where("probe_id = ?", hb.ProbeID)
 		var activeConfigErr error
 		if tx.Dialect().Name() == dialect.MySQL {
 			// Recording reads but never updates this pointer. A shared current
-			// read still fences replacement (and insertion of an absent pointer),
+			// read fences replacement and, at REPEATABLE READ, absent-row insertion,
 			// while remaining compatible with serializable source readers that
 			// already hold the pointer before reading our assignment rows.
 			activeConfigErr = tx.NewRaw("SELECT revision, hub_id, sha256 FROM probe_active_configs WHERE probe_id = ? LOCK IN SHARE MODE", hb.ProbeID).Scan(ctx, &activeConfig)
 		} else {
-			activeConfigErr = activeConfigQuery.Scan(ctx)
+			activeConfigErr = tx.NewSelect().Model(&activeConfig).Column("revision", "hub_id", "sha256").Where("probe_id = ?", hb.ProbeID).Scan(ctx)
 		}
 		if err := activeConfigErr; err == nil {
 			if !commit.LegacyConfig && activeConfig.Revision > 0 {

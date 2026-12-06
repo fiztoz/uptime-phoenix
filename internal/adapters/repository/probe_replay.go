@@ -42,6 +42,11 @@ type ProbeReplayStore struct {
 	protector        ports.ProbeConfigProtector
 	commandProtector ports.ProbeCommandProtector
 	commandCodec     ports.ProbeAcknowledgementCodec
+	configFacts      replayConfigCache
+	// perEventReplay forces observation batches through the per-event path
+	// mixed batches use. Tests set it to compare both paths; it is not the
+	// pre-change baseline (assignment locks and dirty marking stay bulk).
+	perEventReplay bool
 }
 
 var _ ports.ProbeReplayRepository = (*ProbeReplayStore)(nil)
@@ -61,6 +66,34 @@ func (s *ProbeReplayStore) GetCursor(ctx context.Context, probeID, streamID stri
 	return NewProbeConnectorStore(s.db).GetConnectionCursor(ctx, probeID, streamID)
 }
 
+// ReadSessionCursor verifies the current replay authority before inviting a
+// retry. A replaced owner or retired stream receives no progress information.
+func (s *ProbeReplayStore) ReadSessionCursor(ctx context.Context, session domain.ProbeReplaySession) (int64, error) {
+	if s == nil || s.db == nil || s.protector == nil || !validCommandSession(session) {
+		return 0, domain.ErrValidation
+	}
+	var cursor int64
+	err := runConfigAuthorityTx(ctx, s.db, func(ctx context.Context, tx bun.Tx) error {
+		authority, err := lockProbeSession(ctx, tx, session, s.protector.KeyHash(session.HubID))
+		if err != nil {
+			return err
+		}
+		now, err := replayDatabaseTime(ctx, tx)
+		if err != nil {
+			return err
+		}
+		if authority.lease.LeaseUntil <= now.Unix() {
+			return ports.ErrConflict
+		}
+		cursor = authority.stream.CommittedSeq
+		return nil
+	})
+	if err != nil {
+		return 0, remoteSyncError(ctx, err)
+	}
+	return cursor, nil
+}
+
 // IngestReplayBatch atomically commits accepted evidence, rejected receipts and
 // contiguous progress. Duplicate prefixes read receipts without mutating mirrors.
 func (s *ProbeReplayStore) IngestReplayBatch(ctx context.Context, session domain.ProbeReplaySession, batch domain.ProbeReplayBatch, authorizer ports.ProbeReplayAuthorizer) (*domain.ProbeReplayResult, error) {
@@ -69,12 +102,37 @@ func (s *ProbeReplayStore) IngestReplayBatch(ctx context.Context, session domain
 	}
 	var result *domain.ProbeReplayResult
 	unreconciledCursor := int64(-1)
-	err := runConfigAuthorityTx(ctx, s.db, func(ctx context.Context, tx bun.Tx) error {
+	options := configAuthorityTxOptions(s.db)
+	observationSnapshot := s.db.Dialect().Name() == dialect.MySQL && batch.Gap == nil && !slices.ContainsFunc(batch.Events, needsReplayDependencies)
+	if observationSnapshot {
+		options = &sql.TxOptions{Isolation: sql.LevelRepeatableRead}
+	}
+	err := runAuthorityTx(ctx, s.db, options, func(ctx context.Context, tx bun.Tx) error {
 		unreconciledCursor = -1
-		// SERIALIZABLE prevents stale assignment snapshots. Bounded MariaDB
-		// deadlock retries reuse the existing configuration authority policy.
 		result = &domain.ProbeReplayResult{StreamID: batch.StreamID, Rejected: []domain.ProbeReplayRejection{}}
-		authority, err := s.lockReplaySession(ctx, tx, session)
+		if err := lockReplayRegistrations(ctx, tx, session.ProbeID); err != nil {
+			return err
+		}
+		var monitors map[int64]bool
+		var err error
+		if observationSnapshot {
+			// Lock the registration and assignments before the first ordinary
+			// read establishes the snapshot. Independent probes can then read their own observation
+			// history and missing state without locking each other's insertion gaps.
+			// A duplicate prefix needs only its receipts. A current read of the
+			// stream, already protected by the probe registration, keeps those
+			// old monitor IDs out of the assignment lock set.
+			var committed int64
+			err = tx.NewRaw("SELECT committed_seq FROM probe_streams WHERE probe_id = ? AND stream_id = ? LOCK IN SHARE MODE", session.ProbeID, session.StreamID).Scan(ctx, &committed)
+			if err != nil && !errors.Is(err, sql.ErrNoRows) {
+				return err
+			}
+			monitors, err = lockObservationBatchAssignments(ctx, tx, batch.Events, committed)
+			if err != nil {
+				return err
+			}
+		}
+		authority, err := lockProbeSession(ctx, tx, session, s.protector.KeyHash(session.HubID))
 		if err != nil {
 			return err
 		}
@@ -91,12 +149,23 @@ func (s *ProbeReplayStore) IngestReplayBatch(ctx context.Context, session domain
 				return err
 			}
 		}
-		monitors, err := lockObservationBatchAssignments(ctx, tx, batch.Events, stream.CommittedSeq)
-		if err != nil {
-			return err
+		if !observationSnapshot {
+			monitors, err = lockObservationBatchAssignments(ctx, tx, batch.Events, stream.CommittedSeq)
+			if err != nil {
+				return err
+			}
 		}
-		// Decode each retained revision at most once in this bounded transaction.
-		configs := make(map[int64]*domain.EdgeResolvedConfig)
+		// Observation-only batches defer current-state and dirty-bucket writes
+		// to one flush; mixed batches keep per-event writes, since a later
+		// event's authority can read what an earlier one wrote.
+		var writes *observationBatchWrites
+		if monitors != nil && !s.perEventReplay {
+			if writes, err = loadObservationBatchWrites(ctx, tx, batch.Events, stream.CommittedSeq, monitors); err != nil {
+				return err
+			}
+		}
+		// Resolve each retained revision at most once in this bounded transaction.
+		configs := make(map[int64]*replayConfigFacts)
 		for _, event := range batch.Events {
 			if event.Seq <= stream.CommittedSeq {
 				var receipt replayReceiptModel
@@ -185,11 +254,17 @@ func (s *ProbeReplayStore) IngestReplayBatch(ctx context.Context, session domain
 					if _, err := tx.NewInsert().Model(&row).Exec(ctx); err != nil {
 						return err
 					}
-					if err := markObservationHistoryTx(ctx, tx, obs); err != nil {
-						return err
-					}
-					if err := updateReplayState(ctx, tx, obs, now); err != nil {
-						return err
+					if writes != nil {
+						if err := writes.observe(ctx, tx, obs, now); err != nil {
+							return err
+						}
+					} else {
+						if err := markObservationHistoryTx(ctx, tx, obs); err != nil {
+							return err
+						}
+						if err := updateReplayState(ctx, tx, obs, now); err != nil {
+							return err
+						}
 					}
 				case domain.ReplayKindAlertTransition, domain.ReplayKindWatchdogTransition:
 					incident := *event.Incident
@@ -232,6 +307,11 @@ func (s *ProbeReplayStore) IngestReplayBatch(ctx context.Context, session domain
 				return err
 			}
 		}
+		if writes != nil {
+			if err := writes.flush(ctx, tx); err != nil {
+				return err
+			}
+		}
 		if batch.LastSeq > stream.CommittedSeq {
 			if _, err := tx.NewUpdate().Table("probe_streams").Set("committed_seq = ?", batch.LastSeq).Set("updated_at = ?", now).Where("probe_id = ? AND stream_id = ?", session.ProbeID, session.StreamID).Exec(ctx); err != nil {
 				return err
@@ -263,6 +343,10 @@ func (s *ProbeReplayStore) IngestReplayBatch(ctx context.Context, session domain
 	return result, nil
 }
 
+func needsReplayDependencies(event domain.ProbeReplayEvent) bool {
+	return event.Kind != domain.ReplayKindObservation || event.Observation == nil || event.Incident != nil || event.Condition != nil || event.Delivery != nil
+}
+
 // Observation-only batches have no parent dependencies. Acquire their monitor
 // authority in ID order before processing events in source sequence order. This
 // avoids a cycle with the local source reader's assignment scan when source
@@ -274,7 +358,7 @@ func lockObservationBatchAssignments(ctx context.Context, tx bun.Tx, events []do
 		if event.Seq <= committed {
 			continue
 		}
-		if event.Kind != domain.ReplayKindObservation || event.Observation == nil || event.Incident != nil || event.Condition != nil || event.Delivery != nil {
+		if needsReplayDependencies(event) {
 			return nil, nil
 		}
 		if o := event.Observation; o.MonitorID > 0 && o.ConfigRevision > 0 {
@@ -285,13 +369,31 @@ func lockObservationBatchAssignments(ctx context.Context, tx bun.Tx, events []do
 	for id := range monitors {
 		ids = append(ids, id)
 	}
+	if len(ids) == 0 {
+		return monitors, nil
+	}
+	// Assignment revisions fence evidence through commit. Concurrent probes can
+	// read the same revisions while replacement and deletion wait for them.
 	slices.Sort(ids)
-	for _, id := range ids {
-		exists, err := lockReplayAssignment(ctx, tx, id)
+	var found []int64
+	if tx.Dialect().Name() == dialect.MySQL {
+		var err error
+		found, err = lockMariaDBObservationMonitors(ctx, tx, ids)
 		if err != nil {
 			return nil, err
 		}
-		monitors[id] = exists
+	} else {
+		if err := tx.NewSelect().Table("monitors").Column("id").Where("id IN (?)", bun.List(ids)).Order("id ASC").Scan(ctx, &found); err != nil {
+			return nil, err
+		}
+		if len(found) > 0 {
+			if _, err := tx.ExecContext(ctx, "UPDATE monitor_probe_assignment_sets SET revision = revision WHERE monitor_id IN (?)", bun.List(found)); err != nil {
+				return nil, err
+			}
+		}
+	}
+	for _, id := range found {
+		monitors[id] = true
 	}
 	return monitors, nil
 }
@@ -322,7 +424,23 @@ func replayDatabaseTime(ctx context.Context, tx bun.Tx) (time.Time, error) {
 	return time.ParseInLocation("2006-01-02 15:04:05.999999", value, time.UTC)
 }
 
-func (s *ProbeReplayStore) replayFacts(ctx context.Context, tx bun.Tx, session domain.ProbeReplaySession, event domain.ProbeReplayEvent, configs map[int64]*domain.EdgeResolvedConfig, monitors map[int64]bool) (domain.ProbeReplayAuthorityFacts, error) {
+// replayClockPrecision is the resolution of replayDatabaseTime: SQLite's %f is
+// milliseconds, MariaDB's UTC_TIMESTAMP(6) microseconds.
+func replayClockPrecision(name dialect.Name) time.Duration {
+	if name == dialect.MySQL {
+		return time.Microsecond
+	}
+	return time.Millisecond
+}
+
+// observedInReplayFuture reports whether evidence is genuinely ahead of the
+// database clock. Both sides are compared at the clock's own precision, so a
+// sample taken in the same clock tick as ingest is not mistaken for the future.
+func observedInReplayFuture(name dialect.Name, observed, now time.Time) bool {
+	return observed.Truncate(replayClockPrecision(name)).After(now)
+}
+
+func (s *ProbeReplayStore) replayFacts(ctx context.Context, tx bun.Tx, session domain.ProbeReplaySession, event domain.ProbeReplayEvent, configs map[int64]*replayConfigFacts, monitors map[int64]bool) (domain.ProbeReplayAuthorityFacts, error) {
 	f := domain.ProbeReplayAuthorityFacts{ProbeID: session.ProbeID, StreamID: session.StreamID, Channels: map[int64]int64{}}
 	switch {
 	case event.Observation != nil:
@@ -463,8 +581,6 @@ func (s *ProbeReplayStore) replayFacts(ctx context.Context, tx bun.Tx, session d
 	}
 	resolved, found := configs[f.ConfigRevision]
 	if !found {
-		// Keep one decoded revision, not 256 potentially large secret graphs.
-		clear(configs)
 		var snapshot probeConfigModel
 		err := tx.NewSelect().Model(&snapshot).Where("probe_id = ? AND revision = ?", session.ProbeID, f.ConfigRevision).Scan(ctx)
 		if errors.Is(err, sql.ErrNoRows) {
@@ -477,12 +593,7 @@ func (s *ProbeReplayStore) replayFacts(ctx context.Context, tx bun.Tx, session d
 		if snapshot.HubID != session.HubID {
 			return f, ports.ErrConflict
 		}
-		plain, err := s.protector.Open(ctx, snapshot.domain().ProbeConfigMetadata, snapshot.ProtectedPayload)
-		if err != nil {
-			return f, err
-		}
-		value, err := s.decoder.DecodeEdge(ctx, plain, domain.ProbeConfigTarget{HubID: session.HubID, ProbeID: session.ProbeID})
-		clear(plain)
+		value, err := s.configFactsFor(ctx, &snapshot, session)
 		if err != nil {
 			return f, err
 		}
@@ -493,78 +604,143 @@ func (s *ProbeReplayStore) replayFacts(ctx context.Context, tx bun.Tx, session d
 		return f, nil
 	}
 	f.ConfigFound = true
-	f.ConfigEffectiveAt = resolved.Metadata.EffectiveAt.UTC()
+	f.ConfigEffectiveAt = resolved.effectiveAt
 	if f.MonitorID == 0 {
-		f.WatchdogEnabled = resolved.Watchdog.Enabled
-		for _, id := range resolved.Watchdog.NotificationIDs {
-			if channel, ok := resolved.Channels[id]; ok && channel.Notification != nil && channel.Notification.Active {
-				f.Channels[id] = channel.Version
-			}
+		f.WatchdogEnabled = resolved.watchdogEnabled
+		for id, version := range resolved.watchdogChannels {
+			f.Channels[id] = version
 		}
 		return f, nil
 	}
-	for _, a := range resolved.Assignments {
-		if a.Monitor != nil && a.Monitor.ID == f.MonitorID {
-			f.ConfigAssignment = &domain.EdgeAssignmentIdentity{MonitorID: a.Monitor.ID, Generation: a.Generation, Active: a.Monitor.Active}
-			for _, link := range a.NotificationLinks {
-				if channel, ok := resolved.Channels[link.NotificationID]; ok && channel.Notification != nil && channel.Notification.Active {
-					f.Channels[link.NotificationID] = channel.Version
-				}
-			}
-			break
+	if i, ok := resolved.byMonitor[f.MonitorID]; ok {
+		a := resolved.assignments[i]
+		f.ConfigAssignment = &domain.EdgeAssignmentIdentity{MonitorID: a.monitorID, Generation: a.generation, Active: a.active}
+		for id, version := range a.channels {
+			f.Channels[id] = version
 		}
 	}
 	return f, nil
+}
+
+// configFactsFor returns the authorization facts of one stored snapshot,
+// decrypting and decoding it only the first time this exact ciphertext is seen.
+func (s *ProbeReplayStore) configFactsFor(ctx context.Context, snapshot *probeConfigModel, session domain.ProbeReplaySession) (*replayConfigFacts, error) {
+	key := newReplayConfigKey(snapshot)
+	if facts, ok := s.configFacts.get(key); ok {
+		return facts, nil
+	}
+	plain, err := s.protector.Open(ctx, snapshot.domain().ProbeConfigMetadata, snapshot.ProtectedPayload)
+	if err != nil {
+		return nil, err
+	}
+	resolved, err := s.decoder.DecodeEdge(ctx, plain, domain.ProbeConfigTarget{HubID: session.HubID, ProbeID: session.ProbeID})
+	clear(plain)
+	if err != nil {
+		return nil, err
+	}
+	facts := deriveReplayConfigFacts(resolved)
+	s.configFacts.put(key, facts)
+	return facts, nil
 }
 
 func updateReplayState(ctx context.Context, tx bun.Tx, obs domain.RegionalObservation, now time.Time) error {
 	if err := syncRemoteConditionMeasurements(ctx, tx, obs); err != nil {
 		return err
 	}
-	state := domain.RegionalState{TLS: obs.TLS, MonitorID: obs.MonitorID, ProbeID: obs.ProbeID, AssignmentGeneration: obs.AssignmentGeneration, StreamID: obs.StreamID, Seq: obs.Seq, ConfigRevision: obs.ConfigRevision, Status: obs.Status, DownCount: obs.DownCount, Ping: obs.Ping, Message: obs.Message, ObservedAt: obs.ObservedAt.UTC(), ReceivedAt: now}
-	return updateCurrentProbeState(ctx, tx, state, now, false)
+	_, err := updateCurrentProbeState(ctx, tx, replayObservationState(obs, now), now, false)
+	return err
 }
 
-func updateCurrentProbeState(ctx context.Context, tx bun.Tx, state domain.RegionalState, now time.Time, snapshot bool) error {
-	if state.ObservedAt.After(now) {
-		return nil
+func replayObservationState(obs domain.RegionalObservation, now time.Time) domain.RegionalState {
+	return domain.RegionalState{TLS: obs.TLS, MonitorID: obs.MonitorID, ProbeID: obs.ProbeID, AssignmentGeneration: obs.AssignmentGeneration, StreamID: obs.StreamID, Seq: obs.Seq, ConfigRevision: obs.ConfigRevision, Status: obs.Status, DownCount: obs.DownCount, Ping: obs.Ping, Message: obs.Message, ObservedAt: obs.ObservedAt.UTC(), ReceivedAt: now}
+}
+
+func updateCurrentProbeState(ctx context.Context, tx bun.Tx, state domain.RegionalState, now time.Time, snapshot bool) (bool, error) {
+	if observedInReplayFuture(tx.Dialect().Name(), state.ObservedAt, now) {
+		return false, nil
 	}
 	var assignment probeAssignmentModel
 	err := tx.NewSelect().Model(&assignment).Where("monitor_id = ? AND probe_id = ? AND active = ?", state.MonitorID, state.ProbeID, true).Scan(ctx)
 	if errors.Is(err, sql.ErrNoRows) {
-		return nil
+		return false, nil
 	}
 	if err != nil {
-		return err
+		return false, err
 	}
 	if assignment.Generation != state.AssignmentGeneration {
-		return nil
+		return false, nil
 	}
 	var missing probeMissingStateModel
 	err = tx.NewSelect().Model(&missing).Where("monitor_id = ? AND probe_id = ?", state.MonitorID, state.ProbeID).Scan(ctx)
 	if err != nil && !errors.Is(err, sql.ErrNoRows) {
-		return err
+		return false, err
 	}
-	if err == nil && missing.AssignmentGeneration == state.AssignmentGeneration && missing.StreamID == state.StreamID && missing.SnapshotSeq >= state.Seq {
-		return nil
+	missingRow := &missing
+	if err != nil {
+		missingRow = nil
+	}
+	if missingSuppresses(missingRow, state) {
+		return false, nil
 	}
 	var existing monitorProbeStateModel
 	err = tx.NewSelect().Model(&existing).Where("monitor_id = ? AND probe_id = ?", state.MonitorID, state.ProbeID).Scan(ctx)
 	if err != nil && !errors.Is(err, sql.ErrNoRows) {
-		return err
+		return false, err
 	}
-	// The source sequence is the ordering clock, including after an NTP step.
-	if err == nil && (existing.AssignmentGeneration > state.AssignmentGeneration || existing.StreamID == state.StreamID && (existing.Seq > state.Seq || existing.Seq == state.Seq && !snapshot)) {
-		return nil
+	existingRow := &existing
+	if err != nil {
+		existingRow = nil
 	}
-	if err == nil && existing.StreamID == state.StreamID && existing.Seq == state.Seq {
-		// Snapshot-only incident references may advance without a new check,
-		// but the immutable availability observation cannot change identity.
-		if !domain.SameTLSObservation(existing.TLSJSON.evidence(), state.TLS) || snapshot && !sameConditionEvidence(existing.ConditionsJSON, state.Conditions) || existing.Status != int(state.Status) || existing.DownCount != state.DownCount || existing.Ping != state.Ping || existing.Message != state.Message || !existing.ObservedAt.UTC().Truncate(time.Microsecond).Equal(state.ObservedAt.UTC().Truncate(time.Microsecond)) {
-			return ports.ErrConflict
+	next, apply, moved, err := nextCurrentProbeState(missingRow, existingRow, state, snapshot)
+	if err != nil || !apply {
+		return false, err
+	}
+	if _, err := tx.NewDelete().Model((*probeMissingStateModel)(nil)).Where("monitor_id = ? AND probe_id = ?", next.MonitorID, next.ProbeID).Exec(ctx); err != nil {
+		return false, err
+	}
+	if err := upsertRegionalState(ctx, tx, next); err != nil {
+		return false, err
+	}
+	if snapshot {
+		// A complete snapshot replaces the evaluated condition projection and
+		// clears omitted kinds while retaining their historical samples.
+		if err := replaceRemoteConditions(ctx, tx, next); err != nil {
+			return false, err
 		}
 	}
-	if existing.AssignmentGeneration == state.AssignmentGeneration {
+	return moved, replaceRemoteTLSInfo(ctx, tx, next)
+}
+
+// missingSuppresses reports whether a stream-reset or missing-snapshot fence
+// already covers this sequence of the same assignment and stream.
+func missingSuppresses(missing *probeMissingStateModel, state domain.RegionalState) bool {
+	return missing != nil && missing.AssignmentGeneration == state.AssignmentGeneration && missing.StreamID == state.StreamID && missing.SnapshotSeq >= state.Seq
+}
+
+// nextCurrentProbeState decides, without I/O, what one state that passed the
+// assignment and missing-state checks does to the stored current state:
+// whether it applies, the row it writes, and whether health inputs moved.
+func nextCurrentProbeState(missing *probeMissingStateModel, existing *monitorProbeStateModel, state domain.RegionalState, snapshot bool) (domain.RegionalState, bool, bool, error) {
+	if existing != nil {
+		// The source sequence is the ordering clock, including after an NTP step.
+		if existing.AssignmentGeneration > state.AssignmentGeneration || existing.StreamID == state.StreamID && (existing.Seq > state.Seq || existing.Seq == state.Seq && !snapshot) {
+			return state, false, false, nil
+		}
+		if existing.StreamID == state.StreamID && existing.Seq == state.Seq {
+			// Snapshot-only incident references may advance without a new check,
+			// but the immutable availability observation cannot change identity.
+			if !domain.SameTLSObservation(existing.TLSJSON.evidence(), state.TLS) || snapshot && !sameConditionEvidence(existing.ConditionsJSON, state.Conditions) || existing.Status != int(state.Status) || existing.DownCount != state.DownCount || existing.Ping != state.Ping || existing.Message != state.Message || !existing.ObservedAt.UTC().Truncate(time.Microsecond).Equal(state.ObservedAt.UTC().Truncate(time.Microsecond)) {
+				return state, false, false, ports.ErrConflict
+			}
+		}
+	}
+	// A snapshot that repeats the committed observation, with the same
+	// evaluated conditions and incident reference and no omission marker to
+	// clear, rewrites the row but leaves everything health is derived from as
+	// it was. Freshness follows observed_at, not received_at.
+	moved := !(existing != nil && missing == nil && existing.AssignmentGeneration == state.AssignmentGeneration && existing.StreamID == state.StreamID && existing.Seq == state.Seq &&
+		sameConditionEvidence(existing.ConditionsJSON, state.Conditions) && sameSourceAlert(existing.ActiveSourceAlertID, state.ActiveSourceAlertID))
+	if existing != nil && existing.AssignmentGeneration == state.AssignmentGeneration {
 		state.LastSuccessAt = utcTimePtr(existing.LastSuccessAt)
 		if !snapshot {
 			state.ActiveSourceAlertID = existing.ActiveSourceAlertID
@@ -577,18 +753,5 @@ func updateCurrentProbeState(ctx context.Context, tx bun.Tx, state domain.Region
 		at := state.ObservedAt.UTC()
 		state.LastSuccessAt = &at
 	}
-	if _, err := tx.NewDelete().Model((*probeMissingStateModel)(nil)).Where("monitor_id = ? AND probe_id = ?", state.MonitorID, state.ProbeID).Exec(ctx); err != nil {
-		return err
-	}
-	if err := upsertRegionalState(ctx, tx, state); err != nil {
-		return err
-	}
-	if snapshot {
-		// A complete snapshot replaces the evaluated condition projection and
-		// clears omitted kinds while retaining their historical samples.
-		if err := replaceRemoteConditions(ctx, tx, state); err != nil {
-			return err
-		}
-	}
-	return replaceRemoteTLSInfo(ctx, tx, state)
+	return state, true, moved, nil
 }

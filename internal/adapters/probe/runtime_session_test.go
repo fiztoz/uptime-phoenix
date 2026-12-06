@@ -125,7 +125,11 @@ func TestEdgeRuntimeFencingConfigReceiptAndShutdown(t *testing.T) {
 		if kind != websocket.MessageText {
 			t.Fatal("binary runtime frame")
 		}
-		return DecodeEnvelope(data)
+		env, err := DecodeEnvelope(data)
+		if err != nil {
+			t.Fatalf("invalid runtime frame: %v", err)
+		}
+		return env, nil
 	}
 	dial := func(generation Decimal, mutate func(*Welcome)) *websocket.Conn {
 		t.Helper()
@@ -164,82 +168,80 @@ func TestEdgeRuntimeFencingConfigReceiptAndShutdown(t *testing.T) {
 	if response, err := read(first); err != nil || response.Type != "config.rejected" {
 		t.Fatal("invalid newcomer displaced valid incumbent")
 	}
-	second := dial(2, nil)
-	if h, err := read(second); err != nil || h.Type != "health" {
-		t.Fatal("replacement not established")
-	}
-	if _, err := read(first); err == nil {
-		t.Fatal("old session remained live")
-	}
-	i, err := store.ReadIdentity(t.Context())
-	if err != nil || i.ConnectionGeneration != 2 {
-		t.Fatal("health preceded durable fence")
-	}
 	snapshot := m2Config(t)
 	snapshot.HubID, snapshot.ProbeID = hubID, id.ProbeID
 	document := configBytes(t, snapshot)
 	digest := sha256.Sum256(document)
 	hash := hex.EncodeToString(digest[:])
-	// Also attempt the same well-formed commit on the retained old socket.
-	// Transport refusal is expected because takeover already closed it. This
-	// is distinct from stale-envelope validation on the live new socket below.
-	oldCommit, err := encodeFrame("config.commit", 1, ConfigCommit{ConfigTransferIdentity: transferID, SHA256: hash})
+	commit := ConfigCommit{ConfigTransferIdentity: transferID, SHA256: hash}
+	stage := func(conn *websocket.Conn, generation Decimal) {
+		t.Helper()
+		begin := ConfigBegin{ConfigTransferIdentity: transferID, ConfigSchemaVersion: 1, TotalBytes: len(document), ChunkCount: 1, SHA256: hash, RequiredCapabilities: []string{"snapshot.v1", "checker.http.v1", "notifier.webhook.v1", "proxy.socks5.v1"}, EffectiveAt: snapshot.EffectiveAt}
+		write(conn, "config.begin", generation, begin)
+		write(conn, "config.chunk", generation, ConfigChunk{ConfigTransferIdentity: transferID, Index: 0, Data: document})
+	}
+	stage(first, 1)
+	second := dial(2, nil)
+	if h, err := read(second); err != nil || h.Type != "health" {
+		t.Fatal("replacement not established")
+	}
+	requireClosed := func(conn *websocket.Conn) {
+		t.Helper()
+		for {
+			response, err := read(conn)
+			if err != nil {
+				if errors.Is(err, context.DeadlineExceeded) {
+					t.Fatal("session remained open until the read timed out")
+				}
+				return
+			}
+			if response.Type != "health" {
+				t.Fatalf("received %s while waiting for session closure", response.Type)
+			}
+		}
+	}
+	requireUnapplied := func() {
+		t.Helper()
+		i, err := store.ReadIdentity(t.Context())
+		if err != nil || i.ConnectionGeneration != 2 || i.ConfigRevision != 0 {
+			t.Fatalf("unexpected durable identity after takeover: %+v, %v", i, err)
+		}
+		if _, err := store.ReadActiveConfig(t.Context()); !errors.Is(err, ports.ErrNotFound) {
+			t.Fatalf("unexpected active config after takeover: %v", err)
+		}
+	}
+	// Try to finish the old socket's staged transfer after its replacement
+	// has acquired authority. A buffered write may succeed before observing closure.
+	oldCommit, err := encodeFrame("config.commit", 1, commit)
 	if err != nil {
 		t.Fatal(err)
 	}
-	oldCtx, oldCancel := context.WithTimeout(t.Context(), time.Second)
-	oldWriteErr := first.Write(oldCtx, websocket.MessageText, oldCommit)
-	oldCancel()
-	if oldWriteErr == nil {
-		if _, oldReadErr := read(first); oldReadErr == nil || errors.Is(oldReadErr, context.DeadlineExceeded) {
-			t.Fatal("retained old socket did not reject commit promptly")
-		}
-	} else if errors.Is(oldWriteErr, context.DeadlineExceeded) {
-		t.Fatal("old socket rejection was only a local timeout")
+	writeCtx, cancelWrite := context.WithTimeout(t.Context(), time.Second)
+	oldWriteErr := first.Write(writeCtx, websocket.MessageText, oldCommit)
+	cancelWrite()
+	if errors.Is(oldWriteErr, context.DeadlineExceeded) {
+		t.Fatal("write on replaced session timed out")
 	}
-	if oldIdentity, oldErr := store.ReadIdentity(t.Context()); oldErr != nil || oldIdentity.ConfigRevision != 0 || oldIdentity.ConnectionGeneration != 2 {
-		t.Fatal("old socket attempt changed durable state")
-	}
-	// Stage a fully valid document on the replacement TLS session, then send
-	// its commit with the superseded generation. The payload is identical to
-	// the successful control below: only the envelope authority is stale.
-	staleBegin := ConfigBegin{ConfigTransferIdentity: transferID, ConfigSchemaVersion: 1, TotalBytes: len(document), ChunkCount: 1, SHA256: hash, RequiredCapabilities: []string{"snapshot.v1", "checker.http.v1", "notifier.webhook.v1", "proxy.socks5.v1"}, EffectiveAt: snapshot.EffectiveAt}
-	write(second, "config.begin", 2, staleBegin)
-	write(second, "config.chunk", 2, ConfigChunk{ConfigTransferIdentity: transferID, Index: 0, Data: document})
-	write(second, "config.commit", 1, ConfigCommit{ConfigTransferIdentity: transferID, SHA256: hash})
-	for {
-		response, readErr := read(second)
-		if readErr != nil {
-			if errors.Is(readErr, context.DeadlineExceeded) {
-				t.Fatal("stale commit rejection was only a local timeout")
-			}
-			break
-		}
-		if response.Type != "health" {
-			t.Fatalf("stale-generation commit produced %s rather than closing the session", response.Type)
-		}
-	}
-	i, err = store.ReadIdentity(t.Context())
-	if err != nil || i.ConfigRevision != 0 || i.ConnectionGeneration != 2 {
-		t.Fatalf("stale commit changed durable configuration or authority: %+v %v", i, err)
-	}
-	if _, activeErr := store.ReadActiveConfig(t.Context()); !errors.Is(activeErr, ports.ErrNotFound) {
-		t.Fatal("stale commit persisted an active document")
-	}
-	// Establish fresh authority and replay the same exact document/commit as
-	// a positive control. This is in-process TLS/SQLite, not a native AWS run.
-	second = dial(3, nil)
-	if h, readErr := read(second); readErr != nil || h.Type != "health" {
-		t.Fatal("fresh authority did not establish after stale commit")
+	requireClosed(first)
+	requireUnapplied()
+
+	// Stage the same valid document on the live socket. Only the commit's
+	// generation is stale. It must close the session without publishing the document.
+	stage(second, 2)
+	write(second, "config.commit", 1, commit)
+	requireClosed(second)
+	requireUnapplied()
+
+	current := dial(3, nil)
+	if h, err := read(current); err != nil || h.Type != "health" {
+		t.Fatal("fresh session not established")
 	}
 	transfer := func() string {
 		t.Helper()
-		begin := ConfigBegin{ConfigTransferIdentity: transferID, ConfigSchemaVersion: 1, TotalBytes: len(document), ChunkCount: 1, SHA256: hash, RequiredCapabilities: []string{"snapshot.v1", "checker.http.v1", "notifier.webhook.v1", "proxy.socks5.v1"}, EffectiveAt: snapshot.EffectiveAt}
-		write(second, "config.begin", 3, begin)
-		write(second, "config.chunk", 3, ConfigChunk{ConfigTransferIdentity: transferID, Index: 0, Data: document})
-		write(second, "config.commit", 3, ConfigCommit{ConfigTransferIdentity: transferID, SHA256: hash})
+		stage(current, 3)
+		write(current, "config.commit", 3, commit)
 		for {
-			response, err := read(second)
+			response, err := read(current)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -252,7 +254,7 @@ func TestEdgeRuntimeFencingConfigReceiptAndShutdown(t *testing.T) {
 	if response := transfer(); response != "config.rejected" {
 		t.Fatalf("failed commit replied %s", response)
 	}
-	i, err = store.ReadIdentity(t.Context())
+	i, err := store.ReadIdentity(t.Context())
 	if err != nil || i.ConfigRevision != 0 {
 		t.Fatal("failed activation changed revision")
 	}
@@ -308,7 +310,7 @@ func TestEdgeRuntimeFencingConfigReceiptAndShutdown(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	sendCommand := func(generation Decimal) {
+	sendCommand := func(conn *websocket.Conn, generation Decimal) {
 		t.Helper()
 		frame, err := encodeCommandRequestFrame(generation, payload)
 		if err != nil {
@@ -316,23 +318,12 @@ func TestEdgeRuntimeFencingConfigReceiptAndShutdown(t *testing.T) {
 		}
 		ctx, cancel := context.WithTimeout(t.Context(), 3*time.Second)
 		defer cancel()
-		if err := second.Write(ctx, websocket.MessageText, frame); err != nil {
+		if err := conn.Write(ctx, websocket.MessageText, frame); err != nil {
 			t.Fatal(err)
 		}
 	}
-	sendCommand(2) // live socket belongs to generation 3
-	for {
-		response, readErr := read(second)
-		if readErr != nil {
-			if errors.Is(readErr, context.DeadlineExceeded) {
-				t.Fatal("stale command rejection was only timeout")
-			}
-			break
-		}
-		if response.Type != "health" {
-			t.Fatalf("stale command produced %s", response.Type)
-		}
-	}
+	sendCommand(current, 2) // live socket belongs to generation 3
+	requireClosed(current)
 	after, err := store.ReadIdentity(t.Context())
 	if err != nil || after.LastCreatedSeq != before.LastCreatedSeq || after.ConnectionGeneration != 3 || receiptCount() != 0 {
 		t.Fatal("stale command mutated durable state", err)
@@ -341,13 +332,13 @@ func TestEdgeRuntimeFencingConfigReceiptAndShutdown(t *testing.T) {
 	if err != nil || evidence.Incident == nil || evidence.Incident.Status != domain.AlertStatusFiring || evidence.Incident.TransitionVersion != 1 {
 		t.Fatal("stale command changed incident", err)
 	}
-	second = dial(4, nil)
-	if h, readErr := read(second); readErr != nil || h.Type != "health" {
+	authorized := dial(4, nil)
+	if h, readErr := read(authorized); readErr != nil || h.Type != "health" {
 		t.Fatal("command control session unavailable")
 	}
-	sendCommand(4)
+	sendCommand(authorized, 4)
 	for {
-		response, readErr := read(second)
+		response, readErr := read(authorized)
 		if readErr != nil {
 			t.Fatal(readErr)
 		}
@@ -368,9 +359,7 @@ func TestEdgeRuntimeFencingConfigReceiptAndShutdown(t *testing.T) {
 	if err := runtime.Close(); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := read(second); err == nil {
-		t.Fatal("runtime shutdown left session alive")
-	}
+	requireClosed(authorized)
 	if err := runtime.Close(); err != nil {
 		t.Fatal("repeated close failed")
 	}

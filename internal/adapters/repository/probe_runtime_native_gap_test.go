@@ -49,7 +49,7 @@ func (h *runtimeInsertBarrier) AfterQuery(_ context.Context, e *bun.QueryEvent) 
 	}
 }
 
-// TestProbeRuntimeNativeCrossProbeGapDeadlock requires a real InnoDB1213 victim
+// TestProbeRuntimeNativeCrossProbeGapDeadlock requires a real InnoDB 1213 victim
 // from two distinct probe cold starts, then verifies automatic whole-transaction retry.
 // Run only against a disposable TEST_MARIADB_DSN: the standard fixture resets it.
 func TestProbeRuntimeNativeCrossProbeGapDeadlock(t *testing.T) {
@@ -58,14 +58,6 @@ func TestProbeRuntimeNativeCrossProbeGapDeadlock(t *testing.T) {
 	f.remote(t, probeRegistryID2, "gap-b")
 	ctx, cancel := context.WithTimeout(t.Context(), 25*time.Second)
 	defer cancel()
-	var version, isolation string
-	if err := f.db.NewRaw("SELECT VERSION(),@@tx_isolation").Scan(ctx, &version, &isolation); err != nil {
-		t.Fatal(err)
-	}
-	t.Logf("native engine=%s isolation=%s", version, isolation)
-	if isolation != "REPEATABLE-READ" {
-		t.Fatal("native missing-row gap premise requires REPEATABLE-READ")
-	}
 	ids := []string{probeRegistryID1, probeRegistryID2}
 	owners := []string{probeRegistryID2, probeRegistryID3}
 	arrived := make(chan struct{}, 2)
@@ -86,6 +78,11 @@ func TestProbeRuntimeNativeCrossProbeGapDeadlock(t *testing.T) {
 	for i := range stores {
 		db := reopenConfigDB(t, f)
 		db.SetMaxOpenConns(1)
+		// Missing-row gap locks require REPEATABLE READ. Configure only the
+		// two fixture sessions so the server-wide isolation is immaterial.
+		if _, err := db.ExecContext(ctx, "SET SESSION TRANSACTION ISOLATION LEVEL REPEATABLE READ"); err != nil {
+			t.Fatal(err)
+		}
 		hooks[i] = &runtimeInsertBarrier{arrived: arrived, release: release}
 		attachInPlaceQueryHook(db, hooks[i])
 		stores[i] = repository.NewProbeConnectorStore(db)

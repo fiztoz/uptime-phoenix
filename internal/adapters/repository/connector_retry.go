@@ -3,6 +3,7 @@ package repository
 import (
 	"context"
 	"errors"
+	"fmt"
 	"math/rand/v2"
 	"time"
 
@@ -14,23 +15,30 @@ import (
 // registration/reset locks, resample DB time and revalidate all ownership fences.
 // Callbacks must not publish events or mutate inputs between attempts. Lease
 // results are returned only after commit; every error returns an empty lease.
-// This mirrors mariadb.retryLeaseDeadlock without broadening its package API.
+// Cancellation while recovering retains both the context and the engine error.
 func retryConnectorDeadlock(ctx context.Context, operation func() error) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	for attempt := 0; ; attempt++ {
-		if err := ctx.Err(); err != nil {
-			return err
-		}
 		err := operation()
 		var deadlock *mysql.MySQLError
-		if attempt >= 3 || !errors.As(err, &deadlock) || deadlock.Number != 1213 {
+		if !errors.As(err, &deadlock) || deadlock.Number != 1213 {
 			return err
 		}
-		timer := time.NewTimer(time.Duration((1<<attempt)*5+rand.IntN(5)) * time.Millisecond)
-		select {
-		case <-ctx.Done():
-			timer.Stop()
-			return ctx.Err()
-		case <-timer.C:
+		if attempt < 3 {
+			timer := time.NewTimer(time.Duration((1<<attempt)*5+rand.IntN(5)) * time.Millisecond)
+			select {
+			case <-ctx.Done():
+				timer.Stop()
+			case <-timer.C:
+			}
+		}
+		if ctxErr := ctx.Err(); ctxErr != nil {
+			return fmt.Errorf("connector deadlock recovery interrupted: %w: %w", ctxErr, err)
+		}
+		if attempt >= 3 {
+			return err
 		}
 	}
 }

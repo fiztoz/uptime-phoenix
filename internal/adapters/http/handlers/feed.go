@@ -19,10 +19,10 @@ import (
 // FeedHandlers serves public status-page Atom and iCal feeds.
 //
 // Access control matches other protected public status endpoints but fails
-// closed: a password-protected page without a valid access code returns 403
-// (never an empty feed that looks healthy). Access codes are accepted via
-// query param `access_code` or header `X-Access-Code` so feed readers and
-// calendar clients can subscribe without a POST body.
+// closed: a password-protected page without valid feed access returns 403
+// (never an empty feed that looks healthy). Subscription URLs use a separate,
+// page-scoped `feed_token`; human access codes remain header-only through
+// `X-Access-Code` and are never accepted from query strings.
 //
 // Wire shapes are pure syndication markup — domain types and PasswordHash
 // never leave this handler.
@@ -45,7 +45,7 @@ func (h *FeedHandlers) Atom(c echo.Context) error {
 		return badRequest(c, "slug is required")
 	}
 
-	feed, err := h.svc.IncidentFeed(c.Request().Context(), slug, accessCodeFromRequest(c))
+	feed, err := h.svc.IncidentFeed(c.Request().Context(), slug, feedAccessFromRequest(c))
 	if err != nil {
 		return mapFeedError(c, err)
 	}
@@ -67,7 +67,7 @@ func (h *FeedHandlers) Calendar(c echo.Context) error {
 		return badRequest(c, "slug is required")
 	}
 
-	cal, err := h.svc.CalendarFeed(c.Request().Context(), slug, accessCodeFromRequest(c))
+	cal, err := h.svc.CalendarFeed(c.Request().Context(), slug, feedAccessFromRequest(c))
 	if err != nil {
 		return mapFeedError(c, err)
 	}
@@ -76,13 +76,18 @@ func (h *FeedHandlers) Calendar(c echo.Context) error {
 	return c.Blob(http.StatusOK, "text/calendar; charset=utf-8", []byte(body))
 }
 
-// accessCodeFromRequest reads the page access code from the query string or
-// X-Access-Code header. Never logs the value.
-func accessCodeFromRequest(c echo.Context) string {
-	if v := strings.TrimSpace(c.QueryParam("access_code")); v != "" {
-		return v
+// feedAccessFromRequest keeps the reusable human access code out of URLs.
+// Feed capabilities may use a query parameter for subscription-client
+// compatibility, while capable clients can keep either credential in headers.
+func feedAccessFromRequest(c echo.Context) services.FeedAccess {
+	feedToken := strings.TrimSpace(c.QueryParam("feed_token"))
+	if feedToken == "" {
+		feedToken = strings.TrimSpace(c.Request().Header.Get("X-Feed-Token"))
 	}
-	return strings.TrimSpace(c.Request().Header.Get("X-Access-Code"))
+	return services.FeedAccess{
+		AccessCode: strings.TrimSpace(c.Request().Header.Get("X-Access-Code")),
+		FeedToken:  feedToken,
+	}
 }
 
 func mapFeedError(c echo.Context, err error) error {

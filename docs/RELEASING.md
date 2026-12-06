@@ -52,6 +52,11 @@ present at the repo root.
    interpolation into `run:` scripts.
 7. **LICENSE is resolved.** MIT at the repo root; remaining blockers are human
    approvals (signing policy, package naming, etc.).
+8. **Release images are promoted, never rebuilt.** The read-only image job resolves
+   every readable Dockerfile base tag to a manifest-list digest, passes only those
+   `tag@sha256` references to Buildx, and exports multi-platform OCI archives. After
+   approval, publish jobs validate and upload those exact archives and sign their
+   gated root digests; they contain no image build step.
 
 ## Snapshot version flow
 
@@ -63,6 +68,7 @@ Supply one version string for the entire dry-run (example `0.0.0-snapshot.1`,
 | Go binaries | `-ldflags "-X github.com/fiztoz/uptime-phoenix/internal/version.Version=<v>"` |
 | Container image labels | `org.opencontainers.image.version=<v>` build-arg `VERSION` |
 | Image tags (local only for dry-run) | `uptime-phoenix:<v>-linux-<arch>` |
+| Publishable images | Gated multi-platform OCI archives plus root-digest files |
 | Helm chart | `version: "<v>"` and `appVersion: "<v>"` on a **copy** before `helm package` |
 
 No git tag is created for a dry-run. Semver tags are an explicit owner step.
@@ -82,7 +88,8 @@ Requirements:
 - Go toolchain matching `go.mod`
 - `helm` for chart lint/package/template
 - `docker` + `buildx` when not skipping images; Go builders use the native
-  build platform and explicitly cross-compile each target architecture
+  build platform and explicitly cross-compile each target architecture; Buildx
+  also resolves the release base lock and exports the publishable OCI archives
 - Python 3 for required ELF architecture checks on all eight Go image binaries
 - optional `syft` for SBOMs (`SKIP_SBOM=1` to skip)
 - optional `file(1)` for additional human-readable architecture output
@@ -117,9 +124,9 @@ prepare
          ↓  (all legs must succeed)
 dry-run                    (aggregate INVENTORY, upload combined artifact)
          ↓  (Environment "release" approval — one approval releases all)
-  ├── publish / all-in-one (multi-arch image + cosign)          ┐
-  ├── publish / split-*    (matrix api/worker/web + cosign)     ├─ parallel
-  ├── publish / probe      (multi-arch remote probe + cosign)   ┤
+  ├── publish / all-in-one (promote gated OCI + cosign)         ┐
+  ├── publish / split-*    (promote gated OCI + cosign)         ├─ parallel
+  ├── publish / probe      (promote gated OCI + cosign)         ┤
   └── publish / chart      (helm OCI push)                      ┘
          ↓  (all selected publish jobs must succeed)
 create-release             (attach binaries/chart/INVENTORY to the tag)
@@ -149,8 +156,9 @@ Three parallel legs run after `prepare`, each read-only (`contents: read`):
 - **binaries** — Setup Go + pinned Bun, install Syft (versioned + SHA-256; SBOM
   optional), build `web/dist` for `//go:embed`, then `STAGES=binaries,checksums,sbom`.
 - **chart** — Setup Helm, then `STAGES=chart` (lint + package + template).
-- **images** — Setup Bun + QEMU + Buildx + Syft, then `STAGES=images` (multi-arch
-  buildx, **no push**, with per-arch binary-arch proofs). Skipped entirely when
+- **images** — Setup Bun + QEMU + Buildx + Syft, resolve all external bases to one
+  `tag@sha256` lock, then `STAGES=images` (per-arch binary proofs plus five
+  publishable multi-arch OCI archives, **no push**). Skipped entirely when
   `skip_docker=1` (chart/binaries-only dispatch runs).
 
 Each leg uploads its `dist/release-<version>/` slice as a partial artifact. The
@@ -229,19 +237,20 @@ only when:
 
 What each parallel job does:
 
-1. `publish / all-in-one` — GHCR login, multi-arch (`linux/amd64,linux/arm64`)
-   buildx **push** of `ghcr.io/<owner>/uptime-phoenix:<version>` (plus `:latest`
-   for stable versions)
-   (all-in-one `Dockerfile`), then cosign keyless sign. Runs only when
+1. `publish / all-in-one` — GHCR login, validate and upload the gated
+   `uptime-phoenix.oci.tar` as `ghcr.io/<owner>/uptime-phoenix:<version>` (plus
+   `:latest` for stable versions), verify every tag resolves to its recorded root
+   digest, then cosign keyless sign. Runs only when
    `build_all_in_one` is ticked.
-2. `publish / split-{api,worker,web}` — one matrix job per target, each a
-   multi-arch buildx **push** of `ghcr.io/<owner>/uptime-phoenix-<target>:<version>`
-   (plus `:latest` for stable versions; `Dockerfile.split`), then cosign keyless sign. `fail-fast: false`
+2. `publish / split-{api,worker,web}` — one matrix job per target, each promotes
+   its gated OCI archive to `ghcr.io/<owner>/uptime-phoenix-<target>:<version>`
+   (plus `:latest` for stable versions), then cosign keyless signs the recorded
+   digest. `fail-fast: false`
    so one bad target does not cancel the siblings. Runs only when `build_split`
    is ticked.
-3. `publish / probe` — multi-arch buildx **push** of
+3. `publish / probe` — promote the gated multi-arch probe OCI archive to
    `ghcr.io/<owner>/uptime-phoenix-probe:<version>` (plus `:latest` for stable
-   versions; `Dockerfile.probe`), then cosign keyless sign. Runs only when
+   versions), then cosign keyless sign its recorded digest. Runs only when
    `build_probe` is ticked.
 4. `publish / chart` — `helm push` the chart package to
    `oci://ghcr.io/<owner>/charts`, preferring the dry-run stamped `.tgz` from the
@@ -344,6 +353,9 @@ Under `dist/release-<version>/` (local or CI artifact):
 | `helm-template.yaml` | `helm template` render for inspection |
 | `sbom/*.spdx.json` | Syft SBOMs for binaries and images when syft is available |
 | `images/uptime-phoenix-from-image-linux-<arch>` | Binary extracted from a local image for arch proof |
+| `images/*.oci.tar` | Publishable multi-platform images exported by the unprivileged gate |
+| `images/*.digest` | Root digest each publish job must validate, promote, and sign |
+| `images/base-images.env` | Exact `tag@sha256` base references used by every gated image build |
 | `image-arch-proof.txt` | `file(1)` output proving arm64/amd64 match |
 | `binary-arch.txt` | `file(1)` listing for cross-compiled binaries |
 | `INVENTORY.md` | Human-readable summary of the run |
@@ -398,7 +410,7 @@ Do **not** promote dry-run artifacts to a public release until every item is cle
 | Provenance / cosign signing policy | Owner | **Done — 2026-08** (keyless cosign on publish; verify optional for users) |
 | Tag-bound publish (tag-push + dispatch bound to existing tag) | Owner | **Done — 2026-08** (see Hard rules) |
 | Version via env + SemVer regex | Owner | **Done — 2026-08** |
-| Pinned Actions (release.yml) + pinned Bun | Owner | **Done — 2026-08** (full digests for images still open) |
+| Pinned Actions, Bun, and release base manifests | Owner | **Done — release gate records immutable base and image digests** |
 | No curl\|sh from `main` (syft / actionlint) | Owner | **Done — 2026-08** (versioned + SHA-256) |
 | `.dockerignore` excludes secrets | Owner | **Done — 2026-08** |
 | Dependabot version updates (`.github/dependabot.yml`) | Owner | **Done — 2026-08** (majors ignored; group minors) |

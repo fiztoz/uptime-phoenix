@@ -34,8 +34,8 @@ func TestLocalScheduler_OwnerDecidesOutboundReach(t *testing.T) {
 
 	ctx := context.Background()
 	users := memory.NewUserRepo()
-	admin := &domain.User{Username: "admin", IsAdmin: true}
-	member := &domain.User{Username: "member", CanCreateMonitors: true}
+	admin := &domain.User{Username: "admin", IsAdmin: true, Active: true}
+	member := &domain.User{Username: "member", CanCreateMonitors: true, Active: true}
 	for _, u := range []*domain.User{admin, member} {
 		if err := users.Create(ctx, u); err != nil {
 			t.Fatal(err)

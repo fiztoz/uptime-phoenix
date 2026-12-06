@@ -9,6 +9,10 @@ const (
 	AlertStatusFiring   = "firing"
 	AlertStatusAcked    = "acked"
 	AlertStatusResolved = "resolved"
+
+	// AlertAckTokenLifetime bounds unauthenticated acknowledgement links. A
+	// later escalation can rotate the token and start a fresh window.
+	AlertAckTokenLifetime = 24 * time.Hour
 )
 
 // Alert is an assignment-level outage record with an acknowledgement lifecycle.
@@ -38,6 +42,7 @@ type Alert struct {
 	AckedByUserID        *int64
 	ResolvedAt           *time.Time
 	AckToken             string
+	AckTokenExpiresAt    time.Time
 	// OpenMonitorID is MonitorID while the alert is open (firing/acked) and nil
 	// once resolved. See the uniqueness note above.
 	OpenMonitorID *int64

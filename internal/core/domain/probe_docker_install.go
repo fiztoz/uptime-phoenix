@@ -2,6 +2,7 @@ package domain
 
 import (
 	"slices"
+	"strconv"
 	"strings"
 )
 
@@ -107,7 +108,7 @@ func ProbeDockerCreateArgs(r ProbeInstallIdentity) []string {
 		return nil
 	}
 	head := []string{"create", "--name", service.Reference, "--restart", "unless-stopped"}
-	tail := []string{"--publish", "8443:8443", tag, "run", "--data-dir", ProbeDockerDataMount}
+	tail := []string{"--publish", strconv.Itoa(r.EffectiveListenPort()) + ":8443", tag, "run", "--data-dir", ProbeDockerDataMount}
 	return slices.Concat(head, common, tail)
 }
 

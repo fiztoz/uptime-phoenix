@@ -1,9 +1,13 @@
 # M6 §13 matrix: T row to test traceability
 
-This maps every row of the [required verification matrix](IMPLEMENTATION_PLAN.md#13-required-verification-matrix) (T01–T40) to the named tests that exercise it, and records one local run of exactly those tests. It closes the "no mapping from T row to test" gap in PLAN §9 item 1. **It does not tick that item**: PARTIAL and GAP rows need new tests, and LIVE rows need a networked run.
+The [required verification matrix](IMPLEMENTATION_PLAN.md#13-required-verification-matrix)
+covers T01–T40. The TSV selects the current tests. The tables below record the
+9 November run, followed by later changes to the selection and their dated
+execution evidence. PLAN §9 item 1 also requires the live and operational
+checks identified for each row.
 
 - **Map:** [`M6_MATRIX_MAP.tsv`](M6_MATRIX_MAP.tsv), one line per (T row, package).
-- **Runner:** `scripts/m6_matrix_run.py <outdir>` runs each package once with `go test -race -count=1 -json` and an exact `-run` list, then tallies by T row. Set `TEST_MARIADB_DSN` to an owned disposable database to include the MariaDB leaves. It exits 1 if a mapped test fails or does not run.
+- **Runner:** `scripts/m6_matrix_run.py <outdir>` runs each package once with `go test -race -count=1 -json` and an exact `-run` list, then tallies by T row. Set `TEST_MARIADB_DSN` to an owned disposable database to include the MariaDB leaves. It exits 1 if a mapped test fails or does not run, or if `go test` exits non-zero or reports a package failure.
 - **Basis:** tests were matched by name, doc comment and package, then confirmed to run. Assertions were not re-reviewed line by line against each "required assertion". A reviewer should check the PARTIAL rows first.
 
 ## Historical verdicts (9 November run)
@@ -96,8 +100,20 @@ The TSV now includes landed tests omitted by the original map:
 - T26/T28: `TestKillProviderAttempt` and `TestKillOwnershipTakeover`; retain the additional live-provider/two-worker acceptance boundary.
 - T32: `TestProbeHistoryUnevenProbeSamplesAreDurationWeighted`.
 
-These are test-selection corrections, not a new execution record or M6 sign-off. The historical counts and results above describe the old selection and must not be applied to this expanded map. Run the expanded selection against both SQLite and an owned MariaDB database and report fixture/engine skips explicitly. The runner reports skips without failing; its successful exit alone cannot establish mandatory fixture or real-engine acceptance. The legacy probes-disabled Playwright journey remains a separate CI/E2E gate.
+The later 15 November run at `d9cd2d8` passed all 130 tests then mapped on
+SQLite and MariaDB, including the Linux ENOSPC fixtures. The same report
+records separate live campaigns for offline DOWN/UP notification, repeated
+short reconnects, worker takeover and sustained selective ingest failure.
+Each result identifies its tested revision, workload and limits.
+[15 November follow-up](M6_FOLLOWUP_2026-11-15.md)
 
-The live rows T07/T08/T12/T26/T28/T37, T11's sustained ingest-unavailable condition, supported-load/long-duration evidence, representative migration/restore and approved canary remain operational gates. Basic healthy-target replay does not prove offline DOWN/UP notification behavior. Do not compute a release percentage from mapped row verdicts.
-
-For dated cross-AZ offline lifecycle, global DB-stall and native connector-retry evidence, see [15 November follow-up](M6_FOLLOWUP_2026-11-15.md). Those scoped results do not replace remaining operational gates or constitute a rerun of the expanded map.
+The current TSV selects **131 distinct top-level tests in 10 packages** across
+T01–T40. T28 adds `TestEdgeRuntimeFencingConfigReceiptAndShutdown`, which uses
+real TLS/WebSocket sessions and an edge SQLite database to check config
+commits and acknowledgement commands across connection generations. T02 uses
+the raw-history timestamp-tie test and `TestM5HistoryAPI` for full-window chart
+ties on each database. Verify the current selection with the database and
+disk-full fixtures and inspect skips in the runner output. The 9 and
+15 November results apply to their respective selections. The probes-disabled
+Playwright journey and representative operational rehearsals have separate
+acceptance criteria.

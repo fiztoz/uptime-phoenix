@@ -49,6 +49,14 @@ export interface OIDCStatus {
   enabled: boolean;
 }
 
+export interface FactorManagementTicketResponse {
+  ticket: string;
+}
+
+const factorManagementHeaders = (ticket: string) => ({
+  "X-Factor-Management-Ticket": ticket,
+});
+
 export const authApi = {
   /** Creates the first admin; setupToken is the one the server logs on an empty install. */
   async register(
@@ -96,8 +104,23 @@ export const authApi = {
     return "/api/auth/oidc/login";
   },
 
-  async setup2FA(): Promise<Setup2FAResponse> {
-    return api.post("/auth/setup-2fa");
+  async authorizeFactorManagement(
+    password: string,
+    token: string,
+  ): Promise<string> {
+    const res = await api.post<FactorManagementTicketResponse>(
+      "/auth/factor-management/authorize",
+      { password, token },
+    );
+    return res.ticket;
+  },
+
+  async setup2FA(factorTicket: string): Promise<Setup2FAResponse> {
+    return api.post(
+      "/auth/setup-2fa",
+      undefined,
+      factorManagementHeaders(factorTicket),
+    );
   },
 
   async enable2FA(otpToken: string): Promise<void> {

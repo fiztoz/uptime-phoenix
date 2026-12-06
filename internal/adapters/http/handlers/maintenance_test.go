@@ -169,7 +169,7 @@ func (r *fakeMaintenanceLinkRepo) ListByMonitor(ctx context.Context, monitorID i
 
 // --- Test harness ---------------------------------------------------------
 
-// maintenanceTestHarness models the three principals the RBAC maintenance rules
+// maintenanceTestHarness models the four principals the RBAC maintenance rules
 // distinguish, because ownership is no longer one of them:
 //
 //	A — admin. Sees every monitor and every window; may do anything.
@@ -178,11 +178,14 @@ func (r *fakeMaintenanceLinkRepo) ListByMonitor(ctx context.Context, monitorID i
 //	    point one at a monitor they cannot see.
 //	C — non-admin with NO capability, granted monitor B only. Read-only, and only
 //	    for windows that cover monitor B.
+//	D — non-admin holding can_view_all_monitors. Read-only, but sees every window
+//	    and every linked monitor.
 type maintenanceTestHarness struct {
 	router *echo.Echo
 	tokenA string // admin
 	tokenB string // can_manage_maintenance, granted monitor B
 	tokenC string // no capability, granted monitor B
+	tokenD string // can_view_all_monitors
 
 	maintSvc   *services.MaintenanceService
 	monitorAID int64 // visible to A only
@@ -227,6 +230,14 @@ func newMaintenanceHarness(t *testing.T) *maintenanceTestHarness {
 	tokenC, err := authSvc.Login(ctx, "maint-user-c", "password123")
 	if err != nil {
 		t.Fatalf("login user C: %v", err)
+	}
+	if _, err := authSvc.CreateUser(ctx, "maint-user-d", "password123", true, false, "UTC",
+		services.UserCapabilities{CanViewAllMonitors: true}); err != nil {
+		t.Fatalf("create user D: %v", err)
+	}
+	tokenD, err := authSvc.Login(ctx, "maint-user-d", "password123")
+	if err != nil {
+		t.Fatalf("login user D: %v", err)
 	}
 
 	maintRepo := newFakeMaintenanceRepo()
@@ -278,6 +289,7 @@ func newMaintenanceHarness(t *testing.T) *maintenanceTestHarness {
 		tokenA:     tokenA,
 		tokenB:     tokenB,
 		tokenC:     tokenC,
+		tokenD:     tokenD,
 		maintSvc:   maintenanceSvc,
 		monitorAID: monitorA.ID,
 		monitorBID: monitorB.ID,
@@ -304,6 +316,22 @@ func (h *maintenanceTestHarness) do(t *testing.T, method, path, token string, bo
 	rec := httptest.NewRecorder()
 	h.router.ServeHTTP(rec, req)
 	return rec
+}
+
+func assertMaintenanceMonitorIDs(t *testing.T, got, want []int64) {
+	t.Helper()
+	got = append([]int64(nil), got...)
+	want = append([]int64(nil), want...)
+	sort.Slice(got, func(i, j int) bool { return got[i] < got[j] })
+	sort.Slice(want, func(i, j int) bool { return want[i] < want[j] })
+	if len(got) != len(want) {
+		t.Fatalf("monitor_ids = %v; want %v", got, want)
+	}
+	for i := range want {
+		if got[i] != want[i] {
+			t.Fatalf("monitor_ids = %v; want %v", got, want)
+		}
+	}
 }
 
 // --- Tests -----------------------------------------------------------------
@@ -414,6 +442,69 @@ func TestMaintenanceHandlers_List_ReadOnlyUserSeesOnlyWindowsOnVisibleMonitors(t
 	}
 	if windows[0]["title"] != "covers-B" {
 		t.Errorf("read-only user's list = %v; leaked a window over a monitor they cannot see", windows[0]["title"])
+	}
+}
+
+func TestMaintenanceHandlers_ReadsFilterMixedWindowMonitorIDs(t *testing.T) {
+	h := newMaintenanceHarness(t)
+
+	createRec := h.do(t, http.MethodPost, "/api/maintenance", h.tokenA, map[string]any{
+		"title": "mixed", "strategy": "single", "start_date": "2030-01-01T00:00:00Z", "end_date": "2030-01-02T00:00:00Z",
+		"monitor_ids": []int64{h.monitorAID, h.monitorBID},
+	})
+	if createRec.Code != http.StatusCreated {
+		t.Fatalf("create mixed window: %d (%s)", createRec.Code, createRec.Body.String())
+	}
+	var created handlers.MaintenanceView
+	if err := json.Unmarshal(createRec.Body.Bytes(), &created); err != nil {
+		t.Fatalf("decode create response: %v", err)
+	}
+	windowPath := "/api/maintenance/" + strconv.FormatInt(created.ID, 10)
+
+	for _, tc := range []struct {
+		name  string
+		token string
+		want  []int64
+	}{
+		{name: "scoped read-only", token: h.tokenC, want: []int64{h.monitorBID}},
+		{name: "scoped manager", token: h.tokenB, want: []int64{h.monitorBID}},
+		{name: "admin", token: h.tokenA, want: []int64{h.monitorAID, h.monitorBID}},
+		{name: "view all", token: h.tokenD, want: []int64{h.monitorAID, h.monitorBID}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			listRec := h.do(t, http.MethodGet, "/api/maintenance", tc.token, nil)
+			if listRec.Code != http.StatusOK {
+				t.Fatalf("list returned %d; want 200", listRec.Code)
+			}
+			var windows []handlers.MaintenanceView
+			if err := json.Unmarshal(listRec.Body.Bytes(), &windows); err != nil {
+				t.Fatalf("decode list response: %v", err)
+			}
+			if len(windows) != 1 {
+				t.Fatalf("list returned %d windows; want 1", len(windows))
+			}
+			assertMaintenanceMonitorIDs(t, windows[0].MonitorIDs, tc.want)
+
+			getRec := h.do(t, http.MethodGet, windowPath, tc.token, nil)
+			if getRec.Code != http.StatusOK {
+				t.Fatalf("get returned %d; want 200", getRec.Code)
+			}
+			var window handlers.MaintenanceView
+			if err := json.Unmarshal(getRec.Body.Bytes(), &window); err != nil {
+				t.Fatalf("decode get response: %v", err)
+			}
+			assertMaintenanceMonitorIDs(t, window.MonitorIDs, tc.want)
+
+			monitorsRec := h.do(t, http.MethodGet, windowPath+"/monitors", tc.token, nil)
+			if monitorsRec.Code != http.StatusOK {
+				t.Fatalf("list monitors returned %d; want 200", monitorsRec.Code)
+			}
+			var monitorIDs []int64
+			if err := json.Unmarshal(monitorsRec.Body.Bytes(), &monitorIDs); err != nil {
+				t.Fatalf("decode list monitors response: %v", err)
+			}
+			assertMaintenanceMonitorIDs(t, monitorIDs, tc.want)
+		})
 	}
 }
 
@@ -655,6 +746,47 @@ func TestMaintenanceHandlers_Update_ReplacesMonitorSet(t *testing.T) {
 	if active, err := h.maintSvc.IsActive(ctx, h.monitorAID); err != nil || active {
 		t.Fatalf("IsActive after removing the monitor from the window = (%v, %v); want (false, nil)", active, err)
 	}
+}
+
+func TestMaintenanceHandlers_UpdatePreservesLinksHiddenFromScopedManager(t *testing.T) {
+	h := newMaintenanceHarness(t)
+
+	createRec := h.do(t, http.MethodPost, "/api/maintenance", h.tokenA, map[string]any{
+		"title": "mixed", "strategy": "single", "start_date": "2030-01-01T00:00:00Z", "end_date": "2030-01-02T00:00:00Z",
+		"monitor_ids": []int64{h.monitorAID, h.monitorBID},
+	})
+	if createRec.Code != http.StatusCreated {
+		t.Fatalf("create mixed window: %d (%s)", createRec.Code, createRec.Body.String())
+	}
+	var created handlers.MaintenanceView
+	if err := json.Unmarshal(createRec.Body.Bytes(), &created); err != nil {
+		t.Fatalf("decode create response: %v", err)
+	}
+	windowPath := "/api/maintenance/" + strconv.FormatInt(created.ID, 10)
+
+	updateRec := h.do(t, http.MethodPut, windowPath, h.tokenB, map[string]any{
+		"title": "renamed", "strategy": "single", "active": true,
+		"start_date": "2030-01-01T00:00:00Z", "end_date": "2030-01-02T00:00:00Z",
+		"monitor_ids": []int64{h.monitorBID},
+	})
+	if updateRec.Code != http.StatusOK {
+		t.Fatalf("scoped update returned %d; want 200 (%s)", updateRec.Code, updateRec.Body.String())
+	}
+	var updated handlers.MaintenanceView
+	if err := json.Unmarshal(updateRec.Body.Bytes(), &updated); err != nil {
+		t.Fatalf("decode update response: %v", err)
+	}
+	assertMaintenanceMonitorIDs(t, updated.MonitorIDs, []int64{h.monitorBID})
+
+	adminRec := h.do(t, http.MethodGet, windowPath, h.tokenA, nil)
+	if adminRec.Code != http.StatusOK {
+		t.Fatalf("admin get returned %d; want 200", adminRec.Code)
+	}
+	var adminView handlers.MaintenanceView
+	if err := json.Unmarshal(adminRec.Body.Bytes(), &adminView); err != nil {
+		t.Fatalf("decode admin response: %v", err)
+	}
+	assertMaintenanceMonitorIDs(t, adminView.MonitorIDs, []int64{h.monitorAID, h.monitorBID})
 }
 
 func TestMaintenanceHandlers_AssignUnassignMonitor_RoundTrip(t *testing.T) {

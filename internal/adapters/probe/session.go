@@ -12,6 +12,7 @@ import (
 
 	"github.com/coder/websocket"
 
+	"github.com/fiztoz/uptime-phoenix/internal/core/domain"
 	"github.com/fiztoz/uptime-phoenix/internal/core/ports"
 )
 
@@ -553,11 +554,10 @@ func isHandshakeOrEnrollment(kind string) bool {
 // ReconnectDelay calculates the bounded backoff delay before reconnecting.
 // Base exponential: 1, 2, 4, 8, 16, 30 seconds for failures 1 onward.
 // Jitter: within 75%–125%, clamped to [1s, 30s].
-// Reset after one second since a validated health frame, including a degraded
-// frame: this is session stability, not watchdog recovery. A handshake alone does
-// not qualify. Keep this threshold aligned with the connector loop.
+// A sustained session after a validated health frame resets the backoff,
+// including when the frame reports degraded execution.
 func ReconnectDelay(failures int, healthyFor time.Duration, random float64) time.Duration {
-	if healthyFor >= time.Second {
+	if healthyFor >= domain.ProbeReconnectResetAfter {
 		failures = 1
 	}
 	if failures < 1 {

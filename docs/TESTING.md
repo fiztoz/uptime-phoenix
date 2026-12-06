@@ -85,15 +85,73 @@ Or, in one shot:
 make gate-full
 ```
 
-The gate also runs `make release-image-gate`: nine fake-Docker cases check image
-build, extraction and architecture failure handling; two fake-Helm cases check
-the actual chart-publish workflow; four cases check standalone binary SBOMs.
-It also runs `scripts/release/test-ci-gate.py`, which exercises exact-SHA CI
+The gate also runs `make release-image-gate`: ten fake-Docker cases check image
+build, immutable base resolution, gated OCI export, extraction and architecture
+failure handling; four OCI-promotion cases verify exact-digest uploads and
+publish-only promotion wiring; two
+fake-Helm cases check the actual chart-publish workflow; four cases check
+standalone binary SBOMs.
+**Independent chart publication:** Keep application tags as `vX.Y.Z`. After
+the chart PR merges and CI passes for that exact commit on `main`, push
+`vchart-X.Y.Z` for the version declared in `charts/uptime-phoenix/Chart.yaml`.
+The Helm-only workflow uses the existing protected `release` environment. It
+publishes no application images or binaries and verifies a real OCI pull against
+the gated archive. For `vchart-0.6.5` it promotes the original GitHub Release
+archive byte-for-byte, without moving `v0.6.5` or creating an app tag.
+Argo CD uses the numeric chart version, not the Git tag.
+
+**Chart-only CI:** A pull request or main push whose entire verified diff is
+inside `charts/uptime-phoenix/` can skip application suites. Changing
+`appVersion`, dependency metadata or vendored charts, application code, CI or
+release tooling selects full CI. Manual CI dispatch is always full. Missing
+history never selects the fast lane. The required `helm` job runs lint and
+the render matrix, installs the base chart in a fresh disposable kind cluster,
+upgrades to the packaged candidate with probe hub enabled and checks API readiness
+before and after. Both revisions use the same published application image
+fixture via a test-only override; a new `appVersion` cannot already be in the
+registry when CI gates its release. The package keeps its real `appVersion`.
+Full CI exercises and builds the new application separately. No production
+context or Secret is used. Mixed chart changes run this smoke as well as
+service CI. To reproduce the smoke locally with a running Docker daemon, kind,
+kubectl, Helm and jq, run `bash scripts/ci-chart-smoke.sh <base-commit-SHA>`.
+
+**Packaged SSH installer defaults:** App releases compute the Linux amd64 helper
+and runtime sizes and SHA-256 digests from the verified binary job. Chart packaging
+stamps those two pins into the staging copy of `values.yaml` for the chart's
+`appVersion`. A Helm-only release (or chart publish without new binaries) reads
+the exact existing app release instead; missing or invalid assets stop packaging.
+No install-time lookup of `latest`, and no change to operator overrides. The
+historical `vchart-0.6.5` byte-for-byte archive promotion remains exempt.
+`make helm-validate` checks the rendered package and rejects invalid metadata offline.
+
+An independently versioned chart release can use successful fast-lane evidence
+only from **one main-push CI run on the exact tag commit**. Application releases
+still require every service and MariaDB shard gate. App releases publish the
+selected images before exposing a chart that references them. A selected chart
+must actually reach OCI before the GitHub Release can be created.
+
+Image publication copies the gated OCI layout with SHA-pinned ORAS and checks
+each destination digest, both platform binaries, and then signs the index.
+The offline promoter gate covers wrapped and flat BuildKit indexes and rejects
+conflicting versioned tags. To exercise real registry transport, provide an
+installed OCI Distribution `registry` binary via
+`PHOENIX_TEST_OCI_REGISTRY_BIN` when running `python3 scripts/release/test-promote-oci-image.py`;
+the test starts an isolated registry bound only to loopback.
+
+Do not recover the incomplete `v0.6.6` release from its old build artifact.
+It contains the DOMPurify version blocked by the updated advisory gate. Keep
+the tag and chart as historical records and publish a new patch with the
+corrected lockfile.
+
+The tooling gate also runs `scripts/release/test-ci-gate.py`, which exercises exact-SHA CI
 verification, pinned release-source propagation, moved-tag rejection and
 fail-closed publication dependencies using temporary repositories and a fake
 GitHub API. `make helm-validate` runs
-`scripts/issue67-ext-token-checksum.sh` to prove deterministic, per-extension
-pod-template changes when a chart-managed UI token rotates.
+`scripts/issue67-ext-token-checksum.sh` to assert tokenless extensions still
+render while the retired static browser launch credential is rejected. It also runs
+`scripts/helm-probes-check.sh` for offline all/API/split-worker renders and
+rejected installer settings, and `scripts/test-helm-probe-installer.py` for the
+chart’s release-fetch script against valid and corrupt fixtures. This gate does not connect to an SSH host or deploy to Kubernetes.
 `make m6-backend-harness-gate` checks that the database-test result parser rejects
 missing coverage, failures and unexpected skips. These are portable tooling
 regressions, not actual image builds or database execution. Before a release,
@@ -107,7 +165,7 @@ for the latest executed results and outstanding acceptance checks, and the
 
 `make gate-full` does **not** include the MariaDB repository contract (needs
 `TEST_MARIADB_DSN` against a real database) or external UAT/load campaigns.
-CI runs the parent repository contract through five isolated `repository-race-N`
+CI runs the parent repository contract through six isolated `repository-race-N`
 jobs (each owns a `phoenix_ci` throwaway DB). The required `mariadb-contract`
 check verifies their complete coverage. Use §1.1 for external campaigns and §2.6
 for disposable database setup.
@@ -117,21 +175,16 @@ you still own the local gate for work-in-progress and offline verification.
 
 ### Echo v4 client-IP security
 
-Echo 4.16.3 fixes [GHSA-246p-cpwv-v3jq](https://github.com/labstack/echo/security/advisories/GHSA-246p-cpwv-v3jq)
+Echo 4.16.3 (and later, including the current 4.16.6) fixes [GHSA-246p-cpwv-v3jq](https://github.com/labstack/echo/security/advisories/GHSA-246p-cpwv-v3jq)
 (CVE-2026-118653, `GO-2026-6872`) and [GHSA-99jh-6h7p-pp36](https://github.com/labstack/echo/security/advisories/GHSA-99jh-6h7p-pp36)
 (CVE-2026-118651, `GO-2026-6875`): an unset `IPExtractor` now uses the socket peer, and the proxy
 middleware always derives `X-Real-IP` itself. Phoenix still configures an explicit
 extractor on both constructors, so these fixes are a second layer, not the
-primary control. Because `vuln.go.dev` published `GO-2026-6872` and `GO-2026-6875`
-on 2026-11-05 with `Fixed in: N/A` and no symbol list for `github.com/labstack/echo/v4`,
-`osv-scanner.toml` carries dated exceptions (until **2026-12-05**) that both
-`osv-scanner` and `scripts/govulncheck_gate.py` enforce (`govulncheck_gate.py`
-suppresses only unfixed symbol findings covered by an unexpired `osv-scanner.toml`
-entry **and** in the exact module/version that `govulncheck-scope.toml` verified,
-`github.com/labstack/echo/v4@v4.16.3`; it fails closed on any fixable, unlisted,
-older-version or other-module finding). Bumping Echo means re-verifying and
-updating `govulncheck-scope.toml`. CI's ordinary backend
-tests execute these regressions before the scanner steps:
+primary control. `vuln.go.dev` recorded the v4.16.3 fix for those advisories on
+2026-11-24, so the #225 exceptions were removed from `osv-scanner.toml` and
+`govulncheck-scope.toml`. `scripts/govulncheck_gate.py` still fails closed on
+any fixable, unlisted, older-version or other-module finding. CI's ordinary
+backend tests execute these regressions before the scanner steps:
 
 ```bash
 go test -race -count=1 ./internal/adapters/http ./internal/adapters/probe ./internal/bootstrap \
@@ -177,12 +230,15 @@ The added direct/private/proxied cases exercise that boundary explicitly.
 
 The account-state tests use the same issued token after deactivation/deletion,
 including Bearer, session-cookie, optional-auth and WebSocket admission paths.
+WebSocket lifecycle tests also hold an admitted connection through its signed
+expiry and deactivate a connected user through the production invalidation hook;
+both paths must close with the frontend's unauthorized status.
 SMTP tests cover decoded/native recipient arrays, malformed lists and actual SMTP
 recipients. The local snapshot tests include the credential representation created
 by `MonitorService`, not just the separate `PushToken` field.
 
 ```sh
-go test -race -count=1 ./internal/core/services ./internal/adapters/http/middleware ./internal/adapters/ws ./internal/adapters/notifier ./internal/adapters/probe -run 'AuthSessionRevocation|SessionPrincipalRevocation|RevokedSession|SMTPRecipientValidation|SMTPSender_Send_MultipleRecipients|LocalConfigPushCredential|LocalConfigSMTPRecipientArray|LocalDeliveryChannelComparison|DeliveryConfigReadFailure'
+go test -race -count=1 ./internal/core/services ./internal/adapters/http/middleware ./internal/adapters/ws ./internal/adapters/notifier ./internal/adapters/probe -run 'AuthSessionRevocation|SessionPrincipalRevocation|RevokedSession|ExpiredSession|SMTPRecipientValidation|SMTPSender_Send_MultipleRecipients|LocalConfigPushCredential|LocalConfigSMTPRecipientArray|LocalDeliveryChannelComparison|DeliveryConfigReadFailure'
 
 # Destructive repository fixtures: use ONLY an owned disposable MariaDB database.
 : "${TEST_MARIADB_DSN:?Set an owned disposable MariaDB test database}"
@@ -193,8 +249,8 @@ Require all **32 scenario leaves** (16 SQLite, 16 MariaDB), with no engine skips
 They exercise source creation, capture/refresh, persisted heartbeats, original
 queued identity, harmless changes, recovery, pause/unlink, channel rotation and
 restore, damaged retained ciphertext, decoder refusal and final DB authorization.
-These local regressions do not establish remote-edge compatibility, termination
-of already-open WebSockets, or aggregate-delivery runtime acceptance.
+These local regressions do not establish remote-edge compatibility or
+aggregate-delivery runtime acceptance.
 
 ### TOTP replay protection (#123, migration 090)
 
@@ -220,6 +276,20 @@ go test -race -count=1 -json ./internal/adapters/repository -run '^TestTOTPRepla
 Require all **18 scenario leaves** (9 SQLite, 9 MariaDB), with no engine skips.
 The 9 MariaDB leaves are in `REQUIRED` in `scripts/m6_dual_engine_gate.py`, so the
 `mariadb-contract` CI job fails if any of them is skipped or missing.
+
+### Factor-management step-up
+
+`TestFactorManagementPasswordProofProtectsTOTPRotation` asserts that a bearer
+session, wrong password, missing current TOTP, cross-user ticket, and replayed
+ticket cannot rotate TOTP. `TestFactorManagementTicketExpiresBeforeMutation`
+pins expiry without changing credential state.
+`TestPasskey_FactorManagementProofIsPurposeBoundAndSingleUse` asserts that a
+login assertion challenge cannot mint factor-management authority, while an
+existing passkey can authorize one registration. The handler contract
+`TestAuthHandlers_FactorMutationsRequireRecentProof` covers the HTTP boundary
+for session-only TOTP setup and passkey enrollment. The dual-engine TOTP
+contract issues a ticket through one connection and consumes it through
+another, covering the shared database replay fence used by multiple hubs.
 
 ### Aggregate delivery restart recovery (#213)
 
@@ -321,7 +391,18 @@ go test -race -count=1 ./internal/bootstrap -run 'HostAction|AuthorizedProbeDisp
 python3 -B -m unittest scripts/test_m8_aws_acceptance.py
 ```
 
-The full unsharded repository package now needs `-timeout 3600s` (or run sharded via `scripts/repository_test_shards.py --count 5`, as CI does with `-timeout 40m` per shard).
+The full unsharded repository package now needs `-timeout 3600s` (or run sharded via `scripts/repository_test_shards.py --count 6`, as CI does with `-timeout 40m` per shard).
+
+**Bounded load driver (`single-probe-N`, #270).** `scripts/bounded_load_driver.py` is a paced,
+fail-fast driver with allowlisted per-request evidence and an unpaced 429 control. See
+[scripts/BOUNDED_LOAD_DRIVER.md](../scripts/BOUNDED_LOAD_DRIVER.md). Its offline tests use a
+loopback fake hub: `make bounded-load-driver-test`.
+
+**M6 load-window analyzer.** `scripts/m6_load_analyzer.py` scores heartbeat completeness
+against the observed per-pair cadence (capped at 1.1 × configured, exact and 1 ms-near duplicates counted once).
+See [scripts/M6_LOAD_ANALYZER.md](../scripts/M6_LOAD_ANALYZER.md). Offline tests:
+`make m6-load-analyzer-test`. CI's `backend` job and `make gate-full` run both this and
+`make bounded-load-driver-test`.
 
 **M8 acceptance matrix (AWS, operator-approved only).**
 - **Run.** `python3 -B scripts/m8_aws_matrix.py <run_dir> <run_id> <arm64_ip> <amd64_ip>`
@@ -1048,7 +1129,7 @@ trust refusal. No real-host installer, enrollment or config activation is proved
 The expensive `internal/adapters/repository` package exceeded the former single
 40-minute CI test-binary budget. CI now discovers its **compiled** top-level test,
 example and fuzz-seed names, sorts them, and distributes whole parents round-robin
-across five runners (`--count 5`, the script default). Every selected parent runs **all** its subtests with `-race`,
+across six runners (`--count 6`, the script default; five until shard 0 reached the 50-minute job limit). Every selected parent runs **all** its subtests with `-race`,
 `-count=1` and the unchanged `-timeout 40m` per shard (while unsharded full-suite runs in `make gate-full` and `scripts/m6_dual_engine_gate.py` use `-timeout 3600s`; avoid running an unsharded `Operative|Cutover|AggregateStandby|AlertDeliveryGate|Delivery|Preparation|Probe` mega-regex with `-timeout 40m`, as it selects 92 of 236 top-level parents and can hit the 40m ceiling during `TestLocalDeliveryConfigContract` (#224)). Do not split assertions or skip slow
 cases to meet the budget. The `backend` check still builds, vets, lints, scans
 vulnerabilities and runs every other Go package, including repository subpackages.
@@ -1061,20 +1142,20 @@ extra, duplicate or wrong-commit reports, incomplete parent execution, malformed
 Go events, unrecognized skips, any MariaDB skip and missing exact real-engine
 leaves from the strict gate. It compares reports to a freshly compiled inventory.
 Coverage artifacts contain only names, timings and commit provenance—not test
-output, settings or DSNs. Release gating requires all five expanded matrix check
+output, settings or DSNs. Release gating requires all six expanded matrix check
 names **as well as** the stable aggregate and other required checks.
 
 ```bash
 # Inspect the exhaustive plan without connecting to a database:
-python3 -B scripts/repository_test_shards.py plan --count 5
+python3 -B scripts/repository_test_shards.py plan --count 6
 # Offline parser, shard coverage and release-gate regressions:
 make m6-backend-harness-gate release-image-gate
 # Execute one shard ONLY against a disposable DB (never print its DSN):
 : "${TEST_MARIADB_DSN:?Set a dedicated disposable MariaDB test database}"
-python3 -B scripts/repository_test_shards.py run --index 0 --count 5 \
+python3 -B scripts/repository_test_shards.py run --index 0 --count 6 \
   --source-sha "$(git rev-parse HEAD)" --report tmp/repository-shard-0.json
-# After all five reports from this exact commit:
-python3 -B scripts/repository_test_shards.py verify --count 5 \
+# After all six reports from this exact commit:
+python3 -B scripts/repository_test_shards.py verify --count 6 \
   --source-sha "$(git rev-parse HEAD)" --reports tmp/repository-coverage
 ```
 
@@ -1450,49 +1531,37 @@ The replay/delete lock-observer tests also require `GRANT PROCESS ON *.* TO
 allows 40 minutes per race-test package; the former 15-minute repository limit
 could expire while ordinary migration fixtures were still making progress.
 
-
 ### Lease deadlock, reconnect and watchdog regressions (#256–#258)
 
-Run the connection/watchdog tests without a database:
+The reconnect tests exercise a failed dial, a short session following a
+validated health frame, another failed dial, and an immediate post-health close.
+The expected failure counts are `[1, 1, 2, 3]`. The TLS/WebSocket test uses a
+degraded frame to establish contact. The watchdog test covers a cut 13 seconds
+after a healthy frame, leaving 77 seconds on the 90-second loss timer.
 
 ```sh
 go test -race -count=1 ./internal/core/services ./internal/adapters/probe ./internal/bootstrap \
   -run 'Issue257|Issue258|ReconnectDelay|ProbeWatchdog|ProbeConnector'
 ```
 
-The connector lifecycle regression must show failures `[1, 1, 2, 3]`: a
-short, post-health session resets the counter, but the next failed dial and an
-immediate post-health close escalate it again. The separate real TLS/WebSocket
-test proves that validated degraded health supplies contact while a handshake
-alone does not. These are not a measured rerun of the 15-minute T12 flap campaign.
-The watchdog test retains the existing last-healthy-frame deadline (13 seconds
-of frame age leaves 77 seconds at a 90-second loss threshold).
-
-Lease tests require an **owned disposable MariaDB** for acceptance (see the
-setup above), including `PROCESS` for native lock-wait observation. Use UTC test
-sessions; `loc=UTC` alone only selects the driver's timestamp location, not the
-server session timezone. Do not print the DSN.
+Use the disposable MariaDB setup above for the lease tests. The test user
+needs `PROCESS` to observe native lock waits. Set the database session time
+zone to UTC. The Go driver's `loc=UTC` parameter controls Go timestamp decoding.
 
 ```sh
 : "${TEST_MARIADB_DSN:?Set an owned disposable MariaDB test database}"
-go test -race -count=1 -timeout 15m -json ./internal/adapters/repository \
+go test -race -count=1 -timeout 40m -json ./internal/adapters/repository \
   -run '^TestIssue256|^TestMonitorDeleteConcurrencyDiagnostic$'
 ```
 
-Inspect JSON pass events and require **zero selected skips**. In particular,
-require `TestIssue256NativeClaimDeadlock`, `TestIssue256NativeSnapshotConflict`,
-`TestMonitorDeleteConcurrencyDiagnostic/DeleteVersusWorkerLeaseLifecycle`, and
-both `/mariadb/claim` and `/mariadb/refresh` leaves of
-`TestIssue256LeaseAmbiguousCommitDoesNotReplay` to pass. Native claim coverage
-must observe an actual InnoDB wait and exactly one 1213 victim, then prove both
-leases committed with epoch 1. The 1020 test demonstrates engine behavior only;
-it does not prove a scheduler lease can reach that conflict or authorize retrying
-it. Driver-injection tests cover claim/refresh/release victims, fresh authority
-reads, exhaustion, cancellation and non-deadlock/ambiguous-commit errors.
-
-The wider #256 replay-drain campaign and the one-off #259 CI validation loop
-remain separate acceptance questions. Passing these focused tests or a fresh
-E2E run must not be reported as reproducing either original incident.
+Check the JSON for zero skips. `TestIssue256NativeClaimDeadlock` observes a
+real lock wait and exactly one 1213 victim, then checks that both leases
+committed with epoch 1. `TestIssue256NativeSnapshotConflict` exercises MariaDB
+error 1020 through a stale snapshot. The driver-injection tests cover retry
+limits, cancellation, fresh authority checks and ambiguous commits. Check the
+`/mariadb/claim` and `/mariadb/refresh` cases of
+`TestIssue256LeaseAmbiguousCommitDoesNotReplay` and the
+`DeleteVersusWorkerLeaseLifecycle` case of `TestMonitorDeleteConcurrencyDiagnostic`.
 
 ### 2.7 External fixture tests (Redis, MongoDB, edge disk-full)
 

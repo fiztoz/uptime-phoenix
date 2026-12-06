@@ -56,7 +56,8 @@ Everything is wired by `docker-compose.split.yml` and built by `Dockerfile.split
 
 ```bash
 docker compose -f docker-compose.split.yml up --build
-# open http://localhost:8080   (login: admin / ChangeMe123!)
+# open http://localhost:8080 and register the first admin with the setup_token
+# from: docker compose -f docker-compose.split.yml logs uptime-phoenix-api
 ```
 
 What comes up:
@@ -311,7 +312,23 @@ helm template uptime-phoenix charts/uptime-phoenix \
 
 ---
 
-## 3. Mode cheat-sheet
+## 3. Hub and MariaDB sizing
+
+Production-readiness testing showed that MariaDB's default 128 MiB
+`innodb_buffer_pool_size` is too small once observation tables grow: disk
+reads can saturate a gp3 volume at its 3,000 IOPS baseline and slow backlog
+drain. Set the pool to about 50–60 % of the RAM available to MariaDB. The
+in-release Helm chart default is 256 MiB under a 1 GiB memory limit; if you
+raise the pool above 256 MiB, raise `mariadb.resources.limits.memory` above
+`1Gi` as well.
+
+Details, Compose and Helm snippets, disk IOPS limits, and the known gaps from
+that testing are in [Hub and MariaDB sizing](reference/sizing.md). For a direct
+upgrade from v0.6.2, see [Upgrade from v0.6.2](how-to/upgrade-from-0.6.2.md).
+
+---
+
+## 4. Mode cheat-sheet
 
 | I want to… | Do this |
 |---|---|
@@ -324,3 +341,4 @@ helm template uptime-phoenix charts/uptime-phoenix \
 | Scale API horizontally | `--set hpa.enabled=true` (CPU). Add `--set hpa.wsConnections.enabled=true` if prometheus-adapter is installed |
 | Scale workers | `--set worker.replicas=N --set worker.shards.enabled=true` |
 | Expose without public ingress | `--set ingress.enabled=false --set cloudflareTunnel.enabled=true --set cloudflareTunnel.token=<token>` |
+| Size MariaDB or plan a 0.6.2 → 0.6.4 upgrade | [sizing](reference/sizing.md) · [upgrade from v0.6.2](how-to/upgrade-from-0.6.2.md) |

@@ -2,6 +2,7 @@
  * Pure helpers that merge one live WS heartbeat into the monitor detail
  * page's Status History and timeline streams. Unit-tested in isolation.
  */
+import { compareHeartbeatTime } from "./monitor-detail-state";
 import type { Heartbeat } from "#lib/monitor-types.js";
 
 /** Status History table keeps at most this many transition rows. */
@@ -44,7 +45,21 @@ export function mergeLiveStatusHistory(
   // After a failed load the table shows an error; one live row under it
   // would read as the monitor's whole history (GitHub #193).
   if (options.loadFailed && history.length === 0) return history;
+  const latest = history[0];
+  if (latest && compareHeartbeatTime(entry.time, latest.time) < 0)
+    return history;
   if (lastKnownStatus !== null && lastKnownStatus !== entry.status) {
+    // A corrected live transition at the same instant supersedes the synthetic
+    // row. Keep timestamp-tied persisted rows, which may have distinct IDs.
+    if (
+      latest &&
+      latest.id < 0 &&
+      compareHeartbeatTime(entry.time, latest.time) === 0
+    ) {
+      return latest.status === entry.status
+        ? history
+        : [entry, ...history.slice(1)];
+    }
     // Status transition — prepend a new history row.
     if (history.some((h) => h.time === entry.time && h.status === entry.status))
       return history;
@@ -75,6 +90,22 @@ export function mergeLiveTimeline(
     return options.loadFailed ? timeline : [entry];
   }
   const latest = timeline[timeline.length - 1];
+  const order = compareHeartbeatTime(entry.time, latest.time);
+  if (order === 0) {
+    if (latest.scope === "overall" && entry.scope !== "overall")
+      return timeline;
+    if (
+      latest.status === entry.status &&
+      latest.ping === entry.ping &&
+      latest.message === entry.message &&
+      latest.scope === entry.scope
+    )
+      return timeline;
+    return [
+      ...timeline.slice(0, -1),
+      { ...entry, id: latest.id, important: latest.important },
+    ];
+  }
   // Overall rows are intervals, not checks: a beat with the latest
   // interval's status only extends it (it runs until now). Appending one row
   // per beat split the interval and, at 60 rows, pushed the day's history
@@ -84,7 +115,6 @@ export function mergeLiveTimeline(
     entry.status === latest.status
   )
     return timeline;
-  if (Date.parse(entry.time) > Date.parse(latest.time))
-    return [...timeline, entry].slice(-TIMELINE_MAX);
+  if (order > 0) return [...timeline, entry].slice(-TIMELINE_MAX);
   return timeline;
 }

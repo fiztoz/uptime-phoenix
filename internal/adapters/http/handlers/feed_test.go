@@ -150,6 +150,22 @@ func (feedPasswordHasher) Verify(hashed, password string) error {
 	return nil
 }
 
+type feedTokenCodec struct{}
+
+func (feedTokenCodec) Issue(statusPageID int64, accessHash string) (string, error) {
+	if statusPageID != 1 || accessHash == "" {
+		return "", ports.ErrStatusFeedToken
+	}
+	return "issued-feed-token", nil
+}
+
+func (feedTokenCodec) Verify(token string, statusPageID int64, accessHash string) error {
+	if token != "issued-feed-token" || statusPageID != 1 || accessHash == "" {
+		return ports.ErrStatusFeedToken
+	}
+	return nil
+}
+
 type feedFakeMaintRepo struct {
 	windows map[int64]*domain.MaintenanceWindow
 }
@@ -195,14 +211,16 @@ func feedHandlersWith(
 	spMon *feedFakeSPMonitorRepo,
 	maint *services.MaintenanceService,
 	hasher ports.PasswordHasher,
+	tokens ports.StatusFeedTokenCodec,
 ) *FeedHandlers {
 	svc := services.NewFeedService(sp, inc, spMon, maint, hasher, "https://status.example")
+	svc.SetFeedTokenCodec(tokens)
 	return NewFeedHandlers(svc)
 }
 
-func feedEchoContext(method, path, slug string) (echo.Context, *httptest.ResponseRecorder) {
+func feedEchoContext(path, slug string) (echo.Context, *httptest.ResponseRecorder) {
 	e := echo.New()
-	req := httptest.NewRequest(method, path, nil)
+	req := httptest.NewRequest(http.MethodGet, path, nil)
 	rec := httptest.NewRecorder()
 	c := e.NewContext(req, rec)
 	c.SetPath("/api/status/:slug/feed.xml")
@@ -212,8 +230,8 @@ func feedEchoContext(method, path, slug string) (echo.Context, *httptest.Respons
 }
 
 func TestFeedAtom_UnknownSlugNotFound(t *testing.T) {
-	h := feedHandlersWith(newFeedFakeSPRepo(), newFeedFakeIncidentRepo(), newFeedFakeSPMonitorRepo(), nil, nil)
-	c, rec := feedEchoContext(http.MethodGet, "/api/status/missing/feed.xml", "missing")
+	h := feedHandlersWith(newFeedFakeSPRepo(), newFeedFakeIncidentRepo(), newFeedFakeSPMonitorRepo(), nil, nil, nil)
+	c, rec := feedEchoContext("/api/status/missing/feed.xml", "missing")
 	if err := h.Atom(c); err != nil {
 		t.Fatalf("handler error: %v", err)
 	}
@@ -236,8 +254,8 @@ func TestFeedAtom_ProtectedWithoutAccessForbidden(t *testing.T) {
 		StatusPageID: sp.ID, Title: "Hidden incident", Active: true,
 	})
 
-	h := feedHandlersWith(spRepo, incRepo, newFeedFakeSPMonitorRepo(), nil, hasher)
-	c, rec := feedEchoContext(http.MethodGet, "/api/status/locked/feed.xml", "locked")
+	h := feedHandlersWith(spRepo, incRepo, newFeedFakeSPMonitorRepo(), nil, hasher, nil)
+	c, rec := feedEchoContext("/api/status/locked/feed.xml", "locked")
 	if err := h.Atom(c); err != nil {
 		t.Fatalf("handler error: %v", err)
 	}
@@ -269,8 +287,8 @@ func TestFeedAtom_IncludesActiveIncidentTitleNoPasswordHash(t *testing.T) {
 		CreatedAt:    time.Date(2026, 7, 26, 12, 0, 0, 0, time.UTC),
 	})
 
-	h := feedHandlersWith(spRepo, incRepo, newFeedFakeSPMonitorRepo(), nil, nil)
-	c, rec := feedEchoContext(http.MethodGet, "/api/status/acme/feed.xml", "acme")
+	h := feedHandlersWith(spRepo, incRepo, newFeedFakeSPMonitorRepo(), nil, nil, nil)
+	c, rec := feedEchoContext("/api/status/acme/feed.xml", "acme")
 	if err := h.Atom(c); err != nil {
 		t.Fatalf("handler error: %v", err)
 	}
@@ -297,7 +315,7 @@ func TestFeedAtom_IncludesActiveIncidentTitleNoPasswordHash(t *testing.T) {
 	}
 }
 
-func TestFeedAtom_AccessCodeQueryUnlocks(t *testing.T) {
+func TestFeedAtom_AccessCodeQueryRejectedButHeaderAccepted(t *testing.T) {
 	ctx := context.Background()
 	spRepo := newFeedFakeSPRepo()
 	incRepo := newFeedFakeIncidentRepo()
@@ -311,7 +329,7 @@ func TestFeedAtom_AccessCodeQueryUnlocks(t *testing.T) {
 		StatusPageID: sp.ID, Title: "Private outage", Active: true,
 	})
 
-	h := feedHandlersWith(spRepo, incRepo, newFeedFakeSPMonitorRepo(), nil, hasher)
+	h := feedHandlersWith(spRepo, incRepo, newFeedFakeSPMonitorRepo(), nil, hasher, feedTokenCodec{})
 	e := echo.New()
 	req := httptest.NewRequest(http.MethodGet, "/api/status/gate/feed.xml?access_code=opensesame", nil)
 	rec := httptest.NewRecorder()
@@ -322,11 +340,45 @@ func TestFeedAtom_AccessCodeQueryUnlocks(t *testing.T) {
 	if err := h.Atom(c); err != nil {
 		t.Fatalf("handler error: %v", err)
 	}
-	if rec.Code != http.StatusOK {
-		t.Fatalf("status = %d body=%s", rec.Code, rec.Body.String())
+	if rec.Code != http.StatusForbidden {
+		t.Fatalf("access-code query status = %d, want 403; body=%s", rec.Code, rec.Body.String())
 	}
-	if !strings.Contains(rec.Body.String(), "Private outage") {
-		t.Fatalf("missing title: %s", rec.Body.String())
+
+	req = httptest.NewRequest(http.MethodGet, "/api/status/gate/feed.xml", nil)
+	req.Header.Set("X-Access-Code", "opensesame")
+	rec = httptest.NewRecorder()
+	c = e.NewContext(req, rec)
+	c.SetPath("/api/status/:slug/feed.xml")
+	c.SetParamNames("slug")
+	c.SetParamValues("gate")
+	if err := h.Atom(c); err != nil {
+		t.Fatalf("handler error: %v", err)
+	}
+	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), "Private outage") {
+		t.Fatalf("access-code header status = %d body=%s", rec.Code, rec.Body.String())
+	}
+}
+
+func TestFeedAtom_FeedTokenQueryUnlocks(t *testing.T) {
+	ctx := context.Background()
+	spRepo := newFeedFakeSPRepo()
+	incRepo := newFeedFakeIncidentRepo()
+	hash, _ := (feedPasswordHasher{}).Hash("opensesame")
+	sp := &domain.StatusPage{
+		Slug: "gate", Title: "Gated", Published: true, PasswordHash: hash,
+	}
+	_ = spRepo.Create(ctx, sp)
+	_ = incRepo.Create(ctx, &domain.Incident{
+		StatusPageID: sp.ID, Title: "Private outage", Active: true,
+	})
+
+	h := feedHandlersWith(spRepo, incRepo, newFeedFakeSPMonitorRepo(), nil, feedPasswordHasher{}, feedTokenCodec{})
+	c, rec := feedEchoContext("/api/status/gate/feed.xml?feed_token=issued-feed-token", "gate")
+	if err := h.Atom(c); err != nil {
+		t.Fatalf("handler error: %v", err)
+	}
+	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), "Private outage") {
+		t.Fatalf("feed-token query status = %d body=%s", rec.Code, rec.Body.String())
 	}
 }
 
@@ -348,7 +400,7 @@ func TestFeedCalendar_IncludesMaintenanceVEVENTSummary(t *testing.T) {
 	linkRepo := &feedFakeMaintLinkRepo{byMonitor: map[int64][]*domain.MaintenanceWindow{99: {mw}}}
 	maintSvc := services.NewMaintenanceService(maintRepo, linkRepo, feedFakeCronEval{})
 
-	h := feedHandlersWith(spRepo, newFeedFakeIncidentRepo(), spMon, maintSvc, nil)
+	h := feedHandlersWith(spRepo, newFeedFakeIncidentRepo(), spMon, maintSvc, nil, nil)
 	e := echo.New()
 	req := httptest.NewRequest(http.MethodGet, "/api/status/acme/calendar.ics", nil)
 	rec := httptest.NewRecorder()
@@ -383,7 +435,7 @@ func TestFeedCalendar_IncludesMaintenanceVEVENTSummary(t *testing.T) {
 }
 
 func TestFeedCalendar_UnknownSlugNotFound(t *testing.T) {
-	h := feedHandlersWith(newFeedFakeSPRepo(), newFeedFakeIncidentRepo(), newFeedFakeSPMonitorRepo(), nil, nil)
+	h := feedHandlersWith(newFeedFakeSPRepo(), newFeedFakeIncidentRepo(), newFeedFakeSPMonitorRepo(), nil, nil, nil)
 	e := echo.New()
 	req := httptest.NewRequest(http.MethodGet, "/api/status/nope/calendar.ics", nil)
 	rec := httptest.NewRecorder()

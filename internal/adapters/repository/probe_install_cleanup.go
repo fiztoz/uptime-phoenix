@@ -335,6 +335,14 @@ func (s *ProbeInstallCleanupStore) CreateCleanup(ctx context.Context, identity d
 			if operation.Identity != identity.Install {
 				return commit.fail(ports.ErrConflict)
 			}
+			expired, err := upgradeExpire(ctx, tx, operationID, now)
+			if err != nil {
+				return err
+			}
+			commit.reconciled = commit.reconciled || expired
+			if err := upgradeExclusive(ctx, tx, operationID); err != nil {
+				return commit.fail(err)
+			}
 			if !domain.ProbeInstallCleanupEligible(operation.State) {
 				return commit.fail(domain.ErrProbeCleanupIneligible)
 			}

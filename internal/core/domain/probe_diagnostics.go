@@ -62,9 +62,49 @@ type ProbeSessionFacts struct {
 // an authenticated health frame: the queued bytes and the oldest queued item,
 // which is nil exactly when the queue is empty. It is self-reported display
 // evidence (#157), never hub-verified backlog, readiness or alert input.
+//
+// Running carries the peer's own build identity for the connector generation
+// that carried the frame. It originates in the validated hello of the same
+// authenticated session, never in the health frame, and is zero when the hub
+// has no acceptable evidence to record.
 type ProbeQueueReport struct {
 	QueueBytes     int64
 	OldestQueuedAt *time.Time
+	Running        ProbeRunningVersion
+}
+
+// ProbeRunningVersion is the nonsecret running-version evidence a probe
+// presents about itself: the bounded build text of its hello, the stream
+// identity that hello named and the connector generation the hello belonged
+// to. All three are recorded together or not at all, so a later generation can
+// never inherit an earlier one's report. It is self-reported display evidence:
+// it proves nothing about target availability, readiness, or which code is
+// actually executing, and it never authorizes a write.
+type ProbeRunningVersion struct {
+	AgentVersion string
+	StreamID     string
+	Generation   int64
+}
+
+// MaxReportedAgentVersionBytes bounds the build text the hub persists. A
+// validated hello may carry more; only the bounded form is durable evidence.
+const MaxReportedAgentVersionBytes = 64
+
+// ValidReportedAgentVersion reports whether a peer's self-reported version is
+// acceptable durable evidence: 1..MaxReportedAgentVersionBytes bytes of
+// visible ASCII ('!'..'~'). Anything longer or non-printable is not stored, so
+// a report can never inject control characters or oversized text into
+// diagnostics.
+func ValidReportedAgentVersion(value string) bool {
+	if len(value) == 0 || len(value) > MaxReportedAgentVersionBytes {
+		return false
+	}
+	for index := 0; index < len(value); index++ {
+		if value[index] < '!' || value[index] > '~' {
+			return false
+		}
+	}
+	return true
 }
 
 // ProbeReportedQueue is the last persisted ProbeQueueReport with ReportedAt,

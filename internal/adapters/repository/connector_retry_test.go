@@ -16,16 +16,17 @@ func TestConnectorDeadlockRetryContract(t *testing.T) {
 		name     string
 		err      error
 		attempts int
-		cancel   bool
+		cancelAt int
 	}{
-		{"success", nil, 1, false},
-		{"ordinary", sentinel, 1, false},
-		{"lock wait", &mysql.MySQLError{Number: 1205}, 1, false},
-		{"dirty read", &mysql.MySQLError{Number: 1020}, 1, false},
-		{"ambiguous connection", driver.ErrBadConn, 1, false},
-		{"duplicate", &mysql.MySQLError{Number: 1062}, 1, false},
-		{"exhausted", fmt.Errorf("wrapped: %w", &mysql.MySQLError{Number: 1213}), 4, false},
-		{"canceled", &mysql.MySQLError{Number: 1213}, 1, true},
+		{"success", nil, 1, 0},
+		{"ordinary", sentinel, 1, 0},
+		{"lock wait", &mysql.MySQLError{Number: 1205}, 1, 0},
+		{"dirty read", &mysql.MySQLError{Number: 1020}, 1, 0},
+		{"ambiguous connection", driver.ErrBadConn, 1, 0},
+		{"duplicate", &mysql.MySQLError{Number: 1062}, 1, 0},
+		{"exhausted", fmt.Errorf("wrapped: %w", &mysql.MySQLError{Number: 1213}), 4, 0},
+		{"canceled", &mysql.MySQLError{Number: 1213}, 1, 1},
+		{"canceled on final attempt", &mysql.MySQLError{Number: 1213}, 4, 4},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			ctx, cancel := context.WithCancel(t.Context())
@@ -33,7 +34,7 @@ func TestConnectorDeadlockRetryContract(t *testing.T) {
 			attempts := 0
 			err := retryConnectorDeadlock(ctx, func() error {
 				attempts++
-				if tc.cancel {
+				if attempts == tc.cancelAt {
 					cancel()
 				}
 				return tc.err
@@ -41,12 +42,11 @@ func TestConnectorDeadlockRetryContract(t *testing.T) {
 			if attempts != tc.attempts {
 				t.Fatalf("attempts=%d want=%d", attempts, tc.attempts)
 			}
-			want := tc.err
-			if tc.cancel {
-				want = context.Canceled
+			if !errors.Is(err, tc.err) {
+				t.Fatalf("error=%v, want original error %v", err, tc.err)
 			}
-			if !errors.Is(err, want) {
-				t.Fatalf("error=%v want=%v", err, want)
+			if tc.cancelAt > 0 && !errors.Is(err, context.Canceled) {
+				t.Fatalf("error=%v, want context cancellation", err)
 			}
 		})
 	}

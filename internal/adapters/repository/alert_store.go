@@ -26,6 +26,7 @@ func NewAlertStore(db *bun.DB, translate func(error) error) *AlertStore {
 }
 
 var _ ports.AlertRepository = (*AlertStore)(nil)
+var _ ports.AlertAckTokenRotator = (*AlertStore)(nil)
 var _ ports.RegionalAlertRepository = (*AlertStore)(nil)
 var _ ports.AlertSourceRepository = (*AlertStore)(nil)
 var _ ports.AlertInitialNotificationRecorder = (*AlertStore)(nil)
@@ -89,6 +90,10 @@ func (r *AlertStore) Create(ctx context.Context, a *domain.Alert) error {
 	}
 	if m.FiredAt.IsZero() {
 		m.FiredAt = now
+	}
+	maxAckTokenExpiry := now.Add(domain.AlertAckTokenLifetime)
+	if m.AckTokenExpiresAt.IsZero() || m.AckTokenExpiresAt.After(maxAckTokenExpiry) {
+		m.AckTokenExpiresAt = maxAckTokenExpiry
 	}
 	normalizeAlertTimes(m)
 	if _, err := r.db.NewInsert().Model(m).Exec(ctx); err != nil {
@@ -247,6 +252,36 @@ func (r *AlertStore) GetByAckToken(ctx context.Context, token string) (*domain.A
 	return m.ToDomain(), nil
 }
 
+// RotateAckToken atomically replaces a firing alert's current public token.
+func (r *AlertStore) RotateAckToken(ctx context.Context, alertID int64, expectedToken, newToken string, issuedAt time.Time) (*domain.Alert, error) {
+	if alertID < 1 || expectedToken == "" || newToken == "" || issuedAt.IsZero() {
+		return nil, domain.ErrValidation
+	}
+	issuedAt = issuedAt.UTC()
+	q := r.db.NewUpdate().TableExpr("alerts").
+		Set("ack_token = ?", newToken).
+		Set("ack_token_expires_at = ?", issuedAt.Add(domain.AlertAckTokenLifetime)).
+		Set("updated_at = ?", issuedAt).
+		Where("id = ? AND ack_token = ? AND status = ?", alertID, expectedToken, domain.AlertStatusFiring)
+	if r.scope.ProbeID != "" {
+		q = q.Where("probe_id = ? AND assignment_generation = ?", r.scope.ProbeID, r.scope.Generation)
+	} else {
+		q = q.Where("probe_id = ?", domain.LocalProbeID)
+	}
+	res, err := q.Exec(ctx)
+	if err != nil {
+		return nil, r.translate(err)
+	}
+	n, err := res.RowsAffected()
+	if err != nil {
+		return nil, fmt.Errorf("alert token rotation affected rows: %w", err)
+	}
+	if n != 1 {
+		return nil, ports.ErrConflict
+	}
+	return r.GetByID(ctx, alertID)
+}
+
 // GetOpenByMonitorID reads the bound assignment, or the current local assignment.
 func (r *AlertStore) GetOpenByMonitorID(ctx context.Context, monitorID int64) (*domain.Alert, error) {
 	m := new(AlertModel)
@@ -294,7 +329,7 @@ func (r *AlertStore) List(ctx context.Context, filter ports.AlertFilter) ([]*dom
 }
 
 func normalizeAlertTimes(m *AlertModel) {
-	m.FiredAt, m.CreatedAt, m.UpdatedAt = m.FiredAt.UTC(), m.CreatedAt.UTC(), m.UpdatedAt.UTC()
+	m.FiredAt, m.AckTokenExpiresAt, m.CreatedAt, m.UpdatedAt = m.FiredAt.UTC(), m.AckTokenExpiresAt.UTC(), m.CreatedAt.UTC(), m.UpdatedAt.UTC()
 	if m.AckedAt != nil {
 		at := m.AckedAt.UTC()
 		m.AckedAt = &at

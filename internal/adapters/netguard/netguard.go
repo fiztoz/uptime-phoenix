@@ -255,31 +255,30 @@ func (p *Policy) DialContext(ctx context.Context, network, address string) (net.
 	return p.Dialer(30*time.Second).DialContext(ctx, network, address)
 }
 
-// CheckHost resolves host (an IP literal or a name) and returns an
-// ErrBlocked error when any address it resolves to may not be reached. Use it
-// only where the connection itself cannot be guarded (a proxied request, where
-// the proxy dials the target): it is a pre-check with a rebinding window, not
-// a substitute for the dial hook. A name that does not resolve is refused for
-// the restricted tier (the destination cannot be verified) and allowed for
-// the admin tier (the proxy may resolve names this host cannot).
+// CheckHost verifies a host before a proxy receives it. The restricted tier
+// accepts only IP literals, because a local DNS answer cannot constrain the
+// proxy's later lookup. The trusted tier resolves names as a best-effort floor
+// pre-check; it allows names this host cannot resolve because an operator's
+// proxy may have access to different DNS.
 func (p *Policy) CheckHost(ctx context.Context, host string) error {
-	host = strings.TrimSuffix(strings.Trim(host, "[]"), ".")
+	host = strings.Trim(strings.TrimSpace(host), "[]")
 	if host == "" {
 		return fmt.Errorf("%w: empty host", ErrBlocked)
 	}
 	if addr, err := netip.ParseAddr(host); err == nil {
 		return p.Check(addr)
 	}
-	addrs, err := net.DefaultResolver.LookupNetIP(ctx, "ip", host)
-	if err != nil || len(addrs) == 0 {
-		if p.trusted {
-			return nil
-		}
-		return fmt.Errorf("%w: cannot verify %q before proxying it: %v", ErrBlocked, host, err)
+	if !p.trusted {
+		return fmt.Errorf("%w: restricted proxied requests require an IP-literal destination", ErrBlocked)
 	}
-	for _, addr := range addrs {
-		if err := p.Check(addr); err != nil {
-			return fmt.Errorf("%s resolves to a destination that is not allowed: %w", host, err)
+	host = strings.TrimSuffix(host, ".")
+	addrs, err := net.DefaultResolver.LookupNetIP(ctx, "ip", host)
+	// For trusted proxies, check the local DNS answers only when available.
+	if err == nil {
+		for _, addr := range addrs {
+			if err := p.Check(addr); err != nil {
+				return fmt.Errorf("%s resolves to a destination that is not allowed: %w", host, err)
+			}
 		}
 	}
 	return nil

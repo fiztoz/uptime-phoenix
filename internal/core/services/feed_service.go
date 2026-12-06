@@ -24,9 +24,18 @@ type FeedService struct {
 	spMonitors  ports.StatusPageMonitorRepository
 	maintenance *MaintenanceService
 	passwords   ports.PasswordHasher
+	feedTokens  ports.StatusFeedTokenCodec
 	// baseURL is the optional absolute PUBLIC_URL used to mint feed self and
 	// alternate links. Empty yields path-only or relative-safe identifiers.
 	baseURL string
+}
+
+// FeedAccess carries the two supported credentials for a protected feed.
+// Human access codes are accepted only from a request header; feed tokens are
+// separate page-scoped capabilities suitable for subscription URLs.
+type FeedAccess struct {
+	AccessCode string
+	FeedToken  string
 }
 
 // NewFeedService creates a FeedService. maintenance may be nil (calendar then
@@ -48,6 +57,11 @@ func NewFeedService(
 		passwords:   passwords,
 		baseURL:     strings.TrimRight(strings.TrimSpace(baseURL), "/"),
 	}
+}
+
+// SetFeedTokenCodec attaches the verifier for protected feed capabilities.
+func (s *FeedService) SetFeedTokenCodec(codec ports.StatusFeedTokenCodec) {
+	s.feedTokens = codec
 }
 
 // IncidentFeed is the service-layer DTO for an Atom/RSS incidents feed.
@@ -93,17 +107,17 @@ type CalendarEvent struct {
 //
 // Access control (fail closed):
 //   - unknown or unpublished slug → domain.ErrNotFound
-//   - protected page with missing/wrong access code → domain.ErrUnauthorized
-//   - unprotected page accepts empty access code
+//   - protected page with no valid feed token or header access code → domain.ErrUnauthorized
+//   - unprotected page accepts empty access
 //
 // Entries include every active incident plus resolved incidents created within
 // recentResolvedIncidentDays. PasswordHash never appears in the result.
-func (s *FeedService) IncidentFeed(ctx context.Context, slug, accessCode string) (*IncidentFeed, error) {
+func (s *FeedService) IncidentFeed(ctx context.Context, slug string, access FeedAccess) (*IncidentFeed, error) {
 	sp, err := s.loadPublishedPage(ctx, slug)
 	if err != nil {
 		return nil, err
 	}
-	if err := s.requireAccess(sp, accessCode); err != nil {
+	if err := s.requireAccess(sp, access); err != nil {
 		return nil, err
 	}
 
@@ -173,12 +187,12 @@ func (s *FeedService) IncidentFeed(ctx context.Context, slug, accessCode string)
 // CalendarFeed builds the public maintenance calendar for a published status
 // page. Events cover maintenance windows linked to any monitor assigned to the
 // page. Access control matches IncidentFeed (fail closed).
-func (s *FeedService) CalendarFeed(ctx context.Context, slug, accessCode string) (*CalendarFeed, error) {
+func (s *FeedService) CalendarFeed(ctx context.Context, slug string, access FeedAccess) (*CalendarFeed, error) {
 	sp, err := s.loadPublishedPage(ctx, slug)
 	if err != nil {
 		return nil, err
 	}
-	if err := s.requireAccess(sp, accessCode); err != nil {
+	if err := s.requireAccess(sp, access); err != nil {
 		return nil, err
 	}
 
@@ -274,22 +288,33 @@ func (s *FeedService) loadPublishedPage(ctx context.Context, slug string) (*doma
 	return sp, nil
 }
 
-// requireAccess enforces password protection fail-closed. Unprotected pages
-// always succeed. Protected pages require a matching access code.
-func (s *FeedService) requireAccess(sp *domain.StatusPage, accessCode string) error {
+// requireAccess enforces protected feeds fail-closed. Unprotected pages always
+// succeed. Protected pages accept either a page-bound feed capability or the
+// human access code supplied through the explicit header path.
+func (s *FeedService) requireAccess(sp *domain.StatusPage, access FeedAccess) error {
 	if sp.PasswordHash == "" {
 		return nil
 	}
-	if accessCode == "" {
+	if access.FeedToken == "" && access.AccessCode == "" {
 		return fmt.Errorf("feed access: %w", domain.ErrUnauthorized)
 	}
-	if s.passwords == nil {
+	if access.FeedToken != "" && s.feedTokens != nil {
+		if err := s.feedTokens.Verify(access.FeedToken, sp.ID, sp.PasswordHash); err == nil {
+			return nil
+		}
+	}
+	if access.AccessCode != "" && s.passwords != nil {
+		if err := s.passwords.Verify(sp.PasswordHash, access.AccessCode); err == nil {
+			return nil
+		}
+	}
+	if access.FeedToken != "" && s.feedTokens == nil && access.AccessCode == "" {
+		return fmt.Errorf("feed access: %w: feed token codec is not configured", domain.ErrInternal)
+	}
+	if access.AccessCode != "" && s.passwords == nil && access.FeedToken == "" {
 		return fmt.Errorf("feed access: %w: password hasher is not configured", domain.ErrInternal)
 	}
-	if err := s.passwords.Verify(sp.PasswordHash, accessCode); err != nil {
-		return fmt.Errorf("feed access: %w", domain.ErrUnauthorized)
-	}
-	return nil
+	return fmt.Errorf("feed access: %w", domain.ErrUnauthorized)
 }
 
 func (s *FeedService) pageLink(slug string) string {

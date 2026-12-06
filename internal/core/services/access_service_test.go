@@ -2,6 +2,7 @@ package services
 
 import (
 	"context"
+	"errors"
 	"sort"
 	"sync"
 	"testing"
@@ -295,6 +296,26 @@ func TestAccessService_NoGrantsSeesNothing(t *testing.T) {
 	can, err := h.svc.CanViewMonitor(context.Background(), member, 1)
 	if err != nil || can {
 		t.Errorf("CanViewMonitor(no grants) = (%v, %v); want (false, nil)", can, err)
+	}
+}
+
+func TestAccessService_InactiveUserSeesNothing(t *testing.T) {
+	h := newAccessHarness(t)
+	member := h.addUser(t, "inactive-member", false)
+	monitorID := h.addMonitor(t, "granted-before-deactivation", nil)
+	if err := h.svc.GrantMonitor(context.Background(), member, monitorID); err != nil {
+		t.Fatalf("GrantMonitor: %v", err)
+	}
+	assertVisibleMonitors(t, h.svc, member, monitorID)
+
+	h.users.users[member].Active = false
+	h.svc.InvalidateUser(member)
+	all, ids, err := h.svc.VisibleMonitorIDs(context.Background(), member)
+	if !errors.Is(err, domain.ErrNotFound) {
+		t.Fatalf("VisibleMonitorIDs inactive user error=%v, want not found", err)
+	}
+	if all || len(ids) != 0 {
+		t.Fatalf("inactive user sees all=%v ids=%v, want nothing", all, ids)
 	}
 }
 

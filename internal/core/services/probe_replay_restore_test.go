@@ -77,7 +77,7 @@ func TestProbeReplayServiceLogsRefusedBatch(t *testing.T) {
 		ingestFn: func(context.Context, domain.ProbeReplaySession, domain.ProbeReplayBatch, ports.ProbeReplayAuthorizer) (*domain.ProbeReplayResult, error) {
 			return nil, ports.ErrConflict
 		},
-		cursorFn: func(context.Context, string, string) (int64, error) {
+		cursorFn: func(context.Context, domain.ProbeReplaySession) (int64, error) {
 			t.Fatal("a refused batch read the cursor")
 			return 0, nil
 		},

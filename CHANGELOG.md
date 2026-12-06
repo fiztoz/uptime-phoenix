@@ -11,7 +11,188 @@ at the bottom.
 
 ## [Unreleased]
 
+### Fixed
+
+- Monitor details show completed metrics and chart requests while history and
+  conditions are still loading. Live updates during a chart request trigger a
+  single follow-up refresh (#266). Regional charts now aggregate the entire
+  selected range, including observations older than the newest 2,000.
+- The bounded load driver preserves its evidence and exit status if interrupted
+  while handling an HTTP failure (#306). It also keeps the received HTTP status
+  when a response body is cut short and identifies the last hub snapshot when
+  the probe misses its convergence deadline (#270).
+- SQLite restores its connection settings whenever it replaces a physical
+  connection. Migration 100 completes missed assignment cascades for deleted
+  monitors so configuration refresh and scheduling can resume (#259).
+- Probe connectors retry a rolled-back MariaDB deadlock transaction up to three
+  times, rechecking the lease owner and database clock on each attempt (#256).
+- During a replay drain, standby and cutover workers can find candidates while
+  assignments change. Each claim rechecks eligibility before taking a lease.
+  Local heartbeat recording avoids two MariaDB lock conflicts and briefly
+  waits between attempts when another transaction changed its state (#256).
+- Concurrent probes can replay observations for the same monitor without
+  taking exclusive assignment locks or blocking unrelated local monitor
+  leases. After a telemetry write times out, the hub verifies the current
+  session and its durable progress before asking the probe to resend (#256).
+- The vulnerability gate checks the resolved `golang.org/x/crypto` version,
+  including module replacements, against the existing minimum of v0.59.0 (#307).
+
+## [0.6.8]
+
+### Fixed
+
+- SSH probe installation accepts a hub-facing TCP port (1024–65535) distinct
+  from the SSH port. Systemd listens there; Docker publishes it to container
+  port 8443. Activation and resume use the stored install port. Existing
+  installs keep port 8443.
+- When the hub cannot reach the endpoint before enrollment, activation reports
+  the readiness failure without sending the token or hiding earlier steps.
+
+For custom ports, stage the matching 0.6.8 host helper and runtime before
+preparing the remote host. See the [Helm installer instructions](charts/uptime-phoenix/README.md#prepare-a-public-linux-x86_64-probe-over-ssh-optional).
+
+## [0.6.7]
+
 ### Security
+
+- Update the locked DOMPurify version to 3.4.18 for
+  [GHSA-qm7q-q8h9-jg8q](https://github.com/advisories/GHSA-qm7q-q8h9-jg8q).
+
+### Fixed
+
+- Promote gated OCI images with a pinned registry client, verify the published
+  digests, and publish app charts only after the selected image jobs succeed.
+- Includes the guided probe setup introduced in 0.6.6. The 0.6.6 release did
+  not publish its application images; upgrade the chart directly to 0.6.7.
+
+## [0.6.6] — image publication incomplete
+
+### Added
+
+- **Probes → Set up probe** guides administrators through SSH host preparation,
+  systemd runtime installation, and activation/enrollment. It can skip
+  preparation for an existing host or resume an installation by operation ID.
+- The Helm SSH installer publishes the verified helper and runtime metadata
+  for the wizard. Operators no longer enter versions, architecture, checksums,
+  or sizes. This chart continues to stage the validated 0.6.4 Linux amd64 probe
+  artifacts unless the operator chooses a different pinned profile.
+
+## [0.6.4] — 2026-12-03
+
+### Known limitations
+
+These apply to **v0.6.4**, the documented release for the production-readiness
+results. The numeric targets were not changed.
+
+- **Backlog drain rate.** After a 24 h partition, replay drained at 4.59× the
+  live arrival rate (226.6 rows/s vs 49.4 rows/s) against a 5× target. The hub
+  was limited by a gp3 volume sitting at its 3,000 IOPS baseline together with
+  MariaDB's default 128 MiB `innodb_buffer_pool_size`. See
+  [Hub and MariaDB sizing](docs/reference/sizing.md).
+- **Drain-time API and WebSocket latency, and hub CPU.** During a 1 h drain at
+  1,000 assignments, WebSocket fan-out p95 was 6.71 s (target < 1 s) and hub
+  CPU reached 70.8 % (target < 70 %). During a follow-up 20 min drain, control
+  API p95 was 2.68 s, `assignment.replace` p95 was 4.42 s, and WebSocket p95
+  was 7.06 s. A connected window at the same assignment count, with no drain,
+  stayed inside the targets.
+- **Regional DOWN detection.** In a four-probe regional test, one probe
+  reported DOWN 45.6 s after the target was blocked, against a 44 s target.
+  The monitors were configured at a 20 s interval; the observed cadence was
+  20.25 s. With that cadence and a 4 s timeout, check phase alone can reach
+  2×(20.25+4) = 48.5 s.
+- **InnoDB deadlocks ([#256](https://github.com/fiztoz/uptime-phoenix/issues/256)).**
+  During an earlier 24 h run, `Innodb_deadlocks` reached 28,719, the hub log
+  recorded 20 deadlock errors (MariaDB 1213), and 4,683 attempts to record a
+  local heartbeat failed with "local recording contention". A later 24 h run
+  that completed the backlog and drain under full load stayed at 48 deadlocks
+  and had none of those log lines. That run predates the ClaimBatch retry.
+  Worker lease claims, refresh and release now retry a deadlock (see Fixed), but
+  deadlocks can still occur. The connector transaction deadlock retry and any
+  change to locking or isolation are deferred to v0.6.5. The issue stays open
+  for that work, and one clean run is not treated as a fix.
+- **A probe sample taken in the same clock tick as its evaluation can read as
+  unknown (follow-up to [#302](https://github.com/fiztoz/uptime-phoenix/issues/302)).** Replay now compares a sample's observation time
+  with the database clock at the clock's precision (milliseconds on SQLite,
+  microseconds on MariaDB). The health evaluation still checks
+  `observedAt.After(now)` at full nanosecond precision:
+  `EvaluateMonitorHealth` (`internal/core/services/regional_health.go`) and
+  `RegionalDisplayHealth` (`internal/core/services/monitor_regional_service.go`).
+  When aggregate standby evaluates against the database clock in the same tick
+  that the sample was observed, that sample counts as unknown (`clock_skew` on
+  the regional display), so aggregate paging can stay on `hold` until a later
+  evaluation. It is transient, nothing is dropped, and the sample is current
+  state. It is not the permanent #302 loss. Truncating the health comparison is
+  not part of this release.
+
+### Not yet validated
+
+The following were not validated for v0.6.4:
+
+- **Production-size database migration** on a production-like disk. An in-place
+  upgrade from v0.6.2 was shown on a small data set (20 monitors, 717
+  heartbeats, 0.59 s downtime). A local rehearsal with 259 million heartbeat
+  rows exists; a production-size run on a gp3 volume was not performed.
+- **Timing across four geographic regions** over the public internet. Tests that
+  needed regional separation used multiple availability zones in one region.
+- **The OpenSSH monitor fixture** was not run.
+- **Limited enrollment of a production canary** after the laboratory canary
+  passed was not performed.
+- **Live notification channels and cross-region aggregate alerting** were not
+  validated.
+
+### Security
+
+- **Extension launches no longer expose static UI tokens.** Helm rejects the
+  retired `extensions[].uiToken` setting, legacy runtime catalog entries using
+  it are skipped, and frame redirects accept only clean same-origin paths.
+  Tokenless extensions keep their existing capability-gated launch flow;
+  private extension ingress paths must provide user-aware authorization.
+
+- **Removed the GO-2026-5932 osv-scanner exception.** #304 raised
+  `golang.org/x/crypto` to v0.59.0, which deletes `x/crypto/openpgp` and is
+  past the advisory's fixed version (`v0.58.1-0.20261009181718-2f1f834330b2`).
+  govulncheck and osv-scanner stay green without the ignore.
+
+- **minimatch 11.0.8.** Raised the transitive eslint and typescript-eslint
+  dependency in `web/bun.lock` from 11.0.3 to 11.0.8, which fixes
+  `GHSA-cf2h-pxjq-68xw` (`CVE-2026-140008`, High, quadratic compile time,
+  fixed in 11.0.7) and `GHSA-c859-jr93-m5j4` (`CVE-2026-140006`) and
+  `GHSA-hqmv-qgp3-jx75` (`CVE-2026-140007`, Medium, fixed in 11.0.8).
+  Those packages request minimatch `^10.x`, so the existing `package.json`
+  override of `^11.0.1` is unchanged. 11.0.8 also requires
+  `@isaacs/nonrecursive-glob-match` `^1.1.0`, so that lockfile pin moves
+  from 1.0.3 to 1.1.0.
+
+- **cross-spawn 7.1.2.** Raised the transitive eslint dependency in
+  `web/bun.lock` from 7.0.6 to 7.1.2, which fixes `GHSA-ghv9-86vm-4v8m`
+  (`CVE-2026-137199`, Windows command injection when spawning batch files
+  outside `node_modules/.bin`). Other platforms are not affected. eslint
+  already allowed `^7.0.6`, so no package.json override was needed.
+
+- **Echo 4.16.6.** Bumped `github.com/labstack/echo/v4` from 4.16.3 to 4.16.6.
+  `vuln.go.dev` recorded the 4.16.3 fix for `GO-2026-6872` and `GO-2026-6875`
+  on 2026-11-24, so the #225 osv-scanner and govulncheck-scope exceptions for
+  those advisories are removed. 4.16.4–4.16.6 also fix later advisories
+  (open redirect, proxy `X-Forwarded-Proto`, Static/Proxy rewrite) that
+  production does not reach.
+
+- **Removed the picomatch GHSA-fc5q-39xc-vjpf osv-scanner exception (#273).**
+  GitHub withdrew the advisory on 2026-11-18 (OSV `withdrawn`
+  2026-11-18T15:38:56Z), so osv-scanner v2.7.0 reports the ignore added in
+  #274 as unused, and an OSV query for npm picomatch 4.0.7 returns no
+  advisories. The scan stays green without it. picomatch 4.0.7 is still in
+  `web/bun.lock`; #273 is left open for its owner to close.
+
+- **osv-scanner exception for picomatch GHSA-fc5q-39xc-vjpf (#273).** Added a
+  dated ignore for picomatch 4.0.7, which has no fixed release (owner Hanafee,
+  `ignoreUntil = 2026-12-18`: valid through 2026-12-17, CI fails again from
+  2026-12-18). It is build-time only: dev tools (vite, tinyglobby/fdir,
+  typescript-eslint) and the production dependency `@inlang/paraglide-js`
+  (through its Vite plugin, unplugin) use it while building, and it is not in
+  `web/dist`, the Go binary or the images. Removed the deepmerge
+  GHSA-gcqx-w48m-w2h4 ignore: the advisory was withdrawn on 2026-11-16, so
+  osv-scanner reports the ignore as unused. deepmerge 4.3.1 is still in
+  `web/bun.lock`.
 
 - **Echo 4.16.3 (CVE-2026-118653, CVE-2026-118651).** Echo 4.16.1 was in the
   affected range of both advisories (`RealIP()` trusting spoofed forwarded-IP
@@ -75,6 +256,50 @@ at the bottom.
   hub answers 501, and `PROBES_ENABLED=false` answers 503.
 
 ### Fixed
+
+- **The probe watchdog's `--lost-after-seconds` help and docs now say when the
+  deadline starts ([#258](https://github.com/fiztoz/uptime-phoenix/issues/258)).** It counts from the last healthy
+  application-health frame, not from the disconnect, so with the 90-second
+  default a network cut is usually detected 75 to 95 seconds later. The CLI help,
+  `docs/multi-region/PROTOCOL.md` and the M2 operator guide say so. The timer
+  itself is unchanged.
+- **SQLite no longer drops same-millisecond probe replay samples from current state ([#302](https://github.com/fiztoz/uptime-phoenix/issues/302)).**
+  Replay compared the sample's observation time, which has nanosecond precision,
+  with the database clock, which SQLite reports in milliseconds. A sample taken
+  in the same millisecond as its ingest therefore looked like future evidence:
+  it was archived but never became current, so standby and paging could stay on
+  `hold`. The comparison now truncates the sample to the clock's own precision
+  (milliseconds on SQLite, microseconds on MariaDB). Evidence a full clock tick
+  ahead is still treated as future.
+
+- **Reconnect backoff resets after one second of a validated health frame (#257).**
+  The reconnect delay (1, 2, 4, 8, 16, then 30 s, with ±25% jitter) used to
+  reset the failure count only after 30 s of healthy operation. A short
+  0.3–8 s network blip therefore left the probe offline for about 25–30 s,
+  and repeated blips could add up to a watchdog `lost` even though no single
+  drop approached the lost-after setting. The count now resets to the first
+  step after one second since a validated application-health frame. Degraded
+  frames count as contact; a handshake alone does not. The 30 s backoff cap
+  is unchanged. Split from #262.
+
+- **Worker lease claims survive a MariaDB deadlock (#256).** `ClaimBatch` ran as
+  a single transaction, so a deadlock (1213) against another worker's lease
+  writes during a replay drain surfaced as a failed claim. It now retries the
+  whole transaction with the same bound as refresh and release: at most four
+  attempts, no backoff, 1213 only. Each attempt drops the aborted candidates and
+  re-samples the admission window. A deadlock that meets a canceled or expired
+  context is no longer retried and is returned wrapping the context error as
+  well as the 1213, so `errors.Is(err, context.Canceled)` holds for claim,
+  refresh and release.
+
+- **Worker lease refresh and release survive a MariaDB deadlock (#256).** The
+  refresh's locking read walks `idx_monitors_lease` and then the primary key,
+  while the release `UPDATE` walks the primary key and then rewrites the
+  `idx_monitors_lease` entries it moves. The two could deadlock (1213), and the
+  victim surfaced as a refresh or release error. Both now retry a 1213, making
+  at most four attempts (the first try plus three retries) with no backoff, as
+  monitor delete already did. Lock-wait timeouts and all other
+  errors are still returned.
 
 - **Slack names the aggregate page in its header.** The Slack header block used
   only the monitor name, so in `both` delivery mode the regional page and the hub

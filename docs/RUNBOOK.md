@@ -188,6 +188,10 @@ never numeric IDs. Review every entry in `skipped` before calling the drill succ
 
 ## 2. Upgrade procedure
 
+For a direct jump from v0.6.2 to v0.6.4, including a full database backup and
+restore-based rollback, see [Upgrade from v0.6.2](how-to/upgrade-from-0.6.2.md).
+The steps below are the general procedure for any release.
+
 ### 2.1 Before the rollout
 
 1. Read the release notes and migration files between the deployed and target versions.
@@ -214,12 +218,18 @@ curl --fail-with-body --silent --show-error "$PHOENIX_URL/api/health/live" | pyt
    pod's migration, so scale them to 0 first:
 
 ```bash
-kubectl scale deployment --selector=app.kubernetes.io/instance=phoenix --replicas=0
-kubectl wait pod --selector=app.kubernetes.io/instance=phoenix --for=delete --timeout=5m
+# Same release and namespace as `make helm-install-mariadb`. The name label
+# limits the wait to app pods; the in-release MariaDB StatefulSet uses
+# app.kubernetes.io/name=uptime-phoenix-mariadb.
+export NAMESPACE=uptime-phoenix
+export RELEASE=uptime-phoenix
+export APP_SELECTOR="app.kubernetes.io/instance=${RELEASE},app.kubernetes.io/name=uptime-phoenix"
+kubectl scale deployment -n "$NAMESPACE" --selector="$APP_SELECTOR" --replicas=0
+kubectl wait pod -n "$NAMESPACE" --selector="$APP_SELECTOR" --for=delete --timeout=5m
 # then run the helm upgrade in 2.2, and check the replica counts after the rollout
 ```
 
-   With Compose, `docker compose stop phoenix` (and any worker) before `up -d`. Expect downtime
+   With Compose, `docker compose stop uptime-phoenix` (and any worker) before `up -d`. Expect downtime
    for the length of the migration. Monitoring pauses while the pods are down.
 
    As a safety net, the runner caps each lock wait at `DB_MIGRATION_LOCK_WAIT_SECONDS` (default
@@ -241,27 +251,32 @@ kubectl wait pod --selector=app.kubernetes.io/instance=phoenix --for=delete --ti
 For Helm, pull the exact immutable image first so a missing tag fails before the rollout:
 
 ```bash
+# Reuse NAMESPACE, RELEASE and APP_SELECTOR from §2.1, or set them here:
+export NAMESPACE=${NAMESPACE:-uptime-phoenix}
+export RELEASE=${RELEASE:-uptime-phoenix}
+export APP_SELECTOR="${APP_SELECTOR:-app.kubernetes.io/instance=${RELEASE},app.kubernetes.io/name=uptime-phoenix}"
 export PHOENIX_IMAGE=ghcr.io/fiztoz/uptime-phoenix
-export PHOENIX_TAG=v0.0.0
+export PHOENIX_TAG=0.0.0
 docker pull "$PHOENIX_IMAGE:$PHOENIX_TAG"
 
-helm upgrade uptime-phoenix ./charts/uptime-phoenix \
+helm upgrade "$RELEASE" ./charts/uptime-phoenix \
+  --namespace "$NAMESPACE" \
   --reuse-values \
   --set image.repository="$PHOENIX_IMAGE" \
   --set image.tag="$PHOENIX_TAG" \
   --set image.pullPolicy=Always
 
-kubectl rollout status deployment \
-  --selector=app.kubernetes.io/instance=phoenix \
+kubectl rollout status deployment -n "$NAMESPACE" \
+  --selector="$APP_SELECTOR" \
   --timeout=5m
 ```
 
 For the repository's build-based all-in-one Compose stack:
 
 ```bash
-docker compose build --pull phoenix
-docker compose up -d phoenix
-docker compose logs --tail=100 phoenix
+docker compose build --pull uptime-phoenix
+docker compose up -d uptime-phoenix
+docker compose logs --tail=100 uptime-phoenix
 ```
 
 Uptime Phoenix applies every pending embedded `*.up.sql` migration during process startup, before
@@ -346,8 +361,8 @@ and exits with status 1. It changes nothing, so a redeployed older image cannot 
 against a newer schema:
 
 ```text
-database schema is newer than this binary: the database has migration 095_example.up.sql
-applied, but this binary only knows migrations up to 094_example.up.sql. Refusing to start. ...
+database schema is newer than this binary: the database has migration 096_example.up.sql
+applied, but this binary only knows migrations up to 095_example.up.sql. Refusing to start. ...
 ```
 
 The fix is step 3 and 4 above (restore the backup, then redeploy), or deploy the release that
@@ -421,10 +436,12 @@ from the record a client resyncs against.
    restarted for the rest of the soak — only the API is.
 4. Create one fast-interval HTTP monitor (`interval=2`, `retry_interval=2`,
    `max_retries=1`) via `POST /api/monitors` so heartbeats and status changes are dense.
-5. Connect a WebSocket client to `GET /ws?token=<jwt>` using the **same reconnect
-   contract as the real frontend store** (`web/src/lib/stores/ws.svelte.ts`): on close,
-   back off and retry (first attempt after 1s). Log every frame with a wall-clock
-   timestamp and a running sequence number.
+5. Before each connection, send the session JWT as a Bearer credential to
+   `POST /api/auth/ws-session`, retain its `phoenix_ws_session` cookie, and connect
+   to `GET /ws` with that cookie. This is the **same reconnect contract as the real
+   frontend store** (`web/src/lib/stores/ws.svelte.ts`): on close, back off, obtain
+   a fresh cookie, and retry (first attempt after 1s). Log every frame with a
+   wall-clock timestamp and a running sequence number.
 6. Send `SIGTERM` to the API process (graceful shutdown — matches a K8s rolling update)
    while the worker keeps running, then start a new API process on the same port.
 7. After the soak window, fetch `GET /api/monitors/:id/heartbeats` and check the `id`
@@ -612,9 +629,9 @@ The **floor** is refused for every owner and cannot be allowlisted: link-local
 `100.100.100.200`, Azure WireServer `168.63.129.16`, multicast, unspecified, and the
 IPv4-mapped and NAT64 forms of these.
 
-The check runs on the address actually dialled, after DNS resolution, so hostnames that
-resolve inward, DNS rebinding and redirects are covered. Refused checks go DOWN with
-`destination address is not allowed`.
+For direct connections, the check runs on the address actually dialled, after DNS
+resolution, so hostnames that resolve inward, DNS rebinding and redirects are covered.
+Refused checks go DOWN with `destination address is not allowed`.
 
 What is guarded:
 
@@ -624,12 +641,13 @@ What is guarded:
   `resolve_server`), SNMP (the agent socket), and ping (the resolved address is checked
   before any packet is sent).
 - **Notifications:** every HTTP provider and SMTP.
-- **Proxies:** with `HTTP(S)_PROXY` or a monitor proxy, the proxy dials the target, so the
-  target host is resolved and checked **before** the request is handed to the proxy (a
-  name that cannot be resolved locally is refused for non-admin owners). The proxy
-  endpoint itself is dialled with the floor only, so an internal egress proxy keeps
-  working. A rebinding window between that check and the proxy's own lookup remains;
-  the proxy owns egress filtering beyond it.
+- **Proxies:** with `HTTP(S)_PROXY` or a monitor proxy, non-admin-owned requests may use
+  the proxy only when the target is an IP literal. This makes the address checked by
+  Phoenix authoritative for the proxy request instead of trusting a second DNS lookup.
+  The proxy endpoint is checked by the same owner policy; list an internal egress proxy
+  in `OUTBOUND_ALLOWED_CIDRS`. Admin-owned and remote-probe requests retain proxy-side
+  DNS; locally resolvable answers receive a floor pre-check, so their operator-controlled
+  proxy must enforce the same floor against different or unavailable local DNS answers.
 - **Read-back:** for non-admin-owned monitors, JSON-assertion failures name the query and
   the expected value but not the response value, and OAuth2 token errors omit the body.
   Admin-owned monitors keep the (truncated) actual value.
@@ -662,14 +680,19 @@ monitors. The chart NetworkPolicy (when enabled) allows HTTP(S) to in-cluster Po
 The admin installer (`PROBE_SSH_INSTALL_ENABLED=true`) logs in only with a restricted
 root key forced to `phoenix-probe-admin authorized-dispatch`. Prepare each host once:
 
-- **Password bootstrap (recommended).** Probes page → *Prepare host (SSH password)*, or
-  `POST /api/probe-host-bootstraps`.
+- **Guided setup (recommended).** Open **Probes → Set up probe** with a chart and
+  app that support the staged setup profile. The hub supplies the release pins;
+  no version, checksum or byte count is entered in the form.
   - Enter the host, port, SSH user and password.
   - Enter the host-key fingerprint, verified on the host:
-    `ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub`.
-  - Paste the deployment private key you will use for installs.
-  - Pin the `phoenix-probe-admin_<version>_linux_<arch>` release placed in
-    `PROBE_INSTALL_ARTIFACT_DIR`.
+    `ssh-keygen -E sha256 -lf /etc/ssh/ssh_host_ed25519_key.pub`.
+  - Enter the dedicated deployment private key you will use for installs.
+  - After **Prepare host** verifies the restricted key, use **Install runtime**
+    and **Activate and enroll**. If you lose the page, resume with the install
+    operation ID. Do not create a second registration for that activation.
+
+  Legacy hubs can still call `POST /api/probe-host-bootstraps` with the explicit
+  helper pin for the binary staged in `PROBE_INSTALL_ARTIFACT_DIR`.
 
   A non-root user must be able to `sudo` with the same password, without a TTY. The
   password is used once and never stored, logged or returned. The hub installs the
@@ -696,8 +719,9 @@ Common refusals:
 
 ### Dashboard data loads but WebSocket status does not update
 
-1. Inspect the browser's WebSocket handshake. An origin refusal is normally a 403/failed
-   upgrade at `/ws?token=...`.
+1. Inspect the browser's `POST /api/auth/ws-session` and credential-free `/ws`
+   handshake. A rejected session request is normally 401; an origin refusal is
+   normally a 403/failed WebSocket upgrade.
 2. Same-origin is allowed by default. If a reverse proxy or Vite serves the browser from a
    different host/port, add that host pattern to `WS_ALLOWED_ORIGINS` without `http://` or
    `https://`, then restart the API pods.

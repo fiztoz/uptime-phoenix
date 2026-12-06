@@ -7,7 +7,8 @@ Runs `go test -race -count=1 -json` once per package with an exact top-level
 `-run` regex. Set TEST_MARIADB_DSN (an owned, disposable database) to include
 the MariaDB leaves of the hub repository contracts; it is passed through and
 never printed. Writes one .jsonl per package and summary.json to <outdir>.
-Exits 1 if any mapped test fails or does not run at all. A skip is reported
+Exits 1 if any mapped test fails or does not run at all, or if `go test`
+exits non-zero or reports a package failure, even when the named tests passed. A skip is reported
 but is not a failure, because fixture-gated rows (T20) skip by design.
 """
 import collections
@@ -53,16 +54,17 @@ def main():
         if code != 0:
             bad = True
             print("FAIL", pkg, "go test exit", code)
-        for line in open(log, encoding="utf-8"):
-            try:
-                e = json.loads(line)
-            except ValueError:
-                continue
-            if not e.get("Test") and e.get("Action") == "fail":
-                bad = True
-                print("FAIL", pkg, "package failure event")
-            if e.get("Test") and e.get("Action") in ("pass", "fail", "skip"):
-                leaves[(pkg, e["Test"].split("/")[0])][e["Test"]] = e["Action"]
+        with open(log, encoding="utf-8") as f:
+            for line in f:
+                try:
+                    e = json.loads(line)
+                except ValueError:
+                    continue
+                if not e.get("Test") and e.get("Action") == "fail":
+                    bad = True
+                    print("FAIL", pkg, "package failure event")
+                if e.get("Test") and e.get("Action") in ("pass", "fail", "skip"):
+                    leaves[(pkg, e["Test"].split("/")[0])][e["Test"]] = e["Action"]
     summary, unique = [], {}
     for r in rows:
         for name in r["tests"]:

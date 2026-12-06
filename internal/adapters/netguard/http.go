@@ -1,37 +1,30 @@
 package netguard
 
 import (
-	"context"
 	"fmt"
-	"net"
 	"net/http"
 	"net/url"
 	"strings"
-	"sync"
 	"time"
 )
-
-// floorOnly dials proxy endpoints. It has no shared transport, so it is safe
-// to reference from the transports themselves.
-var floorOnly = &Policy{trusted: true}
 
 // proxyGuard wraps a transport's Proxy function so a proxy cannot carry a
 // request to a destination the policy refuses.
 //
 // With a proxy, the guarded dial reaches the proxy, and the proxy dials the
-// target, so the dial hook never sees the target. The guard therefore:
+// target, so the dial hook never sees the target. A local DNS pre-check cannot
+// make the proxy's later answer authoritative. The guard therefore:
 //
-//   - checks the target host against the policy before handing the request
-//     to the proxy (CheckHost: a resolve-and-check pre-check, since the proxy
-//     resolves the name itself), and
-//   - dials the proxy endpoint itself with the floor only. The proxy is
-//     chosen by the operator (HTTP_PROXY / HTTPS_PROXY / NO_PROXY) or by an
-//     admin (a monitor proxy), never by a restricted owner, so an in-cluster
-//     egress proxy keeps working for non-admin monitors.
+//   - refuses DNS names for restricted proxied requests, making the checked
+//     IP literal the address the proxy receives;
+//   - retains the local pre-check for trusted requests, whose operator-chosen
+//     proxy may resolve names that this host cannot; and
+//   - dials the proxy endpoint through the same policy, so using a proxy never
+//     creates a persistent exemption for a later direct request. Operators can
+//     allowlist an internal egress proxy for restricted traffic.
 type proxyGuard struct {
-	policy  *Policy
-	next    func(*http.Request) (*url.URL, error)
-	proxies sync.Map // canonical proxy host:port -> struct{}
+	policy *Policy
+	next   func(*http.Request) (*url.URL, error)
 }
 
 func (g *proxyGuard) proxy(req *http.Request) (*url.URL, error) {
@@ -42,32 +35,7 @@ func (g *proxyGuard) proxy(req *http.Request) (*url.URL, error) {
 	if err := g.policy.CheckHost(req.Context(), req.URL.Hostname()); err != nil {
 		return nil, err
 	}
-	g.proxies.Store(canonicalProxyAddr(u), struct{}{})
 	return u, nil
-}
-
-func (g *proxyGuard) dial(ctx context.Context, network, addr string) (net.Conn, error) {
-	if _, isProxy := g.proxies.Load(addr); isProxy {
-		return floorOnly.DialContext(ctx, network, addr)
-	}
-	return g.policy.DialContext(ctx, network, addr)
-}
-
-// canonicalProxyAddr mirrors net/http: the dial address of a proxy URL is its
-// host and port, with the scheme's default port when none is given.
-func canonicalProxyAddr(u *url.URL) string {
-	port := u.Port()
-	if port == "" {
-		switch strings.ToLower(u.Scheme) {
-		case "https":
-			port = "443"
-		case "socks5", "socks5h":
-			port = "1080"
-		default:
-			port = "80"
-		}
-	}
-	return net.JoinHostPort(u.Hostname(), port)
 }
 
 // transportWithProxy returns a stdlib-default transport whose direct dials are
@@ -77,7 +45,7 @@ func (p *Policy) transportWithProxy(proxyFn func(*http.Request) (*url.URL, error
 	g := &proxyGuard{policy: p, next: proxyFn}
 	t := http.DefaultTransport.(*http.Transport).Clone()
 	t.Proxy = g.proxy
-	t.DialContext = g.dial
+	t.DialContext = p.DialContext
 	return t
 }
 

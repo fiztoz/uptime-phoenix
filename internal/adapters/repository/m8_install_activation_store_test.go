@@ -307,8 +307,14 @@ func newM8ActEnv(t *testing.T, engine string) *m8ActEnv {
 // install journal store: every resource reserved and recorded applied in order.
 func (e *m8ActEnv) installReady(operationID string) {
 	e.t.Helper()
+	e.installReadyWithIdentity(m8ActIdentity(operationID).Install)
+}
+
+func (e *m8ActEnv) installReadyWithIdentity(id domain.ProbeInstallIdentity) {
+	e.t.Helper()
+	operationID := id.OperationID
 	istore := m8InstallStore(e.f)
-	m8InstallCreate(e.t, istore, m8ActIdentity(operationID).Install, m8InstallOwnerA)
+	m8InstallCreate(e.t, istore, id, m8InstallOwnerA)
 	m8InstallBeginOK(e.t, istore, operationID, m8InstallOwnerA)
 	var last *domain.ProbeInstallOperation
 	for i, kind := range m8InstallSystemdKinds() {
@@ -431,6 +437,39 @@ func m8ActFinish(state, code string) domain.ProbeInstallOutcome {
 func TestM8InstallActivationStore(t *testing.T) {
 	for _, engine := range []string{"sqlite", "mariadb"} {
 		t.Run(engine, func(t *testing.T) {
+			t.Run("CustomPortReadinessFailure", func(t *testing.T) {
+				e := newM8ActEnv(t, engine)
+				id := m8ActIdentity(m8InstallOp1)
+				id.Install.ListenPort, id.ListenPort = 9443, 9443
+				e.installReadyWithIdentity(id.Install)
+				if _, fresh, err := e.store.CreateActivation(t.Context(), id, m8InstallOwnerA); err != nil || !fresh {
+					t.Fatalf("create: fresh=%v err=%v", fresh, err)
+				}
+				e.begin(m8InstallOp1, m8InstallOwnerA)
+				for _, spec := range id.Steps() {
+					e.reserve(m8InstallOp1, m8InstallOwnerA, spec.Kind)
+					outcome := m8InstallApplied()
+					if spec.Kind == domain.ProbeActivationEnrollment {
+						outcome = m8InstallNotStartedOutcome()
+					}
+					e.record(m8InstallOp1, m8InstallOwnerA, spec.Kind, outcome)
+				}
+				if _, err := e.store.FinishActivation(t.Context(), m8InstallOp1, m8InstallOwnerA, m8ActFinish(domain.ProbeActivationFailed, "runtime_unverified")); err != nil {
+					t.Fatal(err)
+				}
+				stored, err := e.store.ObserveActivation(t.Context(), m8InstallOp1)
+				if err != nil {
+					t.Fatal(err)
+				}
+				found, err := e.store.FindProbeInstall(t.Context(), stored.Facts.ProbeID)
+				if err != nil || found != m8InstallOp1 {
+					t.Fatalf("could not locate failed enrollment's install: %s %v", found, err)
+				}
+				history, fresh, err := e.store.CreateActivation(t.Context(), id, m8InstallOwnerB)
+				if err != nil || fresh || history.Identity != id || history.State != domain.ProbeActivationFailed || history.ErrorCode != "runtime_unverified" || history.Steps[3].ErrorCode != "not_started" {
+					t.Fatalf("retry did not return stored pre-send failure: fresh=%v err=%v", fresh, err)
+				}
+			})
 			t.Run("CreateRequiresResourcesReadyInstall", func(t *testing.T) {
 				e := newM8ActEnv(t, engine)
 				ctx := t.Context()

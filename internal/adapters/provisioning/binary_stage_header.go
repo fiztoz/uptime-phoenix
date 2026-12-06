@@ -37,6 +37,7 @@ const (
 	stageBitArchitecture
 	stageBitSHA256
 	stageBitSize
+	stageBitListenPort
 	stageBitAll = (1 << probeBinaryStageHeaderKeyCount) - 1
 )
 
@@ -57,6 +58,7 @@ type probeBinaryStageHeaderDTO struct {
 	Architecture         string `json:"architecture"`
 	SHA256               string `json:"sha256"`
 	Size                 int64  `json:"size"`
+	ListenPort           int    `json:"listen_port,omitempty"`
 }
 
 // ProbeBinaryStageHeaderLength reads an exact 12-byte prefix. N must be
@@ -130,6 +132,7 @@ func probeBinaryStageHeaderFromIntent(intent domain.ProbeBinaryStageIntent) prob
 		Architecture:         pin.Architecture,
 		SHA256:               pin.SHA256,
 		Size:                 pin.Size,
+		ListenPort:           id.ListenPort,
 	}
 }
 
@@ -160,6 +163,7 @@ func decodeProbeBinaryStageJSON(body []byte) (domain.ProbeBinaryStageIntent, boo
 			RequestedBy:          dto.RequestedBy,
 			LayoutVersion:        dto.LayoutVersion,
 			Mode:                 dto.Mode,
+			ListenPort:           dto.ListenPort,
 			Binary: domain.ProbeBinaryPin{
 				Version:      dto.Version,
 				Architecture: dto.Architecture,
@@ -176,8 +180,8 @@ func decodeProbeBinaryStageJSON(body []byte) (domain.ProbeBinaryStageIntent, boo
 	return intent, true
 }
 
-// parseProbeBinaryStageHeader requires one flat object with exactly the 14
-// canonical key spellings. encoding/json struct binding is not enough: it
+// parseProbeBinaryStageHeader requires one flat object with the 14 required keys and
+// an optional nondefault listen_port, all with canonical spellings. encoding/json struct binding is not enough: it
 // accepts case aliases and keeps the last duplicate, including a duplicate
 // written with escapes. Escapes are not canonical spellings. Nested values are
 // refused at the first delimiter, without walking them.
@@ -212,7 +216,7 @@ func parseProbeBinaryStageHeader(body []byte) (probeBinaryStageHeaderDTO, bool) 
 		seen |= bit
 	}
 	end, err := dec.Token()
-	if err != nil || end != json.Delim('}') || seen != stageBitAll {
+	if err != nil || end != json.Delim('}') || seen&^stageBitListenPort != stageBitAll {
 		return probeBinaryStageHeaderDTO{}, false
 	}
 	if _, err := dec.Token(); err != io.EOF {
@@ -267,9 +271,20 @@ func stageHeaderBit(key string) (uint16, bool) {
 		return stageBitSHA256, true
 	case "size":
 		return stageBitSize, true
+	case "listen_port":
+		return stageBitListenPort, true
 	default:
 		return 0, false
 	}
+}
+
+// customStageListenPort rejects explicit default spellings: default frames omit the key.
+func customStageListenPort(tok json.Token) (int, bool) {
+	var n int64
+	if !takeStageInt64(&n, tok) || n < 1024 || n > 65535 || n == domain.ProbeActivationDefaultPort {
+		return 0, false
+	}
+	return int(n), true
 }
 
 func applyStageHeaderToken(dst *probeBinaryStageHeaderDTO, key string, tok json.Token) bool {
@@ -300,6 +315,10 @@ func applyStageHeaderToken(dst *probeBinaryStageHeaderDTO, key string, tok json.
 		return takeStageInt64(&dst.RequestedBy, tok)
 	case "size":
 		return takeStageInt64(&dst.Size, tok)
+	case "listen_port":
+		port, ok := customStageListenPort(tok)
+		dst.ListenPort = port
+		return ok
 	case "layout_version":
 		var n int64
 		// The value must also fit the platform int.

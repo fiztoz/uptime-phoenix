@@ -79,6 +79,23 @@ func TestVerifyToken_RejectsExpiredSession(t *testing.T) {
 	}
 }
 
+func TestVerifyToken_RejectsSessionWithoutExpiry(t *testing.T) {
+	t.Parallel()
+	a := NewJWTAuthenticator("test-signing-key", 24, nil)
+	raw := jwt.NewWithClaims(jwt.SigningMethodHS256, jwt.MapClaims{
+		"sub":     int64(1),
+		"purpose": "session",
+		"iat":     time.Now().Unix(),
+	})
+	tok, err := raw.SignedString([]byte("test-signing-key"))
+	if err != nil {
+		t.Fatalf("sign: %v", err)
+	}
+	if _, err := a.VerifyToken(context.Background(), tok); err == nil {
+		t.Fatal("VerifyToken accepted a session without an expiry; want error")
+	}
+}
+
 func TestVerifyToken_AcceptsFreshSession(t *testing.T) {
 	t.Parallel()
 	a := NewJWTAuthenticator("test-signing-key", 24, nil)
@@ -92,6 +109,25 @@ func TestVerifyToken_AcceptsFreshSession(t *testing.T) {
 	}
 	if uid != 1 {
 		t.Errorf("user id = %d; want 1", uid)
+	}
+}
+
+func TestVerifySessionToken_ReturnsSignedExpiry(t *testing.T) {
+	t.Parallel()
+	a := NewJWTAuthenticator("test-signing-key", 24, nil)
+	tok, err := a.IssueSession(context.Background(), 7)
+	if err != nil {
+		t.Fatalf("IssueSession: %v", err)
+	}
+	uid, expiresAt, err := a.VerifySessionToken(context.Background(), tok)
+	if err != nil {
+		t.Fatalf("VerifySessionToken: %v", err)
+	}
+	if uid != 7 {
+		t.Errorf("user id = %d; want 7", uid)
+	}
+	if !expiresAt.After(time.Now()) || expiresAt.After(time.Now().Add(24*time.Hour+time.Second)) {
+		t.Errorf("session expiry = %s; want the signed 24h deadline", expiresAt)
 	}
 }
 

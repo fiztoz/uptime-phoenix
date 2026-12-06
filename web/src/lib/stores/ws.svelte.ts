@@ -8,6 +8,8 @@
  */
 import { dashboardInsights } from "#lib/api/insights.js";
 import { monitorGroupsCatalog } from "#lib/api/monitorGroups.js";
+import { api } from "#lib/api/client.js";
+import { websocketURL } from "#lib/ws-url.js";
 import type { Status } from "#lib/monitor-types.js";
 import {
   createProjectionInvalidator,
@@ -18,6 +20,7 @@ import {
   readMonitorSnapshotCache,
   writeMonitorSnapshotCache,
 } from "#lib/monitor-snapshot-cache.js";
+import { shouldApplyHeartbeat } from "#lib/monitor-detail-state.js";
 import { isWsAuthFailure } from "#lib/ws-auth-close.js";
 import {
   applyConditionSnapshotToMap,
@@ -367,12 +370,7 @@ function createWsStore() {
   }
 
   function getWebSocketUrl(): string {
-    if (connectUrl) return connectUrl;
-    const protocol = location.protocol === "https:" ? "wss" : "ws";
-    const base = `${protocol}://${location.host}/ws`;
-    const auth = localStorage.getItem("phoenix_jwt");
-    connectUrl = auth ? `${base}?token=${encodeURIComponent(auth)}` : base;
-    return connectUrl;
+    return websocketURL(location, connectUrl);
   }
 
   /**
@@ -445,9 +443,20 @@ function createWsStore() {
       case "heartbeat": {
         const hb = normalizeHeartbeat(event.payload);
         if (!hb) break;
-        if (noteProjection(hb.monitor_id, hb.projection_version) === "stale") {
-          break;
+        const decision = noteProjection(hb.monitor_id, hb.projection_version);
+        // A late observation can change a historical bucket even though it
+        // cannot replace the current sample. Let chart subscribers reconcile.
+        if (decision !== "stale") {
+          for (const listener of listeners.get("heartbeat") ?? []) listener(hb);
         }
+        if (
+          !shouldApplyHeartbeat(
+            decision,
+            hb.time,
+            heartbeats.get(hb.monitor_id)?.time,
+          )
+        )
+          break;
         appendWsDebugEvent("heartbeat", hb.monitor_id);
         const next = new Map(heartbeats);
         next.set(hb.monitor_id, hb);
@@ -645,9 +654,10 @@ function createWsStore() {
 
   function socketIsLive(): boolean {
     return (
-      ws !== null &&
-      (ws.readyState === WebSocket.OPEN ||
-        ws.readyState === WebSocket.CONNECTING)
+      status === "connecting" ||
+      (ws !== null &&
+        (ws.readyState === WebSocket.OPEN ||
+          ws.readyState === WebSocket.CONNECTING))
     );
   }
 
@@ -719,6 +729,27 @@ function createWsStore() {
     }
   }
 
+  async function openAuthenticatedSocket(
+    wsUrl: string,
+    generation: number,
+  ): Promise<void> {
+    try {
+      // Browsers cannot attach an Authorization header to a WebSocket
+      // handshake. Exchange the existing Bearer-authenticated request for a
+      // short-lived, HttpOnly cookie scoped to /ws, then open the socket.
+      await api.post<void>("/auth/ws-session");
+    } catch {
+      if (generation !== connectGeneration) return;
+      status = "disconnected";
+      lastError = "WebSocket authentication failed";
+      // ApiClient removes rejected sessions and redirects on 401. Retry only
+      // transient failures while the browser still has a session.
+      if (localStorage.getItem("phoenix_jwt")) scheduleReconnect();
+      return;
+    }
+    openSocket(wsUrl, generation);
+  }
+
   function connect(url?: string): void {
     if (url) connectUrl = url;
 
@@ -754,7 +785,7 @@ function createWsStore() {
     // rows when it lands; hydrateMonitorsFromRest also aborts itself once a
     // WS snapshot has won.
     void hydrateMonitorsFromRest();
-    openSocket(wsUrl, generation);
+    void openAuthenticatedSocket(wsUrl, generation);
   }
 
   function disconnect(): void {

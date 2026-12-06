@@ -73,6 +73,25 @@ describe("mergeLiveStatusHistory", () => {
     expect(mergeLiveStatusHistory(history, live, "up")).toBe(history);
   });
 
+  test("an old live transition does not displace a more recent REST snapshot", () => {
+    const latest = row({ id: 9, time: "2026-11-02T04:33:08.000000002Z" });
+    const older = row({
+      id: -1,
+      status: "down",
+      time: "2026-11-02T04:33:08.000000001Z",
+    });
+    const history = [latest];
+    expect(mergeLiveStatusHistory(history, older, latest.status)).toBe(history);
+  });
+
+  test("a corrected live transition keeps the newest status at a tied timestamp", () => {
+    const live = row({ id: -1 });
+    const down = { ...live, status: "down" as const };
+    const changed = mergeLiveStatusHistory([live], down, "up");
+    expect(changed).toEqual([down]);
+    expect(mergeLiveStatusHistory(changed, live, "down")).toEqual([live]);
+  });
+
   test("an empty history is seeded from the live beat", () => {
     const live = row({ id: -1 });
     expect(mergeLiveStatusHistory([], live, null)).toEqual([live]);
@@ -99,6 +118,19 @@ describe("live beats after a failed load (GitHub #193)", () => {
   test("an empty but successful load is still seeded", () => {
     expect(mergeLiveTimeline([], live)).toEqual([live]);
     expect(mergeLiveStatusHistory([], live, null)).toEqual([live]);
+  });
+
+  test("nanosecond checks remain distinct and same-time corrections replace the latest", () => {
+    const first = row({ id: 3, time: "2026-11-02T14:07:37.000000001Z" });
+    const next = row({ id: 0, time: "2026-11-02T14:07:37.000000002Z" });
+    const corrected = { ...next, status: "down" as const, ping: 42 };
+    expect(mergeLiveTimeline([first], next)).toEqual([first, next]);
+    expect(mergeLiveTimeline([first, next], corrected)).toEqual([
+      first,
+      corrected,
+    ]);
+    const unchanged = [first, corrected];
+    expect(mergeLiveTimeline(unchanged, { ...corrected })).toBe(unchanged);
   });
 
   test("a newer live beat extends a loaded timeline", () => {

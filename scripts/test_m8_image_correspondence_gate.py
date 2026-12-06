@@ -126,8 +126,10 @@ class JSONAndNames(unittest.TestCase):
                 gate.safe_name(value)
 
     def test_dockerfile_pins_only(self):
-        original = ("FROM --platform=$BUILDPLATFORM golang:1.26.9-alpine AS go-builder\n"
-                    "RUN echo literal\nFROM gcr.io/distroless/static-debian12:nonroot\nUSER 65532\n")
+        original = ("ARG GO_BASE_IMAGE=golang:1.26.9-alpine\n"
+                    "ARG DISTROLESS_BASE_IMAGE=gcr.io/distroless/static-debian12:nonroot\n"
+                    "FROM --platform=$BUILDPLATFORM ${GO_BASE_IMAGE} AS go-builder\n"
+                    "RUN echo literal\nFROM ${DISTROLESS_BASE_IMAGE}\nUSER 65532\n")
         pins = {"golang:1.26.9-alpine": "sha256:" + "a" * 64,
                 "gcr.io/distroless/static-debian12:nonroot": "sha256:" + "b" * 64}
         rendered = gate.pinned_dockerfile(original, pins)
@@ -144,15 +146,17 @@ class JSONAndNames(unittest.TestCase):
     def test_from_pins_cannot_be_intercepted_by_comments(self):
         original = ("# golang:1.26.9-alpine is the native builder\n"
                     "# gcr.io/distroless/static-debian12:nonroot is the runtime\n"
-                    "FROM --platform=$BUILDPLATFORM golang:1.26.9-alpine AS go-builder\n"
-                    "FROM gcr.io/distroless/static-debian12:nonroot\n")
+                    "ARG GO_BASE_IMAGE=golang:1.26.9-alpine\n"
+                    "ARG DISTROLESS_BASE_IMAGE=gcr.io/distroless/static-debian12:nonroot\n"
+                    "FROM --platform=$BUILDPLATFORM ${GO_BASE_IMAGE} AS go-builder\n"
+                    "FROM ${DISTROLESS_BASE_IMAGE}\n")
         pins = {"golang:1.26.9-alpine": "sha256:" + "a" * 64,
                 "gcr.io/distroless/static-debian12:nonroot": "sha256:" + "b" * 64}
         rendered = gate.pinned_dockerfile(original, pins)
         self.assertEqual(rendered.splitlines()[:2], original.splitlines()[:2])
         for ref, digest in pins.items():
-            self.assertTrue(any(line.startswith("FROM ") and ref + "@" + digest in line
-                                for line in rendered.splitlines()), "actual FROM was not pinned")
+            self.assertTrue(any(line.startswith("ARG ") and ref + "@" + digest in line
+                                for line in rendered.splitlines()), "FROM base default was not pinned")
 
     def test_working_dockerfile_requires_explicit_overlay(self):
         self.assertEqual(gate.choose_dockerfile("same", "same", False), ("same", False))

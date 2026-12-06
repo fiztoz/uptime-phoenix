@@ -61,12 +61,29 @@ func (s *ProbeReplayService) ProcessBatch(ctx context.Context, session domain.Pr
 	if !domain.ValidProbeReplayBatch(session, batch) {
 		return nil, fmt.Errorf("invalid replay framing: %w", domain.ErrValidation)
 	}
-	result, err := s.repo.IngestReplayBatch(ctx, session, batch, s.authorizer)
-	if errors.Is(err, domain.ErrInternal) && ctx.Err() == nil {
-		// A failed/ambiguous write is never an ACK. Read committed storage again;
-		// if it is unavailable, close the session rather than inventing a cursor.
-		cursor, readErr := s.repo.GetCursor(ctx, session.ProbeID, session.StreamID)
-		if readErr != nil || cursor < batch.FirstSeq-1 {
+	writeCtx, cancelWrite := context.WithTimeout(ctx, domain.ReplayWriteTimeout)
+	result, err := s.repo.IngestReplayBatch(writeCtx, session, batch, s.authorizer)
+	writeTimedOut := errors.Is(err, context.DeadlineExceeded) && writeCtx.Err() == context.DeadlineExceeded
+	cancelWrite()
+	if ctx.Err() != nil {
+		return nil, ctx.Err()
+	}
+	if errors.Is(err, domain.ErrInternal) || writeTimedOut {
+		// The write may have committed. Read the durable cursor under this
+		// generation's authority, using the remaining live frame budget.
+		readCtx, cancelRead := context.WithTimeout(ctx, domain.ReplayRecoveryTimeout)
+		cursor, readErr := s.repo.ReadSessionCursor(readCtx, session)
+		if readErr == nil {
+			readErr = readCtx.Err()
+		}
+		cancelRead()
+		if ctx.Err() != nil {
+			return nil, ctx.Err()
+		}
+		if readErr != nil {
+			return nil, readErr
+		}
+		if cursor < batch.FirstSeq-1 {
 			return nil, err
 		}
 		// ErrReplayRetry is also returned when the cursor is still the pre-batch

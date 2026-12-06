@@ -149,7 +149,7 @@ func TestPasskey_RegistrationRoundTrip(t *testing.T) {
 	svc, _, waRepo, userID := newWebAuthnTestService(t)
 	ctx := context.Background()
 
-	options, sessionID, err := svc.BeginPasskeyRegistration(ctx, userID)
+	options, sessionID, err := svc.BeginPasskeyRegistration(ctx, userID, authorizeFactorManagementForTest(t, svc, ""))
 	if err != nil {
 		t.Fatalf("BeginPasskeyRegistration: %v", err)
 	}
@@ -188,7 +188,7 @@ func TestPasskey_Session_SingleUse(t *testing.T) {
 	svc, _, _, userID := newWebAuthnTestService(t)
 	ctx := context.Background()
 
-	_, sessionID, err := svc.BeginPasskeyRegistration(ctx, userID)
+	_, sessionID, err := svc.BeginPasskeyRegistration(ctx, userID, authorizeFactorManagementForTest(t, svc, ""))
 	if err != nil {
 		t.Fatalf("begin: %v", err)
 	}
@@ -253,6 +253,48 @@ func TestPasskey_LoginRoundTrip_UpdatesSignCount(t *testing.T) {
 	}
 }
 
+func TestPasskey_FactorManagementProofIsPurposeBoundAndSingleUse(t *testing.T) {
+	svc, wa, waRepo, userID := newWebAuthnTestService(t)
+	ctx := context.Background()
+	seed := &domain.WebAuthnCredential{
+		UserID:       userID,
+		CredentialID: []byte{0xaa, 0xbb, 0xcc},
+		PublicKey:    []byte{0x01, 0x02},
+		SignCount:    5,
+	}
+	if err := waRepo.Create(ctx, seed); err != nil {
+		t.Fatal(err)
+	}
+	wa.cred = &domain.WebAuthnCredential{CredentialID: seed.CredentialID, SignCount: 6}
+
+	_, loginSession, err := svc.BeginPasskeyLogin(ctx, "alice")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := svc.FinishFactorManagementPasskey(ctx, userID, loginSession, []byte(`{}`)); !errors.Is(err, ErrFactorManagementProofInvalid) {
+		t.Fatalf("login challenge used for factor management = %v; want proof rejection", err)
+	}
+
+	_, proofSession, err := svc.BeginFactorManagementPasskey(ctx, userID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ticket, err := svc.FinishFactorManagementPasskey(ctx, userID, proofSession, []byte(`{}`))
+	if err != nil || ticket == "" {
+		t.Fatalf("passkey factor proof failed (empty=%t): %v", ticket == "", err)
+	}
+	_, registrationSession, err := svc.BeginPasskeyRegistration(ctx, userID, ticket)
+	if err != nil {
+		t.Fatalf("authorized registration begin: %v", err)
+	}
+	if _, _, err := svc.BeginPasskeyRegistration(ctx, userID, ticket); !errors.Is(err, ErrFactorManagementAuthorization) {
+		t.Fatalf("replayed registration ticket = %v; want authorization rejection", err)
+	}
+	if _, err := svc.FinishPasskeyRegistration(ctx, userID, registrationSession, "new key", []byte(`{}`)); err != nil {
+		t.Fatalf("finish authorized registration: %v", err)
+	}
+}
+
 func TestPasskey_BeginLogin_NoCredentials(t *testing.T) {
 	svc, _, _, _ := newWebAuthnTestService(t)
 	_, _, err := svc.BeginPasskeyLogin(context.Background(), "alice")
@@ -275,7 +317,7 @@ func TestPasskey_NotConfigured(t *testing.T) {
 	ctx := context.Background()
 	u, _ := svc.Register(ctx, "bob", "supersecret")
 
-	if _, _, err := svc.BeginPasskeyRegistration(ctx, u.ID); !errors.Is(err, ErrWebAuthnNotConfigured) {
+	if _, _, err := svc.BeginPasskeyRegistration(ctx, u.ID, ""); !errors.Is(err, ErrWebAuthnNotConfigured) {
 		t.Errorf("BeginPasskeyRegistration err = %v; want ErrWebAuthnNotConfigured", err)
 	}
 	if _, _, err := svc.BeginPasskeyLogin(ctx, "bob"); !errors.Is(err, ErrWebAuthnNotConfigured) {
@@ -287,7 +329,7 @@ func TestPasskey_ListAndDelete(t *testing.T) {
 	svc, _, _, userID := newWebAuthnTestService(t)
 	ctx := context.Background()
 
-	_, sessionID, err := svc.BeginPasskeyRegistration(ctx, userID)
+	_, sessionID, err := svc.BeginPasskeyRegistration(ctx, userID, authorizeFactorManagementForTest(t, svc, ""))
 	if err != nil {
 		t.Fatalf("begin: %v", err)
 	}
@@ -301,7 +343,14 @@ func TestPasskey_ListAndDelete(t *testing.T) {
 		t.Fatalf("ListPasskeys = %v, len %d; want 1", err, len(list))
 	}
 
-	if err := svc.DeletePasskey(ctx, userID, cred.ID); err != nil {
+	if err := svc.DeletePasskey(ctx, userID, cred.ID, ""); !errors.Is(err, ErrFactorManagementAuthorization) {
+		t.Fatalf("session-only DeletePasskey = %v; want ErrFactorManagementAuthorization", err)
+	}
+	if list, err := svc.ListPasskeys(ctx, userID); err != nil || len(list) != 1 {
+		t.Fatalf("unauthorized delete changed passkeys: len=%d err=%v", len(list), err)
+	}
+
+	if err := svc.DeletePasskey(ctx, userID, cred.ID, authorizeFactorManagementForTest(t, svc, "")); err != nil {
 		t.Fatalf("DeletePasskey: %v", err)
 	}
 	list, _ = svc.ListPasskeys(ctx, userID)
@@ -310,7 +359,7 @@ func TestPasskey_ListAndDelete(t *testing.T) {
 	}
 
 	// Deleting another user's (or missing) credential is a not-found.
-	if err := svc.DeletePasskey(ctx, userID, 9999); !errors.Is(err, ErrWebAuthnNotConfigured) && err == nil {
+	if err := svc.DeletePasskey(ctx, userID, 9999, authorizeFactorManagementForTest(t, svc, "")); !errors.Is(err, ErrWebAuthnNotConfigured) && err == nil {
 		t.Error("expected error deleting missing credential")
 	}
 }

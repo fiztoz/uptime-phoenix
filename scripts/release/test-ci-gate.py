@@ -27,9 +27,9 @@ import subprocess
 import tempfile
 import textwrap
 
-REQUIRED_JOBS = ["backend", "frontend", "e2e", "mariadb-contract", "helm", "docker", "actionlint",
+REQUIRED_JOBS = ["ci-scope", "backend", "frontend", "e2e", "mariadb-contract", "helm", "docker", "actionlint",
                  "repository-race-0", "repository-race-1", "repository-race-2", "repository-race-3",
-                 "repository-race-4"]
+                 "repository-race-4", "repository-race-5"]
 PUBLISH_JOBS = ["publish_aio", "publish_split", "publish_probe", "publish_chart", "create_release"]
 GATE_STEP = "      - name: Require successful CI for the exact release commit"
 BIND_ACTION = "uses: ./.github/actions/bind-release-ref"
@@ -135,6 +135,14 @@ def structural_checks(root: Path):
     create_if = "\n".join(job_block(lines, "create_release"))
     if "needs.ci_gate.result == 'success'" not in create_if:
         raise SystemExit("create_release must require needs.ci_gate.result == 'success'")
+
+    chart_job = "\n".join(job_block(lines, "publish_chart"))
+    for predicate in ("!cancelled()", "needs.dry_run.result == 'success'", "needs.ci_gate.result == 'success'"):
+        if predicate not in chart_job:
+            raise SystemExit("chart push must tolerate skipped ancestors only after BOTH gates pass")
+    for group in ("aio", "split", "probe", "chart"):
+        if f"needs.dry_run.outputs.build_{group} == '1' && needs.publish_{group}.result == 'success'" not in create_if:
+            raise SystemExit("a skipped selected group must block create-release: " + group)
 
     # The gate's required-job list must track the CI workflow's real jobs.
     workflow = "\n".join(lines)
@@ -279,7 +287,7 @@ def main():
         gate.write_text(gate_script + "\n")
 
         def run(name, runs, jobs_by_run, expect_pass, publish="1", curl_fail="0",
-                expected_sha=None):
+                expected_sha=None, chart_only="0"):
             fixture_dir = temporary / (name + "-fixtures")
             fixture_dir.mkdir()
             fixture(runs=runs, jobs_by_run=jobs_by_run, directory=fixture_dir)
@@ -287,7 +295,7 @@ def main():
             result = subprocess.run(
                 ["bash", str(gate)], cwd=repo, text=True, capture_output=True, timeout=30,
                 env={**os.environ, "PATH": str(fake_bin) + os.pathsep + os.environ["PATH"],
-                     "PUBLISH": publish, "TAG_NAME": "v9.9.9",
+                     "PUBLISH": publish, "TAG_NAME": "v9.9.9", "CHART_ONLY_TAG": chart_only,
                      "EXPECTED_SHA": release_sha if expected_sha is None else expected_sha,
                      "GITHUB_REPOSITORY": "fixture/repo", "GITHUB_TOKEN": "dummy-token",
                      "GITHUB_API_URL": "http://api.fixture.invalid",
@@ -320,6 +328,19 @@ def main():
         run("all-green-exact-sha",
             [{"id": 101, "head_sha": release_sha, "status": "completed", "conclusion": "success"}],
             {101: all_green()}, expect_pass=True)
+
+        push = {"id": 101, "head_sha": release_sha, "status": "completed", "conclusion": "success",
+                "event": "push", "head_branch": "main"}
+        chart_jobs = jobs_for({k: "success" for k in ("ci-scope", "actionlint", "helm")})
+        proof = {"name": "Chart-only install and upgrade", "status": "completed", "conclusion": "success"}
+        chart_jobs[-1]["steps"] = [proof]
+        run("chart-exact-main-smoke", [push], {101: chart_jobs}, True, chart_only="1")
+        run("app-cannot-use-chart-smoke", [push], {101: chart_jobs}, False)
+        run("pr-cannot-attest-chart-release", [{**push, "event": "pull_request"}], {101: chart_jobs}, False, chart_only="1")
+        run("chart-proof-wrong-sha", [{**push, "head_sha": ancestor_sha}], {101: chart_jobs}, False, chart_only="1")
+        for outcome in ("skipped", "failure", "cancelled", None):
+            chart_jobs[-1]["steps"] = [{**proof, "conclusion": outcome}]
+            run(f"chart-smoke-{outcome}-blocks", [push], {101: chart_jobs}, False, chart_only="1")
 
         run("missing-ci-run-fails", [], {}, expect_pass=False)
 

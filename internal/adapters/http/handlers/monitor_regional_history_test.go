@@ -186,13 +186,12 @@ func TestMonitorRegionalHistoryTimestampTies(t *testing.T) {
 
 func TestMonitorRegionalHistoryChart(t *testing.T) {
 	base := time.Date(2026, 9, 15, 10, 0, 0, 0, time.UTC)
-	observations := []domain.RegionalObservation{
-		{ID: 1, MonitorID: 42, ProbeID: "local", Status: domain.StatusUp, Ping: 10, ObservedAt: base, ReceivedAt: base, AssignmentGeneration: 1, ConfigRevision: 1},
-		{ID: 2, MonitorID: 42, ProbeID: "local", Status: domain.StatusUp, Ping: 20, ObservedAt: base.Add(time.Second), ReceivedAt: base.Add(time.Second), AssignmentGeneration: 1, ConfigRevision: 1},
-		{ID: 3, MonitorID: 42, ProbeID: "local", Status: domain.StatusDown, Ping: 0, ObservedAt: base.Add(30 * time.Minute), ReceivedAt: base.Add(30 * time.Minute), AssignmentGeneration: 1, ConfigRevision: 1},
-		{ID: 4, MonitorID: 42, ProbeID: "local", Status: domain.StatusUnknown, Ping: 0, ObservedAt: base.Add(45 * time.Minute), ReceivedAt: base.Add(45 * time.Minute), AssignmentGeneration: 1, ConfigRevision: 1},
-	}
-	h := NewMonitorRegionalHandlers(&regionalReadFake{observations: observations}, true)
+	fake := &regionalReadFake{chart: services.ChartData{
+		Buckets:           []services.ChartBucket{{Time: base, Min: 10, Avg: 15, Max: 20}},
+		DowntimeIntervals: []services.DowntimeInterval{{Start: base, End: base}},
+		UnknownIntervals:  []services.DowntimeInterval{{Start: base.Add(time.Hour), End: base.Add(time.Hour)}},
+	}}
+	h := NewMonitorRegionalHandlers(fake, true)
 	rec := regionalHistoryRequest(h, historyChartHandler, "/api/monitors/42/probes/local/heartbeats/chart?hours=2", "42", "local", 1)
 	if rec.Code != 200 {
 		t.Fatalf("%d %s", rec.Code, rec.Body.String())
@@ -213,30 +212,6 @@ func TestMonitorRegionalHistoryChart(t *testing.T) {
 	}
 	if len(chart.DowntimeIntervals) != 1 || len(chart.UnknownIntervals) != 1 {
 		t.Fatalf("UNKNOWN must stay visible as an interval: %s", rec.Body.String())
-	}
-}
-
-func TestMonitorRegionalHistoryChartTimestampTieAtCap(t *testing.T) {
-	at := time.Date(2026, 10, 6, 12, 0, 0, 0, time.UTC)
-	observations := make([]domain.RegionalObservation, 2001)
-	for i := range observations {
-		observations[i] = domain.RegionalObservation{
-			ID: int64(i + 1), ObservedAt: at, Status: domain.StatusUp, Ping: i + 1,
-		}
-	}
-	h := NewMonitorRegionalHandlers(&regionalReadFake{observations: observations}, true)
-	rec := regionalHistoryRequest(h, historyChartHandler, "/api/monitors/42/probes/local/heartbeats/chart", "42", "local", 1)
-	if rec.Code != http.StatusOK {
-		t.Fatalf("chart: %d %s", rec.Code, rec.Body.String())
-	}
-	var chart chartDataView
-	if err := json.Unmarshal(rec.Body.Bytes(), &chart); err != nil {
-		t.Fatal(err)
-	}
-	// The 2000-row chart cap must discard ID 1, retaining the newest tied
-	// sample (ID 2001). Ping identifies each sample in the aggregate.
-	if len(chart.Buckets) != 1 || chart.Buckets[0].Min != 2 || chart.Buckets[0].Max != 2001 {
-		t.Fatalf("chart selected older tied samples: %+v", chart.Buckets)
 	}
 }
 

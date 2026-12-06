@@ -284,6 +284,13 @@ func (r *ProbeActivationRunner) Run(ctx context.Context, expected domain.ProbeAc
 		// a defensive copy of the acknowledged reservation receipt. The port
 		// returns only after all work for this invocation has joined.
 		outcome, facts, execErr := r.executor.ApplyStep(actionCtx, *probeActivationRunnerCopy(reserved), spec.Kind)
+		// Only this exact, pre-send report is a known refusal with a more
+		// specific parent diagnosis. Other errors remain uncertain.
+		readinessFailure := spec.Kind == domain.ProbeActivationEnrollment && execErr == ports.ErrProbeEndpointNotReady &&
+			outcome.Valid() && outcome.State == domain.ProbeInstallResourceNotStarted && facts == (domain.ProbeActivationFacts{})
+		if readinessFailure {
+			execErr = nil
+		}
 		report, reportFacts := probeActivationRunnerReport(spec.Kind, outcome, facts, execErr)
 
 		// Persist the joined report on its own independent bounded context so
@@ -327,6 +334,9 @@ func (r *ProbeActivationRunner) Run(ctx context.Context, expected domain.ProbeAc
 				return last, got.err
 			}
 			reason, cause := probeActivationStopNotStarted, error(nil)
+			if readinessFailure {
+				cause = ports.ErrProbeEndpointNotReady
+			}
 			if got.stop != probeActivationStopNone {
 				reason, cause = got.stop, got.err
 			}
@@ -424,8 +434,12 @@ func (r *ProbeActivationRunner) closeOut(
 		cause = err
 	}
 	if reason == probeActivationStopNotStarted && !interrupted {
+		code := "not_started"
+		if cause == ports.ErrProbeEndpointNotReady {
+			code = "runtime_unverified"
+		}
 		finished, err := r.finishDetached(runCtx, expected, ownerID,
-			domain.ProbeInstallOutcome{State: domain.ProbeInstallFailed, ErrorCode: "not_started"})
+			domain.ProbeInstallOutcome{State: domain.ProbeInstallFailed, ErrorCode: code})
 		if err != nil {
 			return last, err
 		}

@@ -95,7 +95,7 @@ helm upgrade uptime-phoenix ./charts/uptime-phoenix
 | `extensions` | list | `[]` | Optional iframe plugins. Empty = no extra Deployments, catalogue is `[]` |
 | `extensions[].id` | string | — | DNS-1123 label (required) |
 | `extensions[].title` | string | — | Sidebar label (required) |
-| `extensions[].path` | string | — | Ingress path + iframe `src`; must start with `/` and must not collide with Phoenix routes |
+| `extensions[].path` | string | — | Clean same-origin Ingress path + iframe `src`; must start with one `/`, contain no query or fragment, and not collide with Phoenix routes |
 | `extensions[].image` | string | — | Operator-supplied plugin image (required) |
 | `extensions[].pullPolicy` | string | `IfNotPresent` | Image pull policy |
 | `extensions[].port` | int | `80` | Container / Service port |
@@ -105,9 +105,8 @@ helm upgrade uptime-phoenix ./charts/uptime-phoenix
 | `extensions[].envFromSecret` | string | `""` | Optional Secret; all keys injected as env |
 | `extensions[].database.secretName` | string | `""` | Optional Secret mounted as `DATABASE_DSN` (never Phoenix's `DB_DSN`) |
 | `extensions[].database.secretKey` | string | `dsn` | Key within `database.secretName` |
-| `extensions[].uiToken` | string | `""` | Optional. Sets `UI_TOKEN` on the extension pod (via the managed Secret) and makes Phoenix's gated `/api/extensions/:id/frame` redirect hand it to the browser as `ui_token=…` — one value configures both sides. Never returned by `GET /api/extensions` |
 
-Env vars exposed to container: `DB_ENGINE`, `DB_DSN`, `JWT_SECRET` (auto-generated for Helm CLI, supplied by `secret.jwt`, or read from `secret.existingSecret`), `JWT_EXPIRE_HOURS`, `TOTP_ISSUER`, `HOST`, `PORT`, `LOG_LEVEL`, `PHOENIX_EXTENSIONS` (JSON catalogue of `{id,title,path}` plus any `uiToken`, sourced from the managed Secret), and optional `REDIS_URL`. `DB_DSN` is read from the chart-managed Secret's `db-dsn` key, **not** a ConfigMap; chart upgrades remove the old ConfigMap field. Protect the GitOps values and Helm release records too: a Secret reference in the Pod does not erase credentials supplied as inline values upstream.
+Env vars exposed to container: `DB_ENGINE`, `DB_DSN`, `JWT_SECRET` (auto-generated for Helm CLI, supplied by `secret.jwt`, or read from `secret.existingSecret`), `JWT_EXPIRE_HOURS`, `TOTP_ISSUER`, `HOST`, `PORT`, `LOG_LEVEL`, `PHOENIX_EXTENSIONS` (JSON catalogue of `{id,title,path,icon}`, sourced from the managed Secret), and optional `REDIS_URL`. `DB_DSN` is read from the chart-managed Secret's `db-dsn` key, **not** a ConfigMap; chart upgrades remove the old ConfigMap field. Protect the GitOps values and Helm release records too: a Secret reference in the Pod does not erase credentials supplied as inline values upstream.
 
 ## Usage Examples
 
@@ -147,8 +146,14 @@ What you get:
   `utf8mb4_unicode_ci`, `--default-time-zone=+00:00` (AGENTS.md rule 6 —
   `heartbeats.time` is a second-precision TIMESTAMP and Phoenix stores UTC
   wall-clock), `--skip-name-resolve`, and `--max-connections`.
+- `mariadb.config.innodbBufferPoolSize` (default `256M`) is passed as
+  `--innodb-buffer-pool-size`. That is above MariaDB's 128 MiB engine default
+  but is not 50–60 % of a typical hub's RAM. If you raise the pool above
+  `256M`, also raise `mariadb.resources.limits.memory` above the default
+  `1Gi`, or the MariaDB Pod will be killed. See
+  [Hub and MariaDB sizing](../../docs/reference/sizing.md).
 - `healthcheck.sh --connect --innodb_initialized` for readiness and a
-  `startupProbe` that covers cold start (datadir init + 34 migrations).
+  `startupProbe` that covers cold start (datadir init + 94 migrations).
 - Every Phoenix Pod (all-in-one, api, worker) gates on an **authenticated**
   `SELECT 1` against the database before starting — see the caveat below.
 
@@ -325,13 +330,12 @@ per-user **View extensions** capability (`Settings → Users → Access`; admins
 see extensions). The iframe launches through `GET /api/extensions/:id/frame`
 (same gates), which redirects into the plugin path.
 
-For token-guarded plugins set `extensions[].uiToken` once: the chart injects it as
-`UI_TOKEN` into the extension pod (via the managed Secret) **and** into Phoenix's
-catalogue, so the `/frame` redirect hands it over once as `ui_token=…` and the
-plugin exchanges it for a session cookie. Note the boundary: the plugin's direct
-Ingress path is served by its own Deployment, not proxied through Phoenix, so a
-plugin that needs to stay private must enforce its own authentication (`UI_TOKEN`
-being exactly that).
+Phoenix never puts an extension credential in the `/frame` redirect. The retired
+`extensions[].uiToken` field is rejected because a durable shared secret in a
+browser-visible URL can be retained after Phoenix access is revoked. The plugin's
+direct Ingress path is served by its own Deployment, not proxied through Phoenix,
+so private plugins must enforce their own user-aware authentication and
+authorization at that path.
 
 The plugin **image is operator-supplied**. This chart does not ship plugin
 images, does not run `CREATE USER` / SQL, and does not mount Phoenix's `DB_DSN`.
@@ -394,6 +398,93 @@ helm upgrade uptime-phoenix ./charts/uptime-phoenix --reuse-values \
   `docs/multi-region/M2_OPERATOR_GUIDE.md` and
   `docs/multi-region/M4_DEPLOYMENT_COMPAT.md`. The same assertions run in
   `make helm-validate` (`scripts/helm-probes-check.sh`).
+
+#### Prepare a public Linux x86_64 probe over SSH (optional)
+
+**Use a chart revision containing this feature. The already published chart 0.6.4
+does not implement it.** Keep your working Helm values; add
+[`values-probe-ssh-public-amd64.yaml`](values-probe-ssh-public-amd64.yaml) as
+the **last** values file (in Argo CD: `spec.source.helm.valueFiles`, relative
+to the chart). Chart **0.6.9** defaults to the verified **v0.6.8 Linux amd64** helper
+and probe pins; omit the `release` block unless overriding both artifacts.
+You do not need a PVC or another Secret for artifacts.
+
+1. In the release namespace, keep the original `phx-probe-key` /
+   `installation-key`. Supply a separate existing `phx-probe-stage` Secret with
+   `stage.key` (exactly 32 raw bytes). The chart never creates or rotates either.
+   Back them up securely; do not paste key material into values.
+2. Remove manual probe installer / policy entries from `config.env`. Do **not**
+   set `PROBE_ENDPOINT_POLICY_FILE`: the public-only default is intentional.
+   Permit API Pod HTTPS egress to GitHub Releases (including release-asset
+   redirects), API → target SSH (normally TCP 22) and hub → target probe listener
+   (normally TCP 8443). If using egress NetworkPolicies, add destination-specific
+   allows; this overlay does not broaden them.
+3. Render with your real base values followed by the overlay, review the diff,
+   then sync. API/all Pods privately copy the stage key to tmpfs and download
+   the two pinned release files into a per-Pod emptyDir (~96 MiB for this profile).
+   Allow for that ephemeral storage on **each** API replica. Failure of HTTPS,
+   size or SHA-256 verification stops the init container; a Pod will not
+   start an API with unverified files. The app mounts both directories read-only. Workers receive only the
+   installation key; they never mount the signer or run the downloader.
+4. With **chart 0.6.7 and app 0.6.7 or later**, wait for the API rollout to be
+   Ready, then open **Probes → Set up probe**. The init container
+   writes `setup-profile.json` only after verifying both downloads. The hub
+   reads it from the read-only artifact mount, so the operator sees the actual
+   versions and architecture and never types hashes or byte counts. Verify the
+   SSH host fingerprint out of band on a trusted console, use a dedicated
+   deployment key, then follow **Prepare host → Install runtime → Activate and enroll**.
+   Use **Host already prepared** to skip the password step, or **Resume an install**
+   with an operation ID to read an existing receipt without submitting it again.
+   Activation creates the registration; do not create one separately.
+
+   The published chart 0.6.5 and app 0.6.4 do not include this guided flow. Their
+   independent pinned admin APIs remain supported. Skip the incomplete chart
+   0.6.6 release: its matching application images were not published. See the
+   [bootstrap contract](../../docs/multi-region/M8_HOST_BOOTSTRAP.md).
+
+**Custom listen port.** With chart **0.6.9** and app **0.6.8**, Linux amd64
+installs need no release overrides. If you pinned `probes.sshInstall.release`
+to 0.6.4 in your own values, remove that override to inherit the defaults.
+For a different **remote** architecture or an explicit version override, set
+both `helper.{sha256,bytes}` and `probe.{sha256,bytes}` from the corresponding
+published assets (example for 0.6.8, Linux amd64):
+
+```sh
+gh release view v0.6.8 --repo fiztoz/uptime-phoenix --json assets \
+  --jq '.assets[] | select(.name == "phoenix-probe-admin_0.6.8_linux_amd64" or .name == "uptime-phoenix-probe_0.6.8_linux_amd64") | [.name, .size, .digest] | @tsv'
+```
+
+Use the 64 hex characters after `sha256:`. Wait for the API rollout, then use
+**Prepare host** to install the matching helper before choosing the listen port.
+An old helper rejects the custom-port request. Allow the hub to connect to that
+port; upgrading the chart alone does not change an existing VM's listener.
+
+Turning off `probes.sshInstall.enabled` removes installer wiring on rollout;
+leave `probes.enabled` on to keep existing probe connections. Nothing uninstalls
+a remote host. Private endpoint policy is outside this public profile.
+
+#### Docker installation (opt-in)
+
+In **Probes → Set up probe → Installation method**,
+choose **Systemd service** (default) or **Docker container**. The hub never pulls
+a mutable image or asks the browser for a digest. To enable Docker, set
+`probes.sshInstall.dockerArtifactClaim` to an **existing**, readable PVC in the
+same namespace. At the volume root, stage both:
+
+- `uptime-phoenix-probe_<release.version>_oci/blobs/sha256/`, containing the
+  pinned index blob and its manifest, config and layers for the remote Linux
+  architecture; see the [Docker install contract](../../docs/multi-region/M8_DOCKER_INSTALL.md).
+- `setup-docker.json`, a JSON object with `repository` (fully qualified,
+  without a tag), `index_sha256` (64 lowercase hex digits from the trusted
+  release), and `index_size` (exact positive integer byte count). Version and
+  architecture come from the same staged setup profile as the helper.
+
+The API pod mounts these inputs read-only. A rollout loads and verifies the image
+before advertising it; install verifies it again. A configured but invalid Docker
+profile fails startup rather than silently switching to systemd. The remote host needs Docker
+Engine running and the configured host port reachable from the hub. Without the
+optional profile, Docker is shown as unavailable and systemd still works. This
+choice installs a new container; it does not replace or upgrade a running one.
 
 ### Application data claims when upgrading split deployments
 

@@ -51,12 +51,15 @@ type RouterOptions struct {
 	// ProbeActivations takes a resources_ready install to an enrolled probe.
 	// Nil keeps the authenticated routes registered with typed unavailability.
 	ProbeActivations *handlers.ProbeActivationHandlers
+	ProbeUpgrades    *handlers.ProbeUpgradeHandlers
+	ProbeFileChecks  *handlers.ProbeFileCheckHandlers
 	// ProbeCleanups removes an install operation's host resources.
 	ProbeCleanups *handlers.ProbeCleanupHandlers
 	// ProbeHostBootstraps is the one-time SSH-password host preparation for
 	// the restricted-key installer. Nil keeps the authenticated route
 	// registered with typed unavailability.
 	ProbeHostBootstraps *handlers.ProbeHostBootstrapHandlers
+	ProbeSetup          *handlers.ProbeSetupHandlers
 	// TrustedProxyCIDRs is an explicit allow-list of forwarding proxies.
 	// Empty trusts only the socket peer. Invalid or catch-all prefixes fail
 	// closed to direct extraction; bootstrap rejects them before startup.
@@ -188,9 +191,13 @@ func NewRouter(
 	if authSvc != nil {
 		protectedGroup := e.Group("/api/auth", middleware.AuthMiddleware(authSvc))
 		protectedGroup.GET("/me", authHandlers.Me)
+		protectedGroup.POST("/ws-session", authHandlers.WebSocketSession)
 		protectedGroup.POST("/setup-2fa", authHandlers.Setup2FA)
 		protectedGroup.POST("/enable-2fa", authHandlers.Enable2FA)
 		protectedGroup.POST("/disable-2fa", authHandlers.Disable2FA)
+		protectedGroup.POST("/factor-management/authorize", authHandlers.AuthorizeFactorManagementPassword, signInLimit)
+		protectedGroup.POST("/factor-management/webauthn/begin", authHandlers.FactorManagementPasskeyBegin, authBeginLimit)
+		protectedGroup.POST("/factor-management/webauthn/finish", authHandlers.FactorManagementPasskeyFinish, signInLimit)
 		// Passkey (WebAuthn) registration + management (needs a session).
 		protectedGroup.POST("/webauthn/register/begin", authHandlers.WebAuthnRegisterBegin)
 		protectedGroup.POST("/webauthn/register/finish", authHandlers.WebAuthnRegisterFinish)
@@ -274,6 +281,13 @@ func NewRouter(
 		preflightGroup.GET("/:operation_id", preflights.Observe)
 		preflightGroup.POST("/:operation_id/cancel", preflights.Cancel)
 
+		setup := opts.ProbeSetup
+		if setup == nil {
+			setup = handlers.NewProbeSetupHandlers(nil)
+		}
+		e.GET("/api/probe-setup/profile", setup.Profile,
+			middleware.SessionOrAPIKey(authSvc, apiKeyRepo, "write"), requireAdmin)
+
 		installs := opts.ProbeInstalls
 		if installs == nil {
 			installs = handlers.NewProbeInstallHandlers(nil, false)
@@ -290,6 +304,15 @@ func NewRouter(
 		installGroup.POST("/:operation_id/activate", activations.Submit)
 		installGroup.GET("/:operation_id/activation", activations.Observe)
 		installGroup.POST("/:operation_id/activation/cancel", activations.Cancel)
+		upgrades := opts.ProbeUpgrades
+		if upgrades == nil {
+			upgrades = handlers.NewProbeUpgradeHandlers(nil)
+		}
+		probeGroup.POST("/:probe_id/upgrade", upgrades.Submit)
+		probeGroup.GET("/:probe_id/upgrades/:upgrade_id", upgrades.Observe)
+		checks := opts.ProbeFileChecks
+		installGroup.POST("/:operation_id/check-files", checks.Check)
+		probeGroup.POST("/:probe_id/check-files", checks.Check)
 		cleanups := opts.ProbeCleanups
 		if cleanups == nil {
 			cleanups = handlers.NewProbeCleanupHandlers(nil, false)
@@ -323,9 +346,9 @@ func NewRouter(
 	// K8s extensions catalog. Admins always have access; non-admins need the
 	// view_extensions capability. Empty or unset PHOENIX_EXTENSIONS is []. This
 	// gates Phoenix discovery/launching; the :id/frame redirect is the launch
-	// point the iframe uses (and the only surface that releases an entry's
-	// launch credential). The extension's direct Ingress path must enforce its
-	// own authorization.
+	// point the iframe uses. Phoenix never places an extension credential in
+	// that redirect; the extension's direct Ingress path must enforce its own
+	// authorization.
 	if extensionHandlers != nil && authSvc != nil {
 		e.GET("/api/extensions", extensionHandlers.List, middleware.AuthMiddleware(authSvc), middleware.IssueSessionCookieOnBearer, requireExtensions)
 		e.GET("/api/extensions/:id/frame", extensionHandlers.Frame, middleware.BearerOrSessionCookie(authSvc), requireExtensions)
@@ -529,9 +552,9 @@ func NewRouter(
 		mtGroup.GET("", tagHandlers.ListForMonitor)
 	}
 
-	// Top-level incidents (protected).
+	// Top-level incidents are install-wide and therefore admin-only.
 	if statusPageHandlers != nil && authSvc != nil {
-		e.GET("/api/incidents", statusPageHandlers.ListAllIncidents, middleware.AuthMiddleware(authSvc))
+		e.GET("/api/incidents", statusPageHandlers.ListAllIncidents, middleware.AuthMiddleware(authSvc), requireAdmin)
 	}
 
 	// F2.2 alert lifecycle. List/get/ack are session-scoped (view RBAC in handler).
@@ -562,9 +585,9 @@ func NewRouter(
 		escGroup.GET("/:id", escalationHandlers.Get)
 		escGroup.PUT("/:id", escalationHandlers.Update)
 		escGroup.DELETE("/:id", escalationHandlers.Delete)
-		// Reverse listing (policy → monitors/groups). Same gate as List — a
-		// notification manager may see who is assigned. Writes stay admin-only
-		// on the monitor/group assignment routes below.
+		// Reverse listing (policy → monitors/groups). Same gate as List, with
+		// entity references projected through the caller's monitor/group visibility.
+		// Writes stay admin-only on the assignment routes below.
 		escGroup.GET("/:id/assignments", escalationHandlers.ListAssignments)
 
 		monEscGroup := e.Group("/api/monitors/:id/escalation-policy",
@@ -662,16 +685,16 @@ func NewRouter(
 	}
 
 	// Prometheus metrics (protected by API key middleware).
-	if metricsExporter != nil && apiKeyRepo != nil {
-		m := middleware.APIKeyMiddleware(apiKeyRepo)
+	if metricsExporter != nil && authSvc != nil && apiKeyRepo != nil {
+		m := middleware.APIKeyMiddleware(authSvc, apiKeyRepo)
 		h, _ := metricsExporter.Handler()
 		if hh, ok := h.(http.Handler); ok {
 			e.GET("/metrics", echo.WrapHandler(hh), m)
 		}
 	}
 
-	// WebSocket upgrade endpoint.
-	// Auth is handled inside the WS handler via query param token.
+	// WebSocket upgrade endpoint. The handler authenticates the short-lived,
+	// /ws-scoped HttpOnly cookie issued by POST /api/auth/ws-session.
 	if wsHandlers != nil {
 		e.GET("/ws", wsHandlers.HandleWS)
 	}

@@ -192,19 +192,26 @@ func (s *AccessService) CanCreateMonitors(ctx context.Context, userID int64) (bo
 	return u.IsAdmin || u.CanCreateMonitors, nil
 }
 
-// adminOnlyMonitorTypes are monitor types only admins may create, clone or
-// reconfigure. A docker monitor talks to a Docker daemon (the local socket or a
-// configured docker_daemon address), which is host-level access rather than
-// an ordinary network check. A database monitor connects through six
-// different engine drivers whose dialers the outbound guard does not cover
-// (see internal/adapters/netguard), so a restricted owner could otherwise
-// reach any internal database.
+// adminOnlyMonitorTypes are monitor types only admins may create, clone,
+// reconfigure, reactivate or execute. A docker monitor talks to a Docker daemon
+// (the local socket or a configured docker_daemon address), which is host-level
+// access rather than an ordinary network check. A database monitor connects
+// through six different engine drivers whose dialers the outbound guard does
+// not cover (see internal/adapters/netguard), so a restricted owner could
+// otherwise reach any internal database.
 var adminOnlyMonitorTypes = map[string]bool{"docker": true, "database": true}
 
-// CanUseMonitorType reports whether the user may create, clone or reconfigure
-// a monitor of the given type. Admins may use every type.
+// IsAdminOnlyMonitorType reports whether current administrator authority is
+// required to use the monitor type. Callers use this to avoid user and monitor
+// lookups for ordinary guarded monitor types.
+func IsAdminOnlyMonitorType(monitorType string) bool {
+	return adminOnlyMonitorTypes[monitorType]
+}
+
+// CanUseMonitorType reports whether the user may create, clone, reconfigure,
+// reactivate or execute a monitor of the given type. Admins may use every type.
 func (s *AccessService) CanUseMonitorType(ctx context.Context, userID int64, monitorType string) (bool, error) {
-	if !adminOnlyMonitorTypes[monitorType] {
+	if !IsAdminOnlyMonitorType(monitorType) {
 		return true, nil
 	}
 	return s.IsAdmin(ctx, userID)
@@ -476,11 +483,17 @@ func (s *AccessService) user(ctx context.Context, userID int64) (*domain.User, e
 		return nil, fmt.Errorf("access service: %w: no such user", domain.ErrNotFound)
 	}
 	if cached := s.cachedUser(userID); cached != nil {
+		if !cached.Active {
+			return nil, fmt.Errorf("access service: %w: inactive user", domain.ErrNotFound)
+		}
 		return cached, nil
 	}
 	u, err := s.users.GetByID(ctx, userID)
 	if err != nil {
 		return nil, fmt.Errorf("access service: load user %d: %w", userID, err)
+	}
+	if u == nil || !u.Active {
+		return nil, fmt.Errorf("access service: %w: inactive user", domain.ErrNotFound)
 	}
 	s.storeUser(userID, u)
 	return cloneUser(u), nil
@@ -657,7 +670,7 @@ func (s *AccessService) invalidateScope(userID int64) {
 	s.mu.Lock()
 	delete(s.scopesByUser, userID)
 	s.mu.Unlock()
-	s.publishInvalidation(userID)
+	s.publishInvalidation(userID, false)
 }
 
 func cloneScope(scope visibleScope) visibleScope {
@@ -671,11 +684,13 @@ func cloneScope(scope visibleScope) visibleScope {
 	}
 }
 
-// InvalidateUser drops cached flags and visibility for one user. Call after a
-// user row or grant set changes. TTL still bounds staleness if a caller forgets.
+// InvalidateUser drops cached flags and visibility after a user row changes and
+// marks the distributed invalidation as a principal recheck. Grant mutations use
+// invalidateScope so ordinary permission refreshes do not revalidate sessions.
+// TTLs still bound staleness if a caller forgets.
 func (s *AccessService) InvalidateUser(userID int64) {
 	s.ClearCachedPermissions(userID)
-	s.publishInvalidation(userID)
+	s.publishInvalidation(userID, true)
 }
 
 // ClearCachedPermissions applies a peer invalidation without rebroadcasting it.
@@ -1066,8 +1081,11 @@ func dedupe(ids []int64) []int64 {
 // SetEventBus propagates permission invalidations to all API replicas.
 func (s *AccessService) SetEventBus(bus ports.EventBus) { s.bus = bus }
 
-func (s *AccessService) publishInvalidation(userID int64) {
+func (s *AccessService) publishInvalidation(userID int64, principalChanged bool) {
 	if s.bus != nil {
-		_ = s.bus.Publish(context.Background(), ports.Event{Type: "access.invalidate", Payload: map[string]any{"user_id": userID}})
+		_ = s.bus.Publish(context.Background(), ports.Event{Type: "access.invalidate", Payload: map[string]any{
+			"user_id":           userID,
+			"principal_changed": principalChanged,
+		}})
 	}
 }

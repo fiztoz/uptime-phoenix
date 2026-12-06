@@ -69,9 +69,13 @@ func newHarness(t *testing.T) *testHarness {
 	authGroup.POST("/webauthn/login/finish", authH.WebAuthnLoginFinish)
 	protectedGroup := e.Group("/api/auth", middleware.AuthMiddleware(svc))
 	protectedGroup.GET("/me", authH.Me)
+	protectedGroup.POST("/ws-session", authH.WebSocketSession)
 	protectedGroup.POST("/setup-2fa", authH.Setup2FA)
 	protectedGroup.POST("/enable-2fa", authH.Enable2FA)
 	protectedGroup.POST("/disable-2fa", authH.Disable2FA)
+	protectedGroup.POST("/factor-management/authorize", authH.AuthorizeFactorManagementPassword)
+	protectedGroup.POST("/factor-management/webauthn/begin", authH.FactorManagementPasskeyBegin)
+	protectedGroup.POST("/factor-management/webauthn/finish", authH.FactorManagementPasskeyFinish)
 	protectedGroup.POST("/webauthn/register/begin", authH.WebAuthnRegisterBegin)
 	protectedGroup.POST("/webauthn/register/finish", authH.WebAuthnRegisterFinish)
 	protectedGroup.GET("/webauthn/credentials", authH.WebAuthnListCredentials)
@@ -88,6 +92,10 @@ func newHarness(t *testing.T) *testHarness {
 }
 
 func (h *testHarness) do(t *testing.T, method, path string, body any, token string) *httptest.ResponseRecorder {
+	return h.doWithFactorTicket(t, method, path, body, token, "")
+}
+
+func (h *testHarness) doWithFactorTicket(t *testing.T, method, path string, body any, token, factorTicket string) *httptest.ResponseRecorder {
 	t.Helper()
 	var rdr *bytes.Reader
 	if body != nil {
@@ -104,9 +112,27 @@ func (h *testHarness) do(t *testing.T, method, path string, body any, token stri
 	if token != "" {
 		req.Header.Set(echo.HeaderAuthorization, "Bearer "+token)
 	}
+	if factorTicket != "" {
+		req.Header.Set("X-Factor-Management-Ticket", factorTicket)
+	}
 	rec := httptest.NewRecorder()
 	h.router.ServeHTTP(rec, req)
 	return rec
+}
+
+func (h *testHarness) authorizeFactorManagementWithPassword(t *testing.T, sessionToken, password string) string {
+	t.Helper()
+	rec := h.do(t, http.MethodPost, "/api/auth/factor-management/authorize", map[string]string{
+		"password": password,
+	}, sessionToken)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("authorize factor management status = %d; body=%s", rec.Code, rec.Body.String())
+	}
+	var response handlers.FactorManagementTicketResponse
+	if err := json.Unmarshal(rec.Body.Bytes(), &response); err != nil || response.Ticket == "" {
+		t.Fatalf("decode factor-management ticket: %v (ticket empty: %t)", err, response.Ticket == "")
+	}
+	return response.Ticket
 }
 
 // testSetupToken is the first-user setup token the harness configures.
@@ -276,7 +302,8 @@ func TestAuthHandlers_Login_Requires2FA(t *testing.T) {
 	}
 
 	// Setup 2FA (does not require a valid TOTP code, just generates).
-	setup := h.do(t, http.MethodPost, "/api/auth/setup-2fa", nil, regResp.Token)
+	factorTicket := h.authorizeFactorManagementWithPassword(t, regResp.Token, "supersecret")
+	setup := h.doWithFactorTicket(t, http.MethodPost, "/api/auth/setup-2fa", nil, regResp.Token, factorTicket)
 	if setup.Code != http.StatusOK {
 		t.Fatalf("setup-2fa status = %d; want 200; body=%s", setup.Code, setup.Body.String())
 	}
@@ -360,6 +387,43 @@ func TestAuthHandlers_Me_Authorized(t *testing.T) {
 	}
 }
 
+func TestAuthHandlers_WebSocketSession_IssuesScopedCookie(t *testing.T) {
+	h := newHarness(t)
+	reg := h.do(t, http.MethodPost, "/api/auth/register", map[string]string{
+		"setup_token": testSetupToken,
+		"username":    "alice",
+		"password":    "supersecret",
+	}, "")
+	var session handlers.LoginResponse
+	if err := json.Unmarshal(reg.Body.Bytes(), &session); err != nil {
+		t.Fatalf("decode register: %v", err)
+	}
+
+	req := httptest.NewRequest(http.MethodPost, "https://example.com/api/auth/ws-session", nil)
+	req.Header.Set(echo.HeaderAuthorization, "Bearer "+session.Token)
+	rec := httptest.NewRecorder()
+	h.router.ServeHTTP(rec, req)
+	if rec.Code != http.StatusNoContent {
+		t.Fatalf("status = %d; want 204; body=%s", rec.Code, rec.Body.String())
+	}
+	cookies := rec.Result().Cookies()
+	if len(cookies) != 1 {
+		t.Fatalf("cookies = %d; want one", len(cookies))
+	}
+	cookie := cookies[0]
+	if cookie.Name != "phoenix_ws_session" || cookie.Value != session.Token {
+		t.Error("WebSocket cookie did not preserve the authenticated session")
+	}
+	if cookie.Path != "/ws" || !cookie.HttpOnly || !cookie.Secure || cookie.SameSite != http.SameSiteStrictMode || cookie.MaxAge != 60 {
+		t.Errorf("unsafe WebSocket cookie attributes: %+v", cookie)
+	}
+
+	unauth := h.do(t, http.MethodPost, "/api/auth/ws-session", nil, "")
+	if unauth.Code != http.StatusUnauthorized || len(unauth.Result().Cookies()) != 0 {
+		t.Fatalf("unauthenticated cookie issue = %d, cookies %d; want 401 and none", unauth.Code, len(unauth.Result().Cookies()))
+	}
+}
+
 func TestAuthHandlers_Register_BadJSON(t *testing.T) {
 	h := newHarness(t)
 	req := httptest.NewRequest(http.MethodPost, "/api/auth/register", strings.NewReader("{not json"))
@@ -406,7 +470,8 @@ func TestWebAuthn_RegisterBegin_ReturnsOptions(t *testing.T) {
 	h := newHarness(t)
 	token := h.registerAndLogin(t)
 
-	rec := h.do(t, http.MethodPost, "/api/auth/webauthn/register/begin", nil, token)
+	factorTicket := h.authorizeFactorManagementWithPassword(t, token, "supersecret")
+	rec := h.doWithFactorTicket(t, http.MethodPost, "/api/auth/webauthn/register/begin", nil, token, factorTicket)
 	if rec.Code != http.StatusOK {
 		t.Fatalf("status = %d; body=%s", rec.Code, rec.Body.String())
 	}

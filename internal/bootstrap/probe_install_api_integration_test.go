@@ -12,6 +12,7 @@ import (
 	"encoding/json"
 	"encoding/pem"
 	"errors"
+	"fmt"
 	"io/fs"
 	"net"
 	"net/http"
@@ -212,6 +213,7 @@ func (tr *installAPITree) unitPath(op string) string {
 }
 
 type installAPIServerConfig struct {
+	upgrade     systemdUpgradeApply
 	trusted     [32]byte
 	stageParent string
 	tree        *installAPITree
@@ -388,6 +390,11 @@ func (s *installAPIServer) dispatch(command string, ch ssh.Channel, stderr *byte
 	ctx := context.Background()
 	hostKeys := func(context.Context) ([]string, error) { return []string{s.hostFP}, nil }
 	switch command {
+	case provisioning.SSHProbeSystemdUpgradeCommand:
+		if s.cfg.upgrade == nil {
+			return 127
+		}
+		return runAuthorizedProbeSystemdUpgradeHelper(ctx, nil, authzE2EInput{ch: ch}, ch, stderr, func(context.Context) ([32]byte, error) { return s.cfg.trusted, nil }, hostKeys, rand.Reader, s.cfg.upgrade)
 	case provisioning.SSHProbeBinaryStageAuthorizedCommand:
 		loadKey := func(ctx context.Context) ([32]byte, error) {
 			if s.cfg.holdStageChallenge && !s.hold(ctx, "stage_challenge") {
@@ -468,6 +475,7 @@ func (s *installAPIServer) awaitCodes(t *testing.T, n int) installAPIServerView 
 }
 
 type installAPIOptions struct {
+	setupProfile       bool
 	holdApply          string
 	holdStageChallenge bool
 	skipArtifact       bool
@@ -556,6 +564,19 @@ func newInstallAPIFixture(t *testing.T, o installAPIOptions) *installAPIFixture 
 	artifactDir := t.TempDir()
 	if !o.skipArtifact {
 		if err := os.WriteFile(filepath.Join(artifactDir, pin.ReleaseName()), data, 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	if o.setupProfile {
+		// The profile checks local readiness; the installer subsequently verifies
+		// the actual content and build metadata with the pinned reader.
+		if err := os.WriteFile(filepath.Join(artifactDir, domain.HelperReleaseName(pin)), data, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		manifest := fmt.Sprintf(`{"version":%q,"architecture":%q,"helper":{"sha256":%q,"size":%d},"runtime":{"sha256":%q,"size":%d}}`,
+			pin.Version, pin.Architecture, pin.SHA256, pin.Size, pin.SHA256, pin.Size)
+		if err := os.WriteFile(filepath.Join(artifactDir, "setup-profile.json"), []byte(manifest), 0o600); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -680,6 +701,7 @@ func (f *installAPIFixture) router(h *handlers.ProbeInstallHandlers) http.Handle
 		opts.ProbeInstalls = h
 	}
 	if f.ops != nil {
+		opts.ProbeSetup = handlers.NewProbeSetupHandlers(f.ops.setupProfile())
 		opts.ProbeActivations = handlers.NewProbeActivationHandlers(f.ops.activationService(), true)
 		opts.ProbeCleanups = handlers.NewProbeCleanupHandlers(f.ops.cleanupService(), true)
 	}
@@ -1738,7 +1760,34 @@ func TestProbeInstallAPISaturationRefusesNewWorkButAnswersExactRetry(t *testing.
 // stores and capacity come from the composition root, and its Close joins the
 // runs before it releases the artifact directory.
 func TestProbeInstallAPIThroughProductionCompositionRoot(t *testing.T) {
-	f := newInstallAPIFixture(t, installAPIOptions{viaComposition: true})
+	f := newInstallAPIFixture(t, installAPIOptions{viaComposition: true, setupProfile: true})
+	const profile = "/api/probe-setup/profile"
+	for _, tc := range []struct {
+		auth string
+		want int
+	}{
+		{"", http.StatusUnauthorized},
+		{"Bearer " + f.viewerToken, http.StatusForbidden},
+		{"Bearer " + f.adminToken, http.StatusOK},
+	} {
+		got := f.call(t, f.handler, http.MethodGet, profile, tc.auth, "")
+		if got.Code != tc.want {
+			t.Fatalf("setup profile: status %d, want %d", got.Code, tc.want)
+		}
+		if got.Code == http.StatusOK {
+			var body map[string]map[string]any
+			if err := json.Unmarshal(got.Body.Bytes(), &body); err != nil || len(body) != 2 || got.Header().Get("Cache-Control") != "no-store" {
+				t.Fatalf("unexpected profile shape: %v", err)
+			}
+			for _, kind := range []string{"helper", "runtime"} {
+				pin := body[kind]
+				if len(pin) != 4 || pin["version"] != f.pin.Version || pin["architecture"] != f.pin.Architecture ||
+					pin["sha256"] != f.pin.SHA256 || pin["size"] != float64(f.pin.Size) {
+					t.Fatalf("bad staged %s pin", kind)
+				}
+			}
+		}
+	}
 	f.installToReady(t, installAPIOpA)
 	f.wantInstalledEffects(t)
 	f.wantServerRanFullInstall(t, 1)

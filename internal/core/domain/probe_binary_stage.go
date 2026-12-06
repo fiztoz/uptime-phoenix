@@ -52,7 +52,7 @@ func (i ProbeBinaryStageIntent) Marker() string {
 		return ""
 	}
 	r, b := i.Identity, i.Identity.Binary
-	return strings.Join([]string{
+	lines := []string{
 		"phoenix-binary-stage-v1",
 		"operation_id=" + r.OperationID,
 		"owner_id=" + i.OwnerID,
@@ -68,8 +68,8 @@ func (i ProbeBinaryStageIntent) Marker() string {
 		"architecture=" + b.Architecture,
 		"sha256=" + b.SHA256,
 		"size=" + strconv.FormatInt(b.Size, 10),
-		"",
-	}, "\n")
+	}
+	return strings.Join(append(appendProbeListenPort(lines, r), ""), "\n")
 }
 
 // MarkerSHA256 identifies the canonical marker bytes, not publisher authenticity.

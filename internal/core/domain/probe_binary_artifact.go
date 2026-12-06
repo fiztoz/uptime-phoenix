@@ -30,6 +30,13 @@ type ProbeBinaryPin struct {
 	Size         int64
 }
 
+// ProbeSetupProfile describes the staged helper, systemd runtime and optional Docker image.
+type ProbeSetupProfile struct {
+	Helper  ProbeBinaryPin
+	Runtime ProbeBinaryPin
+	Image   *ProbeImagePin // Optional, locally staged OCI layout for guided Docker installs.
+}
+
 // Valid follows the release filename/version grammar and requires an exact pin.
 func (p ProbeBinaryPin) Valid() bool {
 	if len(p.Version) > 64 || !probeReleaseVersion.MatchString(p.Version) ||

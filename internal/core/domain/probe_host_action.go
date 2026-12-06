@@ -146,7 +146,7 @@ func (i ProbeHostActionIntent) Marker() string {
 			"payload_layout_index_sha256="+i.Payload.LayoutIndexSHA256,
 		)
 	}
-	return strings.Join(append(lines, ""), "\n")
+	return strings.Join(append(appendProbeListenPort(lines, r), ""), "\n")
 }
 
 // MarkerSHA256 identifies the canonical marker bytes.
@@ -211,6 +211,15 @@ func (g ProbeHostActionGrant) ValidFor(publicKey [32]byte) bool {
 		ed25519.Verify(ed25519.PublicKey(publicKey[:]), g.Request.SigningMessage(), g.Signature[:])
 }
 
+// appendProbeListenPort binds nondefault ports to all grant and ownership markers.
+// Keep the old default bytes: installed artifacts must remain recognizable.
+func appendProbeListenPort(lines []string, r ProbeInstallIdentity) []string {
+	if r.ListenPort != 0 {
+		return append(lines, "listen_port="+strconv.Itoa(r.ListenPort))
+	}
+	return lines
+}
+
 // ProbeSystemdUnit derives the complete unit file for a valid systemd
 // identity, or "" otherwise. It is pure data: the hub signs its hash and the
 // helper writes exactly these bytes. The probe runs as root with every
@@ -222,6 +231,10 @@ func ProbeSystemdUnit(r ProbeInstallIdentity) string {
 	}
 	specs := r.Resources()
 	data, artifact := specs[0].Reference, specs[1].Reference
+	listen := ""
+	if r.ListenPort != 0 {
+		listen = " --listen :" + strconv.Itoa(r.ListenPort)
+	}
 	return strings.Join([]string{
 		"# Managed by Uptime Phoenix (phoenix-systemd-unit-v1). Do not edit.",
 		"# operation_id=" + r.OperationID,
@@ -232,7 +245,7 @@ func ProbeSystemdUnit(r ProbeInstallIdentity) string {
 		"",
 		"[Service]",
 		"Type=simple",
-		"ExecStart=" + artifact + "/" + r.Binary.ReleaseName() + " run --data-dir " + data,
+		"ExecStart=" + artifact + "/" + r.Binary.ReleaseName() + " run --data-dir " + data + listen,
 		"Restart=on-failure",
 		"RestartSec=10s",
 		"UMask=0077",

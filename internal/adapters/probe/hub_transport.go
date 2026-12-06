@@ -377,9 +377,7 @@ func (t *HubTransport) RunWithWatchdog(ctx context.Context, input domain.ProbeSe
 			if err != nil || batch.StreamID != m.StreamID {
 				return errors.New("invalid telemetry batch")
 			}
-			commitCtx, cancelCommit := context.WithTimeout(frameCtx, 10*time.Second)
-			result, err := ingest(commitCtx, batch)
-			cancelCommit()
+			result, err := ingest(frameCtx, batch)
 			if err != nil {
 				readinessMu.Lock()
 				ingestFailed = true
@@ -483,7 +481,13 @@ func (t *HubTransport) RunWithWatchdog(ctx context.Context, input domain.ProbeSe
 	}, func(frameCtx context.Context, receipt HealthReceipt) error {
 		// This independent worker refreshes authority while replay/config work
 		// waits. The callback captures this session's exact connector lease.
-		if err := established(frameCtx, probeQueueReport(receipt.Health)); err != nil {
+		report := probeQueueReport(receipt.Health)
+		// The health frame never carries build identity: only the hello of this
+		// authenticated, validated session does. Pair it with each accepted
+		// contact so the durable evidence is the build that is actually running
+		// this connection, not something an HTTP caller or a later frame states.
+		report.Running = runningVersionReport(handshake.Hello, input.Generation)
+		if err := established(frameCtx, report); err != nil {
 			return errors.New("connector authority unavailable")
 		}
 		// Lease renewal proves connector authority, not durable replay ingestion.
@@ -559,6 +563,17 @@ func sendPreparedConfig(ctx context.Context, session *Session, generation Decima
 		}
 	}
 	return send("config.commit", ConfigCommit{ConfigTransferIdentity: id, SHA256: hash})
+}
+
+// runningVersionReport is the running-version evidence a validated hello proves
+// for this connector generation. The version must be bounded visible ASCII and
+// the stream identity a real identifier; anything else is reported as absent so
+// the contact store records contact and leaves the evidence columns untouched.
+func runningVersionReport(hello Hello, generation int64) domain.ProbeRunningVersion {
+	if generation <= 0 || !domain.ValidReportedAgentVersion(hello.AgentVersion) || !domain.ValidHubID(hello.StreamID) {
+		return domain.ProbeRunningVersion{}
+	}
+	return domain.ProbeRunningVersion{AgentVersion: hello.AgentVersion, StreamID: hello.StreamID, Generation: generation}
 }
 
 // probeQueueReport carries the queue a probe stated in a validated health frame

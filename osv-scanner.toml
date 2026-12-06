@@ -2,31 +2,9 @@
 # again once ignoreUntil passes, so the exception gets re-reviewed.
 # Scan: osv-scanner scan source --config osv-scanner.toml --lockfile go.mod --lockfile web/bun.lock
 
-# Owner-reviewed Echo 4.16.3 client-IP advisories (#186, #225). Echo 4.16.3
-# fixes GHSA-246p-cpwv-v3jq (CVE-2026-118653) and GHSA-99jh-6h7p-pp36
-# (CVE-2026-118651) upstream (GHSA marks last_affected = 4.16.2), and both
-# Phoenix constructors set an explicit IPExtractor enforced by
-# TestEchoCredentialIPWorkaround, TestEchoProxyIPWorkaround,
-# TestEdgeHTTPIPExtractorSecurity, and TestEchoConstructorSecurityInventory.
-# However, vuln.go.dev published GO-2026-6872 and GO-2026-6875 on 2026-11-05
-# with Fixed in: N/A and no symbol list for github.com/labstack/echo/v4.
-# Reassess before expiry or remove once vuln.go.dev records the v4.16.3 fix.
-[[IgnoredVulns]]
-id = "GO-2026-6872"
-ignoreUntil = 2026-12-05
-reason = "Echo 4.16.3 fixes GHSA-246p-cpwv-v3jq (CVE-2026-118653) upstream and both Phoenix Echo constructors configure explicit IPExtractor (verified by TestEchoCredentialIPWorkaround and TestEchoConstructorSecurityInventory). vuln.go.dev lists Fixed in: N/A and no symbol list for echo/v4."
+# The #225 Echo exceptions for GO-2026-6872 and GO-2026-6875 were removed after
+# vuln.go.dev recorded the v4.16.3 fix (2026-11-24). Current Echo is v4.16.6.
 
-[[IgnoredVulns]]
-id = "GO-2026-6875"
-ignoreUntil = 2026-12-05
-reason = "Echo 4.16.3 fixes GHSA-99jh-6h7p-pp36 (CVE-2026-118651) upstream, Phoenix does not install Echo proxy middleware in production, and both constructors configure explicit IPExtractor (verified by TestEchoProxyIPWorkaround and TestEdgeHTTPIPExtractorSecurity). vuln.go.dev lists Fixed in: N/A and no symbol list for echo/v4."
-
-[[IgnoredVulns]]
-id = "GO-2026-5932"
-ignoreUntil = 2027-01-31
-reason = "x/crypto/openpgp is unmaintained and has no fixed release. We never import openpgp (govulncheck reports it unreachable)."
-
-[[IgnoredVulns]]
-id = "GHSA-gcqx-w48m-w2h4"
-ignoreUntil = 2026-12-15
-reason = "deepmerge 4.3.1 has no fixed release. It reaches us only through @sveltejs/vite-plugin-svelte at build time to merge our own Vite/Svelte config; it is not in the shipped static bundle and never merges untrusted input. Remove when a fixed deepmerge or a plugin release without it lands."
+# The GO-2026-5932 (x/crypto/openpgp) ignore was removed after #304 raised
+# golang.org/x/crypto to v0.59.0, which deletes openpgp and is past the
+# advisory's fixed version (v0.58.1-0.20261009181718-2f1f834330b2).

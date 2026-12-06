@@ -137,11 +137,9 @@ See [M3 source reset acceptance](M3_SOURCE_RESET_ACCEPTANCE.md) and
    (`restore_loss`) and current state; it cannot reconstruct data no longer
    stored anywhere.
 3. **Re-run clear-history for any monitor whose history was cleared after the
-   backup's timestamp.** A backup taken before a clear contains neither the
-   cleared evidence nor its fence, so replayed pre-backup queues can resurrect
-   rows the operator had removed. Re-running the clear removes them again and
-   installs the fence for everything that follows. This step is what makes the
-   T36 guarantee hold across a hub restore.
+   backup's timestamp.** Restoring a pre-clear backup can bring back old rows
+   and loses the later clear-history fence. Re-running the clear removes the
+   restored rows and reinstates the fence against queued evidence (T36).
 4. Reconcile inactive enrollment records: a restored hub must not accept an old
    enrollment token, and a probe whose credential was lost reenrolls through
    `phoenix-probe-admin register` + `enroll` (register adopts and re-enables a
@@ -181,7 +179,8 @@ See [M3 source reset acceptance](M3_SOURCE_RESET_ACCEPTANCE.md) and
    committed sequence are rejected as `sequence_reused` (logged at error level,
    not stored) and everything past the hub cursor is stored again. The rejected
    events, from the restore until the source passed the hub cursor, are lost.
-   Run step 2 to avoid that loss.
+   Run step 2 before resuming checks to give new observations fresh sequence
+   numbers. Account for any old observations remaining in the reset archive.
 
 ### 5.3 Combined hub + edge recovery order
 

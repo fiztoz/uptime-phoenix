@@ -231,6 +231,8 @@ gate-full: ## The complete local pre-merge gate (CI also runs this surface on PR
 	@$(MAKE) --no-print-directory helm-validate
 	@$(MAKE) --no-print-directory action-pins
 	@$(MAKE) --no-print-directory m6-backend-harness-gate
+	@$(MAKE) --no-print-directory bounded-load-driver-test
+	@$(MAKE) --no-print-directory m6-load-analyzer-test
 	@$(MAKE) --no-print-directory release-image-gate
 	@test -x '$(GOVULNCHECK)' || go install golang.org/x/vuln/cmd/govulncheck@latest
 	python3 -B scripts/govulncheck_gate.py --config osv-scanner.toml --scope govulncheck-scope.toml --govulncheck '$(GOVULNCHECK)' ./...
@@ -291,16 +293,25 @@ m6-backend-harness-gate: ## Verify actual-engine coverage and exhaustive CI shar
 	python3 -B -m unittest discover -s scripts -p test_govulncheck_gate.py -v
 	python3 -B -m unittest discover -s scripts -p test_ui_recheck.py -v
 
+.PHONY: bounded-load-driver-test
+bounded-load-driver-test: ## Offline tests for the bounded single-probe-N load driver (#270)
+	python3 -B -m unittest discover -s scripts -p test_bounded_load_driver.py -v
+
+.PHONY: m6-load-analyzer-test
+m6-load-analyzer-test: ## Offline tests for the M6 load-window analyzer (observed-cadence completeness)
+	python3 -B -m unittest discover -s scripts -p test_m6_load_analyzer.py -v
+
 .PHONY: release-image-gate
 release-image-gate: ## Verify image/chart operations and local image correspondence controls offline
 	python3 -B -m unittest discover -s scripts -p test_m8_image_correspondence_gate.py -v
-	bash -n scripts/release/dry-run.sh scripts/release/test-image-failures.sh scripts/release/verify-image-arch.sh scripts/release/test-verify-image-arch.sh scripts/release/check-dockerfile-arch-args.sh scripts/release/test-dockerfile-arch-args.sh
+	bash -n scripts/release/dry-run.sh scripts/release/resolve-base-images.sh scripts/release/test-image-failures.sh scripts/release/verify-image-arch.sh scripts/release/test-verify-image-arch.sh scripts/release/check-dockerfile-arch-args.sh scripts/release/test-dockerfile-arch-args.sh
 	bash scripts/release/check-dockerfile-arch-args.sh
 	bash scripts/release/test-dockerfile-arch-args.sh
 	bash scripts/release/test-image-failures.sh
 	bash scripts/release/test-verify-image-arch.sh
 	python3 scripts/release/test-chart-publish.py
 	python3 scripts/release/test-binary-sboms.py
+	python3 scripts/release/test-promote-oci-image.py
 	python3 scripts/release/test-ci-gate.py
 
 .PHONY: build-docker
@@ -334,9 +345,12 @@ helm-validate: ## Assert the MariaDB topology renders its workload and the guard
 	helm template uptime-phoenix charts/uptime-phoenix --set database.engine=mariadb --set mariadb.enabled=true --set mode=worker > /dev/null
 	@echo "==> extension-only image changes must not roll Phoenix or MariaDB"
 	@./scripts/helm-checksum-scope.sh
+	@echo "==> static extension launch credentials must be rejected"
 	@bash scripts/issue67-ext-token-checksum.sh
 	@echo "==> remote-probe flag renders only with an explicit secret reference"
 	@./scripts/helm-probes-check.sh
+	@python3 -B scripts/test-helm-probe-installer.py
+	@python3 -B scripts/release/test-installer-pins.py
 	@echo "==> in-release MariaDB must render StatefulSet + PVC + NetworkPolicy"
 	@out="$$(helm template uptime-phoenix charts/uptime-phoenix \
 		--set database.engine=mariadb --set mariadb.enabled=true --set networkPolicy.enabled=true)"; \

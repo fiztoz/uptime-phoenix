@@ -29,6 +29,7 @@ type LocalScheduler struct {
 	pushArming     pushArming
 	proxyResolver  *proxyResolver
 	outboundTrust  services.OutboundTrustResolver
+	access         *services.AccessService
 	slots          *checkSlots
 }
 
@@ -68,6 +69,13 @@ func (s *LocalScheduler) SetProxyRepo(repo ports.ProxyRepository) {
 // unset, every check gets the restricted tier.
 func (s *LocalScheduler) SetOutboundTrustResolver(r services.OutboundTrustResolver) {
 	s.outboundTrust = r
+}
+
+// SetAccessService attaches the authorization choke point used immediately
+// before privileged monitor execution. Without it, database and Docker checks
+// fail closed while ordinary monitor types keep their existing behavior.
+func (s *LocalScheduler) SetAccessService(access *services.AccessService) {
+	s.access = access
 }
 
 // SetAssignmentRepo scopes hub execution to monitors the local probe may run.
@@ -210,6 +218,18 @@ func (s *LocalScheduler) runCheck(ctx context.Context, check scheduledCheck) {
 		}
 	}()
 
+	allowed, err := monitorExecutionAllowed(ctx, s.monitorRepo, s.access, m)
+	if err != nil {
+		s.logger.Error("scheduler: monitor execution authorization failed",
+			"monitor_id", m.ID, "monitor_type", m.Type, "error", err)
+		return
+	}
+	if !allowed {
+		s.logger.Warn("scheduler: skipping admin-only monitor owned by non-admin",
+			"monitor_id", m.ID, "monitor_type", m.Type)
+		return
+	}
+
 	// Check maintenance window first — if active, record MAINTENANCE status and skip real check.
 	if s.maintenanceSvc != nil {
 		if active, _ := s.maintenanceSvc.IsActive(ctx, m.ID); active {
@@ -297,4 +317,29 @@ func (s *LocalScheduler) runCheck(ctx context.Context, check scheduledCheck) {
 			"error", recordErr,
 		)
 	}
+}
+
+// monitorExecutionAllowed re-reads the current owner at the last shared
+// boundary before a privileged checker is invoked. That prevents an applied
+// configuration snapshot or queued check from preserving a former owner's
+// administrator authority. Ordinary monitor types avoid the extra repository
+// lookup and retain their existing scheduling path.
+func monitorExecutionAllowed(ctx context.Context, monitors ports.MonitorRepository, access *services.AccessService, m *domain.Monitor) (bool, error) {
+	if m == nil {
+		return false, fmt.Errorf("monitor is nil")
+	}
+	if !services.IsAdminOnlyMonitorType(m.Type) {
+		return true, nil
+	}
+	if monitors == nil || access == nil {
+		return false, fmt.Errorf("privileged monitor authorization is unavailable")
+	}
+	current, err := monitors.GetByID(ctx, m.ID)
+	if err != nil {
+		return false, fmt.Errorf("load current monitor owner: %w", err)
+	}
+	if current == nil {
+		return false, fmt.Errorf("load current monitor owner: %w", ports.ErrNotFound)
+	}
+	return access.CanUseMonitorType(ctx, current.UserID, m.Type)
 }

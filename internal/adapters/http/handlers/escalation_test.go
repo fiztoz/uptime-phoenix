@@ -182,14 +182,18 @@ type escHFakeStateRepo struct {
 type escHarnessHTTP struct {
 	router *echo.Echo
 
-	adminToken  string
-	notifToken  string // non-admin WITH can_manage_notifications
-	memberToken string // non-admin with neither capability
+	adminToken   string
+	notifToken   string // non-admin WITH can_manage_notifications
+	viewAllToken string // non-admin with notification management and global read
+	memberToken  string // non-admin with neither capability
+	notifUserID  int64
 
 	policies *escHFakePolicyRepo
 	assign   *escHFakeAssignRepo
 	monitors *fakeMonitorRepo
 	groups   *fakeMonitorGroupRepo
+	perms    *memory.UserPermissionRepo
+	access   *services.AccessService
 }
 
 func newEscHTTPHarness(t *testing.T) *escHarnessHTTP {
@@ -209,14 +213,25 @@ func newEscHTTPHarness(t *testing.T) *escHarnessHTTP {
 	if err != nil {
 		t.Fatalf("login admin: %v", err)
 	}
-	if _, createErr := authSvc.CreateUser(ctx, "esc-notif", "password123", true, false, "UTC", services.UserCapabilities{
+	notifUser, createErr := authSvc.CreateUser(ctx, "esc-notif", "password123", true, false, "UTC", services.UserCapabilities{
 		CanManageNotifications: true,
-	}); createErr != nil {
+	})
+	if createErr != nil {
 		t.Fatalf("create notification manager: %v", createErr)
 	}
 	notifToken, err := authSvc.Login(ctx, "esc-notif", "password123")
 	if err != nil {
 		t.Fatalf("login notification manager: %v", err)
+	}
+	if _, createErr := authSvc.CreateUser(ctx, "esc-view-all", "password123", true, false, "UTC", services.UserCapabilities{
+		CanManageNotifications: true,
+		CanViewAllMonitors:     true,
+	}); createErr != nil {
+		t.Fatalf("create view-all notification manager: %v", createErr)
+	}
+	viewAllToken, err := authSvc.Login(ctx, "esc-view-all", "password123")
+	if err != nil {
+		t.Fatalf("login view-all notification manager: %v", err)
 	}
 	if _, createErr := authSvc.CreateUser(ctx, "esc-member", "password123", true, false, "UTC", services.UserCapabilities{}); createErr != nil {
 		t.Fatalf("create member: %v", createErr)
@@ -231,13 +246,17 @@ func newEscHTTPHarness(t *testing.T) *escHarnessHTTP {
 	accessSvc := services.NewAccessService(userRepo, permRepo, groupRepo, monitorRepo)
 
 	h := &escHarnessHTTP{
-		adminToken:  adminToken,
-		notifToken:  notifToken,
-		memberToken: memberToken,
-		policies:    newEscHFakePolicyRepo(),
-		assign:      newEscHFakeAssignRepo(),
-		monitors:    monitorRepo,
-		groups:      groupRepo,
+		adminToken:   adminToken,
+		notifToken:   notifToken,
+		viewAllToken: viewAllToken,
+		memberToken:  memberToken,
+		notifUserID:  notifUser.ID,
+		policies:     newEscHFakePolicyRepo(),
+		assign:       newEscHFakeAssignRepo(),
+		monitors:     monitorRepo,
+		groups:       groupRepo,
+		perms:        permRepo,
+		access:       accessSvc,
 	}
 
 	svc := services.NewEscalationService(
@@ -256,7 +275,7 @@ func newEscHTTPHarness(t *testing.T) *escHarnessHTTP {
 	requireAdmin := middleware.RequireAdmin(authSvc)
 	requireNotifications := middleware.RequireCapability(accessSvc, middleware.CapManageNotifications)
 
-	escH := handlers.NewEscalationHandlers(svc)
+	escH := handlers.NewEscalationHandlers(svc, accessSvc)
 	eg := e.Group("/api/escalation-policies", middleware.AuthMiddleware(authSvc), requireNotifications)
 	eg.GET("", escH.List)
 	eg.POST("", escH.Create)
@@ -589,38 +608,42 @@ func TestEscalationHandlers_ListAssignments(t *testing.T) {
 	// Seed entities the service can resolve by name, then assign via existing PUTs.
 	// Direct map insert so the IDs match the assignment path parameters.
 	h.monitors.byID[1] = &domain.Monitor{ID: 1, Name: "api"}
+	h.monitors.byID[2] = &domain.Monitor{ID: 2, Name: "database"}
 	h.groups.byID[1] = &domain.MonitorGroup{ID: 1, Name: "payments"}
+	h.groups.byID[2] = &domain.MonitorGroup{ID: 2, Name: "internal"}
 
-	if rec := h.do(t, http.MethodPut, "/api/monitors/1/escalation-policy", h.adminToken, map[string]any{"policy_id": policyID}); rec.Code != http.StatusOK {
-		t.Fatalf("assign monitor = %d; want 200 (body: %s)", rec.Code, rec.Body.String())
+	for _, assignmentPath := range []string{
+		"/api/monitors/1/escalation-policy",
+		"/api/monitors/2/escalation-policy",
+		"/api/monitor-groups/1/escalation-policy",
+		"/api/monitor-groups/2/escalation-policy",
+	} {
+		if rec := h.do(t, http.MethodPut, assignmentPath, h.adminToken, map[string]any{"policy_id": policyID}); rec.Code != http.StatusOK {
+			t.Fatalf("assign through %s = %d; want 200 (body: %s)", assignmentPath, rec.Code, rec.Body.String())
+		}
 	}
-	if rec := h.do(t, http.MethodPut, "/api/monitor-groups/1/escalation-policy", h.adminToken, map[string]any{"policy_id": policyID}); rec.Code != http.StatusOK {
-		t.Fatalf("assign group = %d; want 200 (body: %s)", rec.Code, rec.Body.String())
+
+	decode := func(rec *httptest.ResponseRecorder) ([]any, []any) {
+		t.Helper()
+		var body map[string]any
+		if err := json.Unmarshal(rec.Body.Bytes(), &body); err != nil {
+			t.Fatalf("unmarshal assignments: %v", err)
+		}
+		mons, monOK := body["monitors"].([]any)
+		grps, groupOK := body["groups"].([]any)
+		if !monOK || !groupOK {
+			t.Fatalf("assignment arrays missing: %v", body)
+		}
+		return mons, grps
 	}
 
 	rec = h.do(t, http.MethodGet, path, h.adminToken, nil)
 	if rec.Code != http.StatusOK {
 		t.Fatalf("GET assignments = %d; want 200 (body: %s)", rec.Code, rec.Body.String())
 	}
-	var body map[string]any
-	if err := json.Unmarshal(rec.Body.Bytes(), &body); err != nil {
-		t.Fatalf("unmarshal: %v", err)
-	}
-	mons := body["monitors"].([]any)
-	if len(mons) != 1 {
-		t.Fatalf("monitors = %v; want 1", mons)
-	}
-	mon := mons[0].(map[string]any)
-	if mon["id"] != float64(1) || mon["name"] != "api" {
-		t.Fatalf("monitor ref = %v; want id=1 name=api", mon)
-	}
-	grps := body["groups"].([]any)
-	if len(grps) != 1 {
-		t.Fatalf("groups = %v; want 1", grps)
-	}
-	grp := grps[0].(map[string]any)
-	if grp["id"] != float64(1) || grp["name"] != "payments" {
-		t.Fatalf("group ref = %v; want id=1 name=payments", grp)
+	mons, grps := decode(rec)
+	if len(mons) != 2 || len(grps) != 2 {
+		t.Fatalf("admin assignments = monitors=%v groups=%v; want all two of each", mons, grps)
 	}
 
 	// Unknown policy → 404.
@@ -628,10 +651,55 @@ func TestEscalationHandlers_ListAssignments(t *testing.T) {
 		t.Fatalf("unknown policy assignments = %d; want 404", rec.Code)
 	}
 
-	// Notification manager may list (same gate as policy List).
-	if rec := h.do(t, http.MethodGet, path, h.notifToken, nil); rec.Code != http.StatusOK {
-		t.Fatalf("notification manager GET assignments = %d; want 200", rec.Code)
+	// Notification management is independent from resource visibility: without
+	// grants, the manager can use this endpoint but sees no entity identities.
+	rec = h.do(t, http.MethodGet, path, h.notifToken, nil)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("ungranted manager GET assignments = %d; want 200", rec.Code)
 	}
+	mons, grps = decode(rec)
+	if len(mons) != 0 || len(grps) != 0 {
+		t.Fatalf("ungranted manager assignments = monitors=%v groups=%v; want both empty", mons, grps)
+	}
+
+	// A direct monitor grant and a group grant reveal only those references,
+	// while the other assigned monitor and group remain hidden.
+	monitorID, groupID := int64(1), int64(1)
+	if err := h.perms.Grant(context.Background(), &domain.UserPermission{
+		UserID: h.notifUserID, MonitorID: &monitorID,
+	}); err != nil {
+		t.Fatalf("grant monitor visibility: %v", err)
+	}
+	if err := h.perms.Grant(context.Background(), &domain.UserPermission{
+		UserID: h.notifUserID, GroupID: &groupID,
+	}); err != nil {
+		t.Fatalf("grant group visibility: %v", err)
+	}
+	h.access.InvalidateUser(h.notifUserID)
+
+	rec = h.do(t, http.MethodGet, path, h.notifToken, nil)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("partially granted manager GET assignments = %d; want 200", rec.Code)
+	}
+	mons, grps = decode(rec)
+	if len(mons) != 1 || mons[0].(map[string]any)["id"] != float64(monitorID) || mons[0].(map[string]any)["name"] != "api" {
+		t.Fatalf("partially granted manager monitors = %v; want api only", mons)
+	}
+	if len(grps) != 1 || grps[0].(map[string]any)["id"] != float64(groupID) || grps[0].(map[string]any)["name"] != "payments" {
+		t.Fatalf("partially granted manager groups = %v; want payments only", grps)
+	}
+
+	// can_view_all_monitors preserves the complete read-only projection without
+	// requiring per-entity grants.
+	rec = h.do(t, http.MethodGet, path, h.viewAllToken, nil)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("view-all manager GET assignments = %d; want 200", rec.Code)
+	}
+	mons, grps = decode(rec)
+	if len(mons) != 2 || len(grps) != 2 {
+		t.Fatalf("view-all manager assignments = monitors=%v groups=%v; want all two of each", mons, grps)
+	}
+
 	// Plain member is denied.
 	if rec := h.do(t, http.MethodGet, path, h.memberToken, nil); rec.Code != http.StatusForbidden {
 		t.Fatalf("member GET assignments = %d; want 403", rec.Code)

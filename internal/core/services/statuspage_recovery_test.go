@@ -228,7 +228,7 @@ func (r *recoveryBatchReplayRepo) IngestReplayBatch(_ context.Context, _ domain.
 	r.committed = true
 	return &domain.ProbeReplayResult{StreamID: b.StreamID, CommittedSeq: b.LastSeq, AcceptedCount: int64(len(b.Events))}, nil
 }
-func (r *recoveryBatchReplayRepo) GetCursor(context.Context, string, string) (int64, error) {
+func (r *recoveryBatchReplayRepo) ReadSessionCursor(context.Context, domain.ProbeReplaySession) (int64, error) {
 	return r.cursor, nil
 }
 

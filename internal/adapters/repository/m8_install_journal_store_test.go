@@ -369,6 +369,37 @@ func m8InstallUnknownOutcome() domain.ProbeInstallResourceOutcome {
 func TestM8InstallJournalStore(t *testing.T) {
 	for _, engine := range []string{"sqlite", "mariadb"} {
 		t.Run(engine, func(t *testing.T) {
+			t.Run("ListenPortMigration", func(t *testing.T) {
+				f := newProbeRegistryFixture(t, engine)
+				ctx := t.Context()
+				store := m8InstallStore(f)
+				const migration = "097_probe_install_listen_port"
+				id := m8InstallIdentity(domain.ProbeInstallSystemd, m8InstallOp1)
+				m8InstallCreate(t, store, id, m8InstallOwnerA)
+				for _, dir := range []string{"down", "up"} {
+					if err := runEngineMigration(t, f.db, engine, migration, dir); err != nil {
+						t.Fatal(err)
+					}
+				}
+				again, fresh, err := store.CreateInstall(ctx, id, m8InstallOwnerB)
+				if err != nil || fresh || again.Identity != id || again.Identity.EffectiveListenPort() != 8443 {
+					t.Fatalf("legacy retry: fresh=%v, err=%v", fresh, err)
+				}
+				id = m8InstallIdentity(domain.ProbeInstallDocker, m8InstallOp2)
+				id.ListenPort = 9443
+				m8InstallCreate(t, store, id, m8InstallOwnerA)
+				if err := runEngineMigration(t, f.db, engine, migration, "down"); err == nil {
+					t.Fatal("downgrade discarded custom port")
+				}
+				again, fresh, err = store.CreateInstall(ctx, id, m8InstallOwnerB)
+				if err != nil || fresh || again.Identity != id {
+					t.Fatalf("custom retry: fresh=%v, err=%v", fresh, err)
+				}
+				id.ListenPort = 0
+				if _, _, err := store.CreateInstall(ctx, id, m8InstallOwnerA); !errors.Is(err, ports.ErrConflict) {
+					t.Fatalf("changed port: %v", err)
+				}
+			})
 			t.Run("AtomicCreateAndImmutableRetry", func(t *testing.T) {
 				f := newProbeRegistryFixture(t, engine)
 				ctx := t.Context()
@@ -911,13 +942,13 @@ func TestM8InstallJournalStore(t *testing.T) {
 				// the others reference 084's operations too).
 				// Never disable FKs or erase consumption to make this
 				// historical guard pass.
-				for _, later := range []string{"089_probe_docker_host_actions", "088_probe_install_cleanups", "087_probe_install_activations", "086_probe_host_action_admissions", "085_probe_binary_stage_admissions"} {
+				for _, later := range []string{"099_probe_systemd_upgrades", "089_probe_docker_host_actions", "088_probe_install_cleanups", "087_probe_install_activations", "086_probe_host_action_admissions", "085_probe_binary_stage_admissions"} {
 					if err := runEngineMigration(t, f.db, engine, later, "down"); err != nil {
 						t.Fatalf("remove empty later admission schema %s: %v", later, err)
 					}
 				}
 				t.Cleanup(func() {
-					for _, later := range []string{"085_probe_binary_stage_admissions", "086_probe_host_action_admissions", "087_probe_install_activations", "088_probe_install_cleanups", "089_probe_docker_host_actions"} {
+					for _, later := range []string{"085_probe_binary_stage_admissions", "086_probe_host_action_admissions", "087_probe_install_activations", "088_probe_install_cleanups", "089_probe_docker_host_actions", "099_probe_systemd_upgrades"} {
 						if err := runEngineMigration(t, f.db, engine, later, "up"); err != nil {
 							t.Errorf("restore later admission schema %s: %v", later, err)
 						}
@@ -929,7 +960,10 @@ func TestM8InstallJournalStore(t *testing.T) {
 					return runEngineMigration(t, f.db, engine, "084_probe_install_journal", "down")
 				}
 				up := func() error {
-					return runEngineMigration(t, f.db, engine, "084_probe_install_journal", "up")
+					if err := runEngineMigration(t, f.db, engine, "084_probe_install_journal", "up"); err != nil {
+						return err
+					}
+					return runEngineMigration(t, f.db, engine, "097_probe_install_listen_port", "up")
 				}
 				// The resource FK restricts parent deletion.
 				m8InstallCreate(t, store, m8InstallIdentity(domain.ProbeInstallSystemd, m8InstallOp1), m8InstallOwnerA)

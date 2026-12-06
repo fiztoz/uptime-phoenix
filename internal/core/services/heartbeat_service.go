@@ -152,7 +152,7 @@ func (s *HeartbeatService) Record(ctx context.Context, monitor *domain.Monitor, 
 		Status:               result.Status,
 		Time:                 now,
 		ReceivedAt:           now,
-		Msg:                  result.Message,
+		Msg:                  domain.RedactURLCredentialsInText(result.Message, monitor.Config),
 		Ping:                 latency,
 		Duration:             duration,
 		ConfigRevision:       result.ConfigRevision,
@@ -413,7 +413,8 @@ func (s *HeartbeatService) persistCheck(ctx context.Context, monitor *domain.Mon
 			return nil, nil, fmt.Errorf("configuration revision %d is no longer active (active is %d): %w", expectedRevision, active.Revision, ports.ErrConflict)
 		}
 	}
-	for attempt := 0; attempt < 16; attempt++ {
+	const maxAttempts = 16
+	for attempt := 0; attempt < maxAttempts; attempt++ {
 		if err := ctx.Err(); err != nil {
 			return nil, nil, err
 		}
@@ -589,7 +590,7 @@ func (s *HeartbeatService) persistCheck(ctx context.Context, monitor *domain.Mon
 		}
 		saved, err := s.regional.CommitLocalHeartbeat(ctx, commit)
 		if errors.Is(err, ports.ErrStaleLocalState) {
-			if attempt < 15 {
+			if attempt+1 < maxAttempts {
 				if err := waitLocalHeartbeatRetry(ctx, attempt); err != nil {
 					return nil, nil, err
 				}

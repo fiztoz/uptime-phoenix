@@ -4,6 +4,8 @@ import { join } from "node:path";
 import { describe, expect, test } from "bun:test";
 import {
   acceptLiveHeartbeat,
+  compareHeartbeatTime,
+  shouldApplyHeartbeat,
   deriveStatusHint,
   displayedMonitor,
   heartbeatsAfterClear,
@@ -254,6 +256,59 @@ describe("monitorDataSource", () => {
   });
 });
 
+describe("heartbeat ordering", () => {
+  const earlier = "2026-01-01T12:00:00.123456Z";
+  const later = "2026-01-01T13:00:00.123456001+01:00";
+
+  test("orders the server's nanosecond instants across offsets", () => {
+    expect(compareHeartbeatTime(earlier, later)).toBeLessThan(0);
+    expect(compareHeartbeatTime(later, earlier)).toBeGreaterThan(0);
+    expect(
+      compareHeartbeatTime(earlier, "2026-01-01T12:00:00.123456000Z"),
+    ).toBe(0);
+    expect(latestObservedTime([{ time: earlier }, { time: later }])).toBe(
+      later,
+    );
+    expect(
+      heartbeatsAfterClear([{ time: earlier }, { time: later }], earlier),
+    ).toEqual([{ time: later }]);
+  });
+
+  test("rejects older unversioned store updates and preserves projection precedence", () => {
+    expect(shouldApplyHeartbeat("unversioned", earlier, later)).toBe(false);
+    expect(shouldApplyHeartbeat("unversioned", later, earlier)).toBe(true);
+    expect(shouldApplyHeartbeat("unversioned", later, later)).toBe(true);
+    expect(shouldApplyHeartbeat("newer", earlier, later)).toBe(true);
+    expect(shouldApplyHeartbeat("stale", later, earlier)).toBe(false);
+  });
+
+  test("a correction at the same instant can update the detail page once", () => {
+    const heartbeat = { status: "down", time: earlier, ping: 10 };
+    const input = {
+      hbTime: earlier,
+      clearedAt: null,
+      lastProcessedTime: earlier,
+      heartbeat,
+    };
+    expect(
+      acceptLiveHeartbeat({
+        ...input,
+        previousHeartbeat: { ...heartbeat, status: "up" },
+      }),
+    ).toBe(true);
+    expect(
+      acceptLiveHeartbeat({ ...input, previousHeartbeat: { ...heartbeat } }),
+    ).toBe(false);
+    expect(
+      acceptLiveHeartbeat({
+        ...input,
+        hbTime: later,
+        previousHeartbeat: heartbeat,
+      }),
+    ).toBe(true);
+  });
+});
+
 describe("acceptLiveHeartbeat", () => {
   const clearedAt = "2026-01-01T12:00:00Z";
 
@@ -263,6 +318,16 @@ describe("acceptLiveHeartbeat", () => {
         clearedAt: null,
         hbTime: "2026-01-01T12:01:00Z",
         lastProcessedTime: "2026-01-01T12:01:00Z",
+      }),
+    ).toBe(false);
+  });
+
+  test("rejects a replay older than the processed live heartbeat", () => {
+    expect(
+      acceptLiveHeartbeat({
+        clearedAt: null,
+        hbTime: "2026-01-01T12:00:01Z",
+        lastProcessedTime: "2026-01-01T12:00:02Z",
       }),
     ).toBe(false);
   });

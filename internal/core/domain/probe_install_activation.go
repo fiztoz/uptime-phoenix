@@ -47,13 +47,11 @@ type ProbeActivationIdentity struct {
 
 // Valid requires a root systemd or Docker install identity, a canonical probe key slug,
 // a bounded display name, the installed unit's listen port and the
-// requesting actor. The unit runs the probe on its default listener
-// (ProbeActivationDefaultPort) with no --listen override, so any other port
-// would register an endpoint nothing listens on.
+// requesting actor. Activation cannot override the port chosen at install.
 func (a ProbeActivationIdentity) Valid() bool {
 	return a.Install.Valid() && (a.Install.Mode == ProbeInstallSystemd || a.Install.Mode == ProbeInstallDocker) && a.Install.Host.User == "root" &&
 		validProbeActivationKey(a.ProbeKey) && validProbeActivationText(a.Name, 1, 200) &&
-		validProbeActivationText(a.Location, 0, 255) && a.ListenPort == ProbeActivationDefaultPort &&
+		validProbeActivationText(a.Location, 0, 255) && a.ListenPort == a.Install.EffectiveListenPort() &&
 		ValidSSHKeyFingerprint(a.ClientKeyFingerprint) && a.RequestedBy > 0 && a.Endpoint() != ""
 }
 

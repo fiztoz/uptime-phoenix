@@ -37,7 +37,10 @@ func NewAuthHandlers(svc *services.AuthService) *AuthHandlers {
 // stores the verified user ID. It is exported so the middleware and
 // the handlers (and any future code that needs to read the user ID)
 // can use a single, compile-checked key.
-const ContextUserIDKey = "userID"
+const (
+	ContextUserIDKey             = "userID"
+	factorManagementTicketHeader = "X-Factor-Management-Ticket"
+)
 
 // --- Request / response DTOs ---------------------------------------------
 
@@ -95,6 +98,20 @@ type RegisterResponse struct {
 type Verify2FARequest struct {
 	Ticket string `json:"ticket"`
 	Token  string `json:"token"`
+}
+
+// FactorManagementPasswordRequest carries the existing local factors used to
+// authorize one passkey or TOTP mutation. Token is required only when TOTP is
+// currently enabled on the account.
+type FactorManagementPasswordRequest struct {
+	Password string `json:"password"`
+	Token    string `json:"token"`
+}
+
+// FactorManagementTicketResponse contains an opaque, short-lived ticket. It
+// is never a session and is accepted only by factor-management mutations.
+type FactorManagementTicketResponse struct {
+	Ticket string `json:"ticket"`
 }
 
 // Setup2FAResponse is the body of POST /api/auth/setup-2fa. The secret
@@ -312,7 +329,7 @@ func (h *AuthHandlers) Setup2FA(c echo.Context) error {
 	if !ok {
 		return unauthenticated(c)
 	}
-	secret, qrURL, err := h.svc.SetupTOTP(c.Request().Context(), userID)
+	secret, qrURL, err := h.svc.SetupTOTP(c.Request().Context(), userID, factorManagementTicket(c))
 	if err != nil {
 		return mapAuthError(c, err)
 	}
@@ -408,6 +425,22 @@ func (h *AuthHandlers) Me(c echo.Context) error {
 	return c.JSON(http.StatusOK, UserResponse{User: toUserView(user)})
 }
 
+// WebSocketSession copies the already-verified Bearer session into a
+// short-lived, /ws-scoped HttpOnly cookie for an imminent browser WebSocket
+// handshake. AuthMiddleware must run first so arbitrary values can never be
+// promoted into an upgrade credential.
+func (h *AuthHandlers) WebSocketSession(c echo.Context) error {
+	if _, ok := userIDFromContext(c); !ok {
+		return unauthenticated(c)
+	}
+	token := bearerToken(c.Request())
+	if token == "" {
+		return unauthenticated(c)
+	}
+	setWebSocketSessionCookie(c, token)
+	return c.NoContent(http.StatusNoContent)
+}
+
 // HasUsers handles GET /api/auth/has-users. It returns whether at least
 // one user exists in the system. This is a public endpoint used by the
 // frontend to decide whether to show the register form or only the login
@@ -468,6 +501,13 @@ type WebAuthnLoginFinishRequest struct {
 	Credential json.RawMessage `json:"credential"`
 }
 
+// FactorManagementPasskeyFinishRequest completes an assertion from one of the
+// current user's existing passkeys. It cannot create a login session.
+type FactorManagementPasskeyFinishRequest struct {
+	SessionID  string          `json:"session_id"`
+	Credential json.RawMessage `json:"credential"`
+}
+
 // PasskeyView is the wire shape of a registered passkey. The raw credential ID
 // is base64url-encoded for display; the public key is never exposed.
 type PasskeyView struct {
@@ -499,6 +539,66 @@ func toPasskeyView(c *domain.WebAuthnCredential) *PasskeyView {
 
 // --- WebAuthn (passkey) handlers -----------------------------------------
 
+// AuthorizeFactorManagementPassword verifies the user's current password and
+// current TOTP factor, when enabled, then returns one single-use ticket.
+func (h *AuthHandlers) AuthorizeFactorManagementPassword(c echo.Context) error {
+	userID, ok := userIDFromContext(c)
+	if !ok {
+		return unauthenticated(c)
+	}
+	var req FactorManagementPasswordRequest
+	if err := c.Bind(&req); err != nil {
+		return badRequest(c, "invalid request body")
+	}
+	if req.Password == "" {
+		return badRequest(c, "password is required")
+	}
+	ticket, err := h.svc.AuthorizeFactorManagementWithPassword(loginContext(c), userID, req.Password, req.Token)
+	if err != nil {
+		return mapAuthError(c, err)
+	}
+	return c.JSON(http.StatusOK, FactorManagementTicketResponse{Ticket: ticket})
+}
+
+// FactorManagementPasskeyBegin starts an assertion using an already
+// registered passkey for the current user.
+func (h *AuthHandlers) FactorManagementPasskeyBegin(c echo.Context) error {
+	userID, ok := userIDFromContext(c)
+	if !ok {
+		return unauthenticated(c)
+	}
+	options, sessionID, err := h.svc.BeginFactorManagementPasskey(c.Request().Context(), userID)
+	if err != nil {
+		return mapAuthError(c, err)
+	}
+	publicKey, err := browserPublicKeyOptions(options)
+	if err != nil {
+		return c.JSON(http.StatusInternalServerError, errorBody("could not start passkey verification"))
+	}
+	return c.JSON(http.StatusOK, WebAuthnBeginResponse{SessionID: sessionID, PublicKey: publicKey})
+}
+
+// FactorManagementPasskeyFinish verifies an existing passkey assertion and
+// returns a single-use factor-management ticket instead of a session.
+func (h *AuthHandlers) FactorManagementPasskeyFinish(c echo.Context) error {
+	userID, ok := userIDFromContext(c)
+	if !ok {
+		return unauthenticated(c)
+	}
+	var req FactorManagementPasskeyFinishRequest
+	if err := c.Bind(&req); err != nil {
+		return badRequest(c, "invalid request body")
+	}
+	if req.SessionID == "" || len(req.Credential) == 0 {
+		return badRequest(c, "session_id and credential are required")
+	}
+	ticket, err := h.svc.FinishFactorManagementPasskey(c.Request().Context(), userID, req.SessionID, req.Credential)
+	if err != nil {
+		return mapAuthError(c, err)
+	}
+	return c.JSON(http.StatusOK, FactorManagementTicketResponse{Ticket: ticket})
+}
+
 // WebAuthnRegisterBegin handles POST /api/auth/webauthn/register/begin. Auth
 // required: starts a passkey registration ceremony for the logged-in user.
 func (h *AuthHandlers) WebAuthnRegisterBegin(c echo.Context) error {
@@ -506,7 +606,7 @@ func (h *AuthHandlers) WebAuthnRegisterBegin(c echo.Context) error {
 	if !ok {
 		return unauthenticated(c)
 	}
-	options, sessionID, err := h.svc.BeginPasskeyRegistration(c.Request().Context(), userID)
+	options, sessionID, err := h.svc.BeginPasskeyRegistration(c.Request().Context(), userID, factorManagementTicket(c))
 	if err != nil {
 		return mapAuthError(c, err)
 	}
@@ -566,7 +666,7 @@ func (h *AuthHandlers) WebAuthnDeleteCredential(c echo.Context) error {
 	if err != nil {
 		return badRequest(c, "invalid id")
 	}
-	if err := h.svc.DeletePasskey(c.Request().Context(), userID, id); err != nil {
+	if err := h.svc.DeletePasskey(c.Request().Context(), userID, id, factorManagementTicket(c)); err != nil {
 		return mapAuthError(c, err)
 	}
 	return c.NoContent(http.StatusNoContent)
@@ -646,6 +746,12 @@ func mapAuthError(c echo.Context, err error) error {
 		return c.JSON(http.StatusServiceUnavailable, errorBody("two-factor verification is temporarily unavailable; try again"))
 	case errors.Is(err, services.ErrTicketInvalid):
 		return c.JSON(http.StatusUnauthorized, errorBody("2FA ticket is invalid or expired; sign in again"))
+	case errors.Is(err, services.ErrFactorManagementProofInvalid):
+		return c.JSON(http.StatusForbidden, errorBody("current password or authentication factor is invalid"))
+	case errors.Is(err, services.ErrFactorManagementAuthorization):
+		return c.JSON(http.StatusForbidden, errorBody("recent factor verification is required"))
+	case errors.Is(err, services.ErrFactorManagementUnavailable):
+		return c.JSON(http.StatusServiceUnavailable, errorBody("factor verification is temporarily unavailable; try again"))
 	case errors.Is(err, services.ErrTooManyAttempts):
 		return c.JSON(http.StatusTooManyRequests, errorBody("too many failed attempts; try again later"))
 	case errors.Is(err, services.ErrTOTPAlreadyEnabled):
@@ -677,11 +783,24 @@ func mapAuthError(c echo.Context, err error) error {
 	}
 }
 
+func factorManagementTicket(c echo.Context) string {
+	return strings.TrimSpace(c.Request().Header.Get(factorManagementTicketHeader))
+}
+
 // loginContext is the request context carrying the client IP, which the
 // auth service's per-(account, IP) sign-in backoff keys on. RealIP honors
 // the router's IPExtractor, the same source the per-IP limiter uses.
 func loginContext(c echo.Context) context.Context {
 	return services.WithLoginClientIP(c.Request().Context(), c.RealIP())
+}
+
+func bearerToken(r *http.Request) string {
+	const prefix = "bearer "
+	raw := r.Header.Get(echo.HeaderAuthorization)
+	if !strings.HasPrefix(strings.ToLower(raw), prefix) {
+		return ""
+	}
+	return strings.TrimSpace(raw[len(prefix):])
 }
 
 func badRequest(c echo.Context, msg string) error {

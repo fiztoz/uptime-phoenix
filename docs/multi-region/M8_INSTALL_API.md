@@ -8,6 +8,8 @@ admin-only asynchronous routes and the API-local service that start it. It is
 or installation success. `resources_ready` is the best outcome and means "all
 four systemd resources applied", not "probe installed and running".
 
+To compare what is present on an existing host with its recorded install, see [Systemd maintenance](M8_SYSTEMD_MAINTENANCE.md). This is a read-only check, not another install.
+
 **Host preparation.** The installer authenticates only with the restricted deployment
 key. A host gets the helper, the stage-authority key and that restricted entry once,
 either by hand ([TESTING.md](../TESTING.md#m8-host-authorized-systemd-actions-data_directory-unit_file-service))
@@ -164,6 +166,12 @@ and responses are `Cache-Control: no-store`.
 
 POST takes one strict JSON object (≤ 128 KiB) that refuses unknown, duplicate,
 case-variant or null keys and trailing JSON.
+
+Optional `listen_port` selects the hub-facing TCP port (1024–65535; omitted or 0 means
+8443). It is separate from the SSH port. Systemd listens there directly; Docker
+publishes it to container port 8443. The install receipt returns the effective port.
+For custom ports, deploy a matching host helper first: old helpers reject the extended
+frame. Existing default-port units, grants and frames retain their original bytes.
 
 An optional `mode` selects `systemd` (the default) or `docker`. A Docker install
 replaces the binary members with these, and any `binary_*` member is refused:

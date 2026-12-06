@@ -144,6 +144,9 @@ export interface UptimeHistoryPeriod {
 
 export interface PublicStatusResponse {
   status_page: StatusPage;
+  // Present only after a protected page's access code is verified. This
+  // page-scoped capability, not the human access code, belongs in feed URLs.
+  feed_token?: string;
   // True when PUBLIC_URL is set and the page has an active SMTP channel.
   // Never exposes provider details.
   subscriptions_available: boolean;

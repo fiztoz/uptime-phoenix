@@ -201,22 +201,32 @@ CHART_SRC="${OUT_DIR}/chart-src"
 rm -rf "$CHART_SRC"
 cp -R charts/uptime-phoenix "$CHART_SRC"
 # Portable in-place appVersion stamp.
-python3 - "$CHART_SRC/Chart.yaml" "$VERSION" <<'PY'
+app_version="$(python3 scripts/release/chart-app-version.py "$VERSION")"
+python3 - "$CHART_SRC/Chart.yaml" "$VERSION" "$app_version" <<'PY'
 import pathlib, sys, re
 path = pathlib.Path(sys.argv[1])
-version = sys.argv[2]
+version, app_version = sys.argv[2:]
 text = path.read_text(encoding="utf-8")
 text2, version_count = re.subn(r'(?m)^version:\s*.*$', f'version: "{version}"', text, count=1)
-text2, app_count = re.subn(r'(?m)^appVersion:\s*.*$', f'appVersion: "{version}"', text2, count=1)
+text2, app_count = re.subn(r'(?m)^appVersion:\s*.*$', f'appVersion: "{app_version}"', text2, count=1)
 if version_count != 1 or app_count != 1:
     raise SystemExit(f"failed to stamp version metadata in {path}")
 path.write_text(text2, encoding="utf-8")
-print(f"stamped version={version} appVersion={version}")
+print(f"stamped version={version} appVersion={app_version}")
 PY
+
+# Always stamp both pins before packaging. In the local all-stages path
+# the verified inputs are the binaries just built under BIN_DIR; on CI only
+# their bounded metadata needs to cross from the binary job to this job.
+if [[ -n "${INSTALLER_ASSETS:-}" ]]; then
+  printf '%s\n' "$INSTALLER_ASSETS"
+else
+  python3 scripts/release/installer-pins.py manifest "$app_version" "$BIN_DIR"
+fi | python3 scripts/release/installer-pins.py stamp "$app_version" "$CHART_SRC/values.yaml"
 
 if command -v helm >/dev/null 2>&1; then
   helm lint "$CHART_SRC"
-  helm package "$CHART_SRC" --version "$VERSION" --app-version "$VERSION" --destination "$CHART_DIR"
+  helm package "$CHART_SRC" --version "$VERSION" --app-version "$app_version" --destination "$CHART_DIR"
   helm template uptime-phoenix "$CHART_SRC" > "${OUT_DIR}/helm-template.yaml"
 else
   echo "    helm not installed; skipped package/lint/template" >&2
@@ -263,6 +273,60 @@ prove_image_binary() {
 
 }
 
+locked_base() {
+  local lock="$1" key="$2" expected_ref="$3" count value digest
+  count="$(grep -c "^${key}=" "$lock" || true)"
+  if [[ "$count" != 1 ]]; then
+    echo "ERROR: release base lock must contain exactly one ${key}" >&2
+    exit 1
+  fi
+  value="$(sed -n "s/^${key}=//p" "$lock")"
+  digest="${value##*@}"
+  if [[ "$value" != "${expected_ref}@${digest}" || ! "$digest" =~ ^sha256:[0-9a-f]{64}$ ]]; then
+    echo "ERROR: ${key} must pin ${expected_ref} by sha256 digest" >&2
+    exit 1
+  fi
+  printf '%s\n' "$value"
+}
+
+export_release_image() {
+  local name="$1" tag="$2" dockerfile="$3" target="$4"
+  shift 4
+  local archive="${IMG_DIR}/${name}.oci.tar"
+  local metadata="${IMG_DIR}/${name}.metadata.json"
+  local digest_file="${IMG_DIR}/${name}.digest"
+  local target_args=()
+  if [[ -n "$target" ]]; then
+    target_args=(--target "$target")
+  fi
+  echo "    export gated multi-arch OCI image -> ${archive}"
+  docker buildx build \
+    --platform linux/amd64,linux/arm64 \
+    "${target_args[@]}" \
+    --build-arg "VERSION=${VERSION}" \
+    "$@" \
+    -t "$tag" \
+    --provenance=mode=max \
+    --metadata-file "$metadata" \
+    --output "type=oci,oci-mediatypes=true,compression=gzip,force-compression=true,dest=${archive}" \
+    -f "$dockerfile" \
+    .
+  python3 - "$archive" "$metadata" "$digest_file" <<'PY'
+import json
+from pathlib import Path
+import re
+import sys
+
+archive, metadata, digest_file = map(Path, sys.argv[1:])
+if not archive.is_file() or archive.stat().st_size == 0:
+    raise SystemExit(f"missing OCI archive: {archive}")
+digest = json.loads(metadata.read_text(encoding="utf-8")).get("containerimage.digest", "")
+if not re.fullmatch(r"sha256:[0-9a-f]{64}", digest):
+    raise SystemExit(f"invalid gated image digest in {metadata}")
+digest_file.write_text(digest + "\n", encoding="ascii")
+PY
+}
+
 # ── Multi-arch images (load/export only — never push) ───────────────────────
 if want_stage images && [[ "${SKIP_DOCKER:-0}" != "1" ]]; then
   echo "==> Docker multi-arch builds (no push)"
@@ -270,6 +334,30 @@ if want_stage images && [[ "${SKIP_DOCKER:-0}" != "1" ]]; then
     echo "ERROR: Docker is required when the images stage is selected" >&2
     exit 1
   else
+    base_lock="${IMG_DIR}/base-images.env"
+    lock_tmp="${base_lock}.tmp.$$"
+    if ! ./scripts/release/resolve-base-images.sh > "$lock_tmp"; then
+      rm -f "$lock_tmp"
+      exit 1
+    fi
+    mv "$lock_tmp" "$base_lock"
+    node_base="$(locked_base "$base_lock" NODE_BASE_IMAGE node:22-alpine)"
+    alpine_base="$(locked_base "$base_lock" ALPINE_BASE_IMAGE alpine:3.24)"
+    go_base="$(locked_base "$base_lock" GO_BASE_IMAGE golang:1.27.4-alpine)"
+    distroless_base="$(locked_base "$base_lock" DISTROLESS_BASE_IMAGE gcr.io/distroless/static-debian12:nonroot)"
+    nginx_base="$(locked_base "$base_lock" NGINX_BASE_IMAGE nginxinc/nginx-unprivileged:1.31-alpine)"
+    common_base_args=(
+      --build-arg "NODE_BASE_IMAGE=${node_base}"
+      --build-arg "ALPINE_BASE_IMAGE=${alpine_base}"
+      --build-arg "GO_BASE_IMAGE=${go_base}"
+      --build-arg "DISTROLESS_BASE_IMAGE=${distroless_base}"
+    )
+    split_base_args=("${common_base_args[@]}" --build-arg "NGINX_BASE_IMAGE=${nginx_base}")
+    probe_base_args=(
+      --build-arg "GO_BASE_IMAGE=${go_base}"
+      --build-arg "DISTROLESS_BASE_IMAGE=${distroless_base}"
+    )
+
     # All-in-one image for linux/amd64 and linux/arm64 separately so we can
     # inspect the binary architecture of each, then optionally combine.
     for arch in amd64 arm64; do
@@ -279,6 +367,7 @@ if want_stage images && [[ "${SKIP_DOCKER:-0}" != "1" ]]; then
         --platform "linux/${arch}" \
         --build-arg "VERSION=${VERSION}" \
         --build-arg "USE_PREBUILT_WEB=1" \
+        "${common_base_args[@]}" \
         -t "$tag" \
         --load \
         -f Dockerfile \
@@ -301,6 +390,7 @@ if want_stage images && [[ "${SKIP_DOCKER:-0}" != "1" ]]; then
       echo "    buildx build probe linux/${arch} -> ${probe_tag}"
       if ! docker buildx build --platform "linux/${arch}" \
         --build-arg "VERSION=${VERSION}" \
+        "${probe_base_args[@]}" \
         -t "$probe_tag" --load -f Dockerfile.probe .; then
         echo "ERROR: probe linux/${arch} image build failed" >&2
         exit 1
@@ -315,6 +405,7 @@ if want_stage images && [[ "${SKIP_DOCKER:-0}" != "1" ]]; then
           --target "$target" \
           --build-arg "VERSION=${VERSION}" \
           --build-arg "USE_PREBUILT_WEB=1" \
+          "${split_base_args[@]}" \
           -t "$tag" \
           --load \
           -f Dockerfile.split \
@@ -326,6 +417,17 @@ if want_stage images && [[ "${SKIP_DOCKER:-0}" != "1" ]]; then
           prove_image_binary "$tag" "$arch" "uptime-phoenix-${target}" "/uptime-phoenix-${target}"
         fi
       done
+    done
+
+    # These archives, not a later rebuild, are the only image bytes eligible
+    # for publication after the release-environment approval.
+    export_release_image uptime-phoenix "uptime-phoenix:${VERSION}" Dockerfile "" \
+      --build-arg "USE_PREBUILT_WEB=1" "${common_base_args[@]}"
+    export_release_image uptime-phoenix-probe "uptime-phoenix-probe:${VERSION}" Dockerfile.probe "" \
+      "${probe_base_args[@]}"
+    for target in api worker web; do
+      export_release_image "uptime-phoenix-${target}" "uptime-phoenix-${target}:${VERSION}" \
+        Dockerfile.split "$target" --build-arg "USE_PREBUILT_WEB=1" "${split_base_args[@]}"
     done
   fi
 else
@@ -363,6 +465,15 @@ if want_stage inventory; then
   echo
   echo "## Image arch proof"
   cat "${OUT_DIR}/image-arch-proof.txt" 2>/dev/null || echo "(none)"
+  echo
+  echo "## Gated OCI image digests"
+  for digest_file in "${IMG_DIR}"/*.digest; do
+    [[ -f "$digest_file" ]] || continue
+    echo "$(basename "$digest_file" .digest): $(cat "$digest_file")"
+  done
+  echo
+  echo "## Immutable release bases"
+  cat "${IMG_DIR}/base-images.env" 2>/dev/null || echo "(none)"
   echo
   echo "## Binary arch listing"
   cat "${OUT_DIR}/binary-arch.txt" 2>/dev/null || echo "(none)"

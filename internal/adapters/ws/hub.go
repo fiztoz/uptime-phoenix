@@ -16,13 +16,13 @@ import (
 	"github.com/fiztoz/uptime-phoenix/internal/core/services"
 )
 
-// jwtCtxKey is the typed context key carrying the JWT passed via the
-// /ws?token=... query parameter. A typed key avoids collisions with other
-// packages that might use a plain string key for the same value.
+// jwtCtxKey is the typed context key carrying the JWT read from the scoped
+// WebSocket session cookie. A typed key avoids collisions with other packages
+// that might use a plain string key for the same value.
 type jwtCtxKey struct{}
 
 // WithJWT returns a context carrying the JWT extracted from the WS upgrade
-// query string, so HandleWebSocket can read it without a shared global.
+// cookie, so HandleWebSocket can read it without a shared global.
 func WithJWT(ctx context.Context, token string) context.Context {
 	return context.WithValue(ctx, jwtCtxKey{}, token)
 }
@@ -55,6 +55,12 @@ const StatusUnauthorized websocket.StatusCode = 4001
 // bus. Worst case, a revoked user keeps receiving events for at most this long.
 // Shorten it if that window ever matters more than the extra queries.
 const visibilityTTL = 30 * time.Second
+
+// sessionRevalidationInterval bounds how long an established connection can
+// survive a missed account invalidation. JWT expiry is enforced separately by
+// an exact deadline timer; this interval covers deactivation, deletion, and
+// principal-storage failures even when no access.invalidate event is observed.
+const sessionRevalidationInterval = 30 * time.Second
 
 // clientSendBufSize is the per-client outbound queue.
 //
@@ -140,6 +146,16 @@ type Hub struct {
 	// which happens once the bus closes its subscriber channels on shutdown.
 	listenDone chan struct{}
 	statsDone  chan struct{}
+
+	// accessTrigger, accessPending and accessDone run access refreshes (an
+	// access.changed frame plus a fresh monitor.list) on accessWorker instead
+	// of the fan-out loop. accessPending holds the user ids whose grants
+	// changed since the worker last ran, so a burst of invalidations for one
+	// user costs one snapshot rebuild, not one per invalidation.
+	accessTrigger chan struct{}
+	accessMu      sync.Mutex
+	accessPending map[int64]struct{}
+	accessDone    chan struct{}
 	// statsDebounce is settable so tests do not have to sleep out the production
 	// window. Zero means "use statsDebounce".
 	statsWindow time.Duration
@@ -155,11 +171,21 @@ type Client struct {
 	ID     string
 	UserID int64
 	send   chan []byte
+	// sessionChanged wakes the connection's session guard after an account or
+	// access invalidation. It is buffered and coalesced so the EventBus fan-out
+	// path never waits on a database-backed principal check.
+	sessionChanged chan struct{}
 	// closed is set when the socket is gone so fan-out can skip this client.
 	// The send channel is intentionally NOT closed: closing it while listen()
 	// is in send() is a data race (and used to panic the process). send()
 	// still recover()s if a test closes the channel.
 	closed atomic.Bool
+
+	// snapshotAll records whether the last monitor.list sent to this client was
+	// built from an all-monitors scope (admin or can_view_all_monitors). Such a
+	// scope does not depend on grants, so a grant change that leaves the client
+	// with an all-monitors scope does not need a new snapshot.
+	snapshotAll atomic.Bool
 
 	visMu      sync.Mutex
 	visAll     bool           // true for admins / can_view_all_monitors: every monitor, no id set needed
@@ -191,6 +217,9 @@ func NewHub(
 		statsTrigger:  make(chan struct{}, 1),
 		listenDone:    make(chan struct{}),
 		statsDone:     make(chan struct{}),
+		accessTrigger: make(chan struct{}, 1),
+		accessPending: make(map[int64]struct{}),
+		accessDone:    make(chan struct{}),
 	}
 	// Prefer the batched lookup when the repository offers it. Both production
 	// adapters do (they carry compile-time assertions); the fallback exists for
@@ -200,6 +229,7 @@ func NewHub(
 	}
 	go h.listen()
 	go h.statsWorker()
+	go h.accessWorker()
 	return h
 }
 
@@ -272,6 +302,7 @@ func (h *Hub) listen() {
 	// sender on statsTrigger, so closing it here is safe.
 	defer close(h.listenDone)
 	defer close(h.statsTrigger)
+	defer close(h.accessTrigger)
 
 	for {
 		var (
@@ -285,16 +316,17 @@ func (h *Hub) listen() {
 			}
 			if fields, ok := ev.Payload.(map[string]any); ok && h.access != nil {
 				userID := extractInt64(fields, "user_id")
+				// Dropping the cached scope stays inline, so the very next
+				// event is already filtered against the new grants. The
+				// snapshot rebuild does not: it reads the whole visible
+				// inventory, and running it here once per invalidation held
+				// up every heartbeat behind it (see accessWorker).
 				h.access.ClearCachedPermissions(userID)
 				h.invalidateVisibility()
-				for _, client := range h.snapshotClients() {
-					if client.UserID == userID {
-						h.send(client, []byte(`{"type":"access.changed","payload":{}}`))
-						ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-						h.sendMonitorList(ctx, client)
-						cancel()
-					}
+				if principalChanged, _ := fields["principal_changed"].(bool); principalChanged {
+					h.requestSessionRevalidation(userID)
 				}
+				h.requestAccessRefresh(userID)
 			}
 		case ev, ok = <-commandCh:
 			if !ok {
@@ -386,6 +418,93 @@ func (h *Hub) statsWorker() {
 
 		h.emitStatsUpdate()
 	}
+}
+
+// requestAccessRefresh queues a snapshot refresh for userID's clients without
+// waiting for it. Like requestStatsUpdate it never blocks the fan-out loop.
+func (h *Hub) requestAccessRefresh(userID int64) {
+	h.accessMu.Lock()
+	h.accessPending[userID] = struct{}{}
+	h.accessMu.Unlock()
+	select {
+	case h.accessTrigger <- struct{}{}:
+	default:
+	}
+}
+
+// requestSessionRevalidation wakes the session guards for one user's clients.
+// The guards perform the repository-backed check outside the EventBus loop.
+func (h *Hub) requestSessionRevalidation(userID int64) {
+	if userID <= 0 {
+		return
+	}
+	for _, client := range h.snapshotClients() {
+		if client.UserID != userID {
+			continue
+		}
+		select {
+		case client.sessionChanged <- struct{}{}:
+		default:
+		}
+	}
+}
+
+// accessWorker sends access.changed and a fresh monitor.list to the clients of
+// every user whose grants changed, off the fan-out loop.
+//
+// Each monitor create writes a creator grant, and each grant publishes
+// access.invalidate. The fan-out loop used to rebuild and send the full
+// monitor.list inline for every one of them: during the M6 F2 run, 1,000
+// creates queued 1,000 rebuilds of a 1,000-monitor snapshot, which kept the hub
+// CPU near 100 % for about ten minutes after the creates finished and held
+// WebSocket fan-out behind each rebuild. Now the loop only records the user id;
+// this worker waits one debounce window, takes every pending user at once and
+// refreshes each user's clients a single time.
+func (h *Hub) accessWorker() {
+	defer close(h.accessDone)
+	for range h.accessTrigger {
+		window := h.statsWindow
+		if window <= 0 {
+			window = statsDebounce
+		}
+		timer := time.NewTimer(window)
+		<-timer.C
+		timer.Stop()
+
+		h.accessMu.Lock()
+		pending := h.accessPending
+		h.accessPending = make(map[int64]struct{})
+		h.accessMu.Unlock()
+		// A trigger that arrived during the window is covered by this pass.
+		select {
+		case <-h.accessTrigger:
+		default:
+		}
+
+		for _, client := range h.snapshotClients() {
+			if _, ok := pending[client.UserID]; ok {
+				h.refreshAccess(client)
+			}
+		}
+	}
+}
+
+// refreshAccess tells one client its access changed and resends its snapshot.
+//
+// A client whose last snapshot came from an all-monitors scope, and whose scope
+// is still all-monitors, is skipped: grants do not change what such a user can
+// see, so the refresh would only wipe the dashboard and resend the same list.
+// That is the common case, because an admin's own creates publish the
+// invalidations. Any other client, including one that lost or gained the
+// all-monitors scope, gets the refresh.
+func (h *Hub) refreshAccess(client *Client) {
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	if all, _ := h.visibilityFor(ctx, client); all && client.snapshotAll.Load() {
+		return
+	}
+	h.send(client, []byte(`{"type":"access.changed","payload":{}}`))
+	h.sendMonitorList(ctx, client)
 }
 
 // broadcastMonitorUpdate resolves the real status for a monitor.update event
@@ -762,9 +881,10 @@ func (h *Hub) ActiveConnections() int {
 // exists so tests can construct a client the same way HandleWebSocket does.
 func NewClient(id string, userID int64) *Client {
 	return &Client{
-		ID:     id,
-		UserID: userID,
-		send:   make(chan []byte, clientSendBufSize),
+		ID:             id,
+		UserID:         userID,
+		send:           make(chan []byte, clientSendBufSize),
+		sessionChanged: make(chan struct{}, 1),
 	}
 }
 
@@ -772,21 +892,22 @@ func NewClient(id string, userID int64) *Client {
 func (c *Client) Outbound() <-chan []byte { return c.send }
 
 // HandleWebSocket accepts a WebSocket connection, authenticates it via the
-// JWT on the context (query param, set by the HTTP upgrade handler), creates
-// a Client, and runs read/write pumps until the connection closes.
+// session JWT on the context (read from the scoped HttpOnly cookie by the HTTP
+// upgrade handler), creates a Client, and runs read/write pumps until the
+// connection closes.
 //
 // A missing or invalid JWT closes the socket with StatusUnauthorized (4001)
 // rather than RFC 6455 1008. The dashboard only treats 4001–4003 as logout;
 // 1008 was retried and the UI never received monitor.list.
 func (h *Hub) HandleWebSocket(ctx context.Context, conn *websocket.Conn, authSvc *services.AuthService) {
-	// Extract JWT from query parameter (browsers can't set WS headers).
+	// Extract the session JWT supplied by the HTTP upgrade handler.
 	jwt := JWTFromContext(ctx)
 	if jwt == "" {
 		h.log.Warn("ws: missing JWT in connection")
 		_ = conn.Close(StatusUnauthorized, "unauthorized")
 		return
 	}
-	userID, err := authSvc.VerifyToken(ctx, jwt)
+	userID, expiresAt, err := authSvc.VerifySession(ctx, jwt)
 	if err != nil {
 		h.log.Warn("ws: invalid JWT in connection", "error", err)
 		_ = conn.Close(StatusUnauthorized, "unauthorized")
@@ -808,7 +929,7 @@ func (h *Hub) HandleWebSocket(ctx context.Context, conn *websocket.Conn, authSvc
 	defer cancel()
 
 	var wg sync.WaitGroup
-	wg.Add(2)
+	wg.Add(3)
 	go func() {
 		defer wg.Done()
 		defer cancel()
@@ -818,6 +939,11 @@ func (h *Hub) HandleWebSocket(ctx context.Context, conn *websocket.Conn, authSvc
 		defer wg.Done()
 		defer cancel()
 		h.readPump(ctx, conn, client)
+	}()
+	go func() {
+		defer wg.Done()
+		defer cancel()
+		h.sessionPump(ctx, conn, client, authSvc, jwt, expiresAt)
 	}()
 
 	h.AddClient(client)
@@ -830,6 +956,46 @@ func (h *Hub) HandleWebSocket(ctx context.Context, conn *websocket.Conn, authSvc
 	h.RemoveClient(client)
 	_ = conn.Close(websocket.StatusNormalClosure, "")
 	h.log.Info("ws client disconnected", "client_id", client.ID, "user_id", userID)
+}
+
+// sessionPump binds an established connection to its JWT deadline and current
+// principal state. Expiry closes at the signed deadline; account/access events
+// trigger an immediate recheck, with periodic checks as a missed-event backstop.
+func (h *Hub) sessionPump(
+	ctx context.Context,
+	conn *websocket.Conn,
+	client *Client,
+	authSvc *services.AuthService,
+	token string,
+	expiresAt time.Time,
+) {
+	expiry := time.NewTimer(time.Until(expiresAt))
+	defer expiry.Stop()
+	revalidate := time.NewTicker(sessionRevalidationInterval)
+	defer revalidate.Stop()
+
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-expiry.C:
+			h.closeUnauthorized(conn, client, "session expired")
+			return
+		case <-revalidate.C:
+		case <-client.sessionChanged:
+		}
+
+		if _, err := authSvc.VerifyToken(ctx, token); err != nil {
+			h.log.Warn("ws: established session is no longer authorized", "client_id", client.ID, "user_id", client.UserID, "error", err)
+			h.closeUnauthorized(conn, client, "unauthorized")
+			return
+		}
+	}
+}
+
+func (h *Hub) closeUnauthorized(conn *websocket.Conn, client *Client, reason string) {
+	client.closed.Store(true)
+	_ = conn.Close(StatusUnauthorized, reason)
 }
 
 // writePump writes messages from the client's send channel to the WebSocket connection.

@@ -15,9 +15,11 @@ import (
 	httppkg "github.com/fiztoz/uptime-phoenix/internal/adapters/http"
 	"github.com/fiztoz/uptime-phoenix/internal/adapters/http/handlers"
 	"github.com/fiztoz/uptime-phoenix/internal/adapters/probe"
+	"github.com/fiztoz/uptime-phoenix/internal/adapters/repository"
 	"github.com/fiztoz/uptime-phoenix/internal/adapters/repository/mariadb"
 	"github.com/fiztoz/uptime-phoenix/internal/adapters/repository/sqlite"
 	"github.com/fiztoz/uptime-phoenix/internal/core/domain"
+	"github.com/fiztoz/uptime-phoenix/internal/core/ports"
 	"github.com/fiztoz/uptime-phoenix/internal/core/services"
 )
 
@@ -70,7 +72,7 @@ func TestM5HistoryAPI(t *testing.T) {
 			health := services.NewMonitorHealthService(repos.monitors, r.f.assignments, r.f.commits, access)
 			health.SetProjections(r.f.projections)
 			reader := services.NewMonitorRegionalService(health, r.f.registry)
-			reader.SetHistory(r.f.commits, r.f.assignments)
+			reader.SetHistory(repository.NewRegionalCommitStore(r.f.db), r.f.assignments)
 			hbHandlers := handlers.NewHeartbeatHandlers(services.NewHeartbeatService(repos.heartbeats, nil), access)
 			hbHandlers.SetOverall(reader)
 			jwt := auth.NewJWTAuthenticator(strings.Repeat("m5-history-test-key", 4), 1, repos.users)
@@ -260,9 +262,110 @@ func TestM5HistoryAPI(t *testing.T) {
 				t.Fatalf("unrelated probe after unassign: %d %s", rec.Code, rec.Body.String())
 			}
 
+			verifyFullRegionalChart(t, r, func(hours int) *httptest.ResponseRecorder {
+				path := fmt.Sprintf("/api/monitors/%d/probes/%s/heartbeats/chart?hours=%d", r.monitor, related, hours)
+				return request(e, path, viewerToken)
+			})
+
 			if rec := request(router(false), historyPath, viewerToken); rec.Code != 503 || !strings.Contains(rec.Body.String(), "probes_disabled") {
 				t.Fatalf("disabled routes: %d %s", rec.Code, rec.Body.String())
 			}
 		})
+	}
+}
+
+// verifyFullRegionalChart drives the HTTP endpoint with more measured
+// observations in one bucket than the former cap on the entire chart.
+func verifyFullRegionalChart(t *testing.T, r replayFixture, request func(hours int) *httptest.ResponseRecorder) {
+	t.Helper()
+	type sample struct {
+		MonitorID, AssignmentGeneration, ConfigRevision, Seq int64
+		ProbeID, StreamID, Message                           string
+		Status, RawStatus                                    domain.Status
+		DownCount, Ping                                      int
+		ObservedAt, ReceivedAt                               time.Time
+	}
+	late := r.at.Truncate(time.Hour).Add(-time.Hour)
+	// One microsecond before an hour boundary must stay in the preceding
+	// bucket on both engines, including SQLite's fractional time parser.
+	early := late.Add(-48*time.Hour - time.Microsecond)
+	rows := make([]sample, 0, 2006)
+	add := func(at time.Time, probe string, status domain.Status, ping int) {
+		rows = append(rows, sample{
+			MonitorID: r.monitor, ProbeID: probe, StreamID: "8cb9c6f1-9765-4e69-9911-594943d28219",
+			AssignmentGeneration: 1, Seq: int64(len(rows) + 1), Status: status, RawStatus: status,
+			ObservedAt: at, ReceivedAt: at, Ping: ping,
+		})
+	}
+	add(early, r.session.ProbeID, domain.StatusDown, 13)
+	add(early, r.session.ProbeID, domain.StatusPending, 0)
+	add(early, r.session.ProbeID, domain.StatusUnknown, 0)
+	for i := 1; i <= 2001; i++ {
+		add(late, r.session.ProbeID, domain.StatusUp, i)
+	}
+	add(late, domain.LocalProbeID, domain.StatusUp, 9000)
+	add(late.Add(-8*24*time.Hour), r.session.ProbeID, domain.StatusUp, 9000)
+	if _, err := r.f.db.NewInsert().Model(&rows).ModelTableExpr("probe_observations").Exec(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	// All three early samples share a microsecond. DOWN/PENDING form one
+	// run, followed by UNKNOWN by insertion ID. Cap the runs, not the bucket.
+	clock := time.FixedZone("UTC+7", 7*60*60)
+	from, to := early.Add(-time.Microsecond).In(clock), early.In(clock)
+	buckets, newest, err := repository.NewRegionalCommitStore(r.f.db).AggregateRegionalChart(t.Context(), r.monitor, r.session.ProbeID, from, to, time.Hour, 1)
+	if err != nil || len(buckets) != 1 || buckets[0].PingSum != 13 || len(newest) != 1 ||
+		newest[0].Kind != ports.StatusRunUnknown || !newest[0].Start.Equal(early) || !newest[0].End.Equal(early) {
+		t.Fatalf("regional chart tie or inclusive UTC bound: buckets=%v runs=%v err=%v", buckets, newest, err)
+	}
+	parse := func(hours int) (map[time.Time][3]float64, []domain.Status) {
+		t.Helper()
+		rec := request(hours)
+		if rec.Code != http.StatusOK {
+			t.Fatalf("regional chart: %d %s", rec.Code, rec.Body.String())
+		}
+		var chart struct {
+			Buckets []struct {
+				Time          time.Time
+				Min, Avg, Max float64
+			}
+			Downtime         []struct{ Start, End time.Time } `json:"downtime_intervals"`
+			Unknown          []struct{ Start, End time.Time } `json:"unknown_intervals"`
+			Scope            string
+			LatencyAvailable bool `json:"latency_available"`
+		}
+		if err := json.Unmarshal(rec.Body.Bytes(), &chart); err != nil {
+			t.Fatal(err)
+		}
+		if chart.Scope != "regional" || !chart.LatencyAvailable {
+			t.Fatalf("invalid chart source: %+v", chart)
+		}
+		buckets := make(map[time.Time][3]float64, len(chart.Buckets))
+		for _, b := range chart.Buckets {
+			if b.Min == 9000 || b.Max == 9000 {
+				t.Fatalf("unrelated evidence in bucket: %+v", b)
+			}
+			buckets[b.Time] = [3]float64{b.Min, b.Avg, b.Max}
+		}
+		var earlyRuns []domain.Status
+		for _, run := range chart.Downtime {
+			if run.Start.Equal(early.Truncate(time.Second)) && run.End.Equal(run.Start) {
+				earlyRuns = append(earlyRuns, domain.StatusDown)
+			}
+		}
+		for _, run := range chart.Unknown {
+			if run.Start.Equal(early.Truncate(time.Second)) && run.End.Equal(run.Start) {
+				earlyRuns = append(earlyRuns, domain.StatusUnknown)
+			}
+		}
+		return buckets, earlyRuns
+	}
+	week, runs := parse(168)
+	if week[early.Truncate(time.Hour)] != [3]float64{13, 13, 13} || week[late] != [3]float64{1, 1001, 2001} ||
+		!slices.Equal(runs, []domain.Status{domain.StatusDown, domain.StatusUnknown}) {
+		t.Fatalf("week chart buckets=%v, early runs=%v", week, runs)
+	}
+	day, runs := parse(24)
+	if _, included := day[early.Truncate(time.Hour)]; included || len(runs) != 0 || day[late] != [3]float64{1, 1001, 2001} {
+		t.Fatalf("day chart buckets=%v, early runs=%v", day, runs)
 	}
 }

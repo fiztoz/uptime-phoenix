@@ -18,6 +18,10 @@ type regionalHistoryObsFake struct {
 	listCalls int
 }
 
+func (f *regionalHistoryObsFake) AggregateRegionalChart(context.Context, int64, string, time.Time, time.Time, time.Duration, int) ([]ports.LatencyBucket, []ports.StatusRun, error) {
+	return nil, nil, f.err
+}
+
 func (f *regionalHistoryObsFake) ListObservations(_ context.Context, monitorID int64, probeID string, from, to time.Time) ([]domain.RegionalObservation, error) {
 	f.listCalls++
 	f.probe = probeID

@@ -67,7 +67,7 @@ func (e *ProbeActivationExecutor) Forget() {
 // ApplyStep runs one step for an exact reservation receipt. Reports are
 // joined and conservative: applied only on a confirmed effect, not_started
 // when nothing was attempted (or the hub refused before any write), unknown
-// otherwise. It never returns an error.
+// otherwise. Only a failed pre-enrollment readiness check carries a fixed cause.
 func (e *ProbeActivationExecutor) ApplyStep(ctx context.Context, activation domain.ProbeActivation, kind string) (domain.ProbeInstallResourceOutcome, domain.ProbeActivationFacts, error) {
 	var noFacts domain.ProbeActivationFacts
 	notStarted := domain.ProbeInstallResourceOutcome{State: domain.ProbeInstallResourceNotStarted, ErrorCode: "not_started"}
@@ -138,7 +138,7 @@ func (e *ProbeActivationExecutor) ApplyStep(ctx context.Context, activation doma
 		readyErr := e.ready.WaitReady(readyCtx, identity.Endpoint())
 		cancel()
 		if readyErr != nil {
-			return notStarted, noFacts, nil //nolint:nilerr // ApplyStep never returns an error; the outcome is carried in the returned state
+			return notStarted, noFacts, ports.ErrProbeEndpointNotReady
 		}
 		operation, err := e.admin.EnrollSource(ctx, activation.Facts.ProbeID, token, activation.Facts.StreamID)
 		switch {

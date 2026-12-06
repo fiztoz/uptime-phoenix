@@ -4,15 +4,14 @@
 #
 #   prepare
 #     ├── ci_gate        (publish only: green CI at the exact tag commit)
-#     ├── dry_binaries   (cross-compile + checksums + SBOM)   ┐
-#     ├── dry_chart      (helm lint/package/template)         ├─ parallel
-#     └── dry_images     (multi-arch buildx, no push)         ┘
-#              ↓  (all three must succeed)
+#     ├── dry_binaries → dry_chart (package with this run's installer pins)
+#     └── dry_images (in parallel; multi-arch buildx, no push)
+#              ↓  (Helm-only tags skip binaries and use the published app pins)
 #   dry_run  (aggregate: assemble INVENTORY, upload combined release-<version>)
 #              ↓  (Environment "release" approval on any publish job)
-#     ├── publish_aio    (multi-arch all-in-one image + cosign)   ┐
-#     ├── publish_split  (matrix api/worker/web + cosign)         ├─ parallel
-#     ├── publish_probe  (multi-arch probe image + cosign)        ┤
+#     ├── publish_aio    (promote gated all-in-one OCI + cosign)   ┐
+#     ├── publish_split  (promote gated api/worker/web + cosign)   ├─ parallel
+#     ├── publish_probe  (promote gated probe OCI + cosign)        ┤
 #     └── publish_chart  (helm OCI push)                          ┘
 #              ↓  (all selected publish jobs must succeed)
 #   create_release  (attach binaries/chart/INVENTORY to GitHub Release)
@@ -25,7 +24,8 @@
 #     environment only allows tags matching v*. GitHub evaluates that policy
 #     against github.ref (the dispatched ref), not the tag the job later checks
 #     out. Dispatch-from-main fails the publish jobs in ~1s with empty steps.
-#   - push of tags matching v*: dry-run then publish ALL artifacts for that tag.
+#   - vX.Y.Z is an application release. Helm-only vchart-X.Y.Z tags enter via
+#     chart-release.yml and never create an application tag or publish an image.
 #
 # Integrity rules (unchanged — now enforced per parallel job via the
 # ./.github/actions/bind-release-ref composite):
@@ -55,6 +55,7 @@
 name: Release
 
 on:
+  workflow_call: {}  # Helm-only entry point reuses the exact same release gates.
   workflow_dispatch:
     inputs:
       version:
@@ -99,6 +100,7 @@ on:
   push:
     tags:
       - "v*"
+      - "!vchart-*"  # chart-release.yml owns these; do not start two publishers.
 
 permissions:
   contents: read
@@ -139,6 +141,7 @@ jobs:
       build_probe: ${{ steps.meta.outputs.build_probe }}
       build_chart: ${{ steps.meta.outputs.build_chart }}
       build_binaries: ${{ steps.meta.outputs.build_binaries }}
+      chart_only_tag: ${{ steps.meta.outputs.chart_only_tag }}
     steps:
       - name: Checkout release resolver
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -210,6 +213,7 @@ jobs:
       TAG_NAME: ${{ needs.prepare.outputs.tag_name }}
       PUBLISH: ${{ needs.prepare.outputs.publish }}
       EXPECTED_SHA: ${{ needs.prepare.outputs.source_sha }}
+      CHART_ONLY_TAG: ${{ needs.prepare.outputs.chart_only_tag }}
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -263,7 +267,7 @@ jobs:
 
           # Required jobs of the CI workflow (ci.yml). A required job that is
           # missing, pending, skipped, cancelled, or failed blocks publication.
-          required_jobs=(backend frontend e2e mariadb-contract helm docker actionlint repository-race-0 repository-race-1 repository-race-2 repository-race-3 repository-race-4)
+          required_jobs=(ci-scope backend frontend e2e mariadb-contract helm docker actionlint repository-race-0 repository-race-1 repository-race-2 repository-race-3 repository-race-4 repository-race-5)
 
           api="${GITHUB_API_URL:-https://api.github.com}/repos/${GITHUB_REPOSITORY}/actions"
           runs_json="$(curl -fsS \
@@ -299,8 +303,17 @@ jobs:
               -H "Accept: application/vnd.github+json" \
               -H "X-GitHub-Api-Version: 2022-11-28" \
               "${api}/runs/${run_id}/jobs?filter=latest&per_page=100")"
+            # Only an explicitly independent chart version AND evidence of a
+            # live fast-lane upgrade on this same main-push CI run qualify.
+            # A manual full CI run remains valid. No synthetic service successes.
+            run_jobs=("${required_jobs[@]}")
+            if [[ "${CHART_ONLY_TAG:-0}" == 1 ]] &&
+              jq -e --arg id "$run_id" 'any(.workflow_runs[]?; (.id|tostring)==$id and .event=="push" and .head_branch=="main")' <<<"$runs_json" >/dev/null &&
+              jq -e 'any(.jobs[]?; .name=="helm" and .conclusion=="success" and any(.steps[]?; .name=="Chart-only install and upgrade" and .status=="completed" and .conclusion=="success"))' <<<"$jobs_json" >/dev/null; then
+              run_jobs=(ci-scope helm actionlint)
+            fi
             unmet=""
-            for job in "${required_jobs[@]}"; do
+            for job in "${run_jobs[@]}"; do
               state="$(printf '%s' "${jobs_json}" | jq -r --arg job "${job}" '
                 [.jobs[]? | select(.name == $job)] as $m
                 | if ($m | length) == 0 then "missing"
@@ -329,7 +342,10 @@ jobs:
   # ── dry-run phase (parallel) ────────────────────────────────────────────────
   dry_binaries:
     name: dry-run / binaries
+    outputs:
+      installer_assets: ${{ steps.installer.outputs.assets }}
     needs: prepare
+    if: needs.prepare.outputs.chart_only_tag != '1'
     runs-on: ubuntu-latest
     timeout-minutes: 60
     permissions:
@@ -348,7 +364,7 @@ jobs:
           tag_name: ${{ needs.prepare.outputs.tag_name }}
           expected_sha: ${{ needs.prepare.outputs.source_sha }}
       - name: Setup Go
-        uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version-file: go.mod
           cache: true
@@ -387,6 +403,12 @@ jobs:
         env:
           VERSION: ${{ env.VERSION }}
         run: ./scripts/release/verify-artifacts.sh "${VERSION}" "dist/release-${VERSION}"
+      - name: Record verified SSH installer asset digests and sizes
+        id: installer
+        run: |
+          set -euo pipefail
+          assets=$(python3 scripts/release/installer-pins.py manifest "$VERSION" "dist/release-${VERSION}/binaries")
+          echo "assets=$assets" >> "$GITHUB_OUTPUT"
       - name: Upload binaries partial
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
@@ -397,7 +419,11 @@ jobs:
 
   dry_chart:
     name: dry-run / chart
-    needs: prepare
+    needs: [prepare, dry_binaries]
+    if: |
+      !cancelled() && needs.prepare.result == 'success' &&
+      (needs.dry_binaries.result == 'success' ||
+       (needs.prepare.outputs.chart_only_tag == '1' && needs.dry_binaries.result == 'skipped'))
     runs-on: ubuntu-latest
     timeout-minutes: 15
     permissions:
@@ -416,16 +442,21 @@ jobs:
           tag_name: ${{ needs.prepare.outputs.tag_name }}
           expected_sha: ${{ needs.prepare.outputs.source_sha }}
       - name: Setup Helm
-        uses: azure/setup-helm@9bc31f4ebc9c6b171d7bfbaa5d006ae7abdb4310 # v5.0.1
+        uses: azure/setup-helm@2f5e7bc67f1f9972ab16657bb795f36d8f04de0e # v5.1.0
         with:
           version: v3.16.4
       - name: Package Helm chart
         env:
           VERSION: ${{ env.VERSION }}
-          STAGES: chart
+          TAG_NAME: ${{ needs.prepare.outputs.tag_name }}
+          INSTALLER_ASSETS: ${{ needs.dry_binaries.outputs.installer_assets }}
+          # If this run publishes a chart but not the referenced binaries, pin
+          # the existing published app assets, never unpublished rebuild bytes.
+          USE_PUBLISHED_INSTALLER: ${{ needs.prepare.outputs.publish == '1' && needs.prepare.outputs.build_chart == '1' && needs.prepare.outputs.build_binaries != '1' && '1' || '0' }}
+          GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
-          ./scripts/release/dry-run.sh
+          bash scripts/release/prepare-chart-package.sh
           ls -1 "dist/release-${VERSION}/charts"/uptime-phoenix-*.tgz >/dev/null
       - name: Upload chart partial
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -492,13 +523,14 @@ jobs:
         run: |
           set -euo pipefail
           ./scripts/release/dry-run.sh
-      - name: Upload image proofs partial
+      - name: Upload gated images and proofs partial
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: dry-images-${{ env.VERSION }}
           path: dist/release-${{ env.VERSION }}/
           retention-days: 14
-          if-no-files-found: warn
+          if-no-files-found: error
+          compression-level: 0
 
   # ── dry-run aggregate / gate ────────────────────────────────────────────────
   # Runs only after every dry-run leg succeeds. Merges the partials, produces the
@@ -511,7 +543,8 @@ jobs:
     # on any real failure of the legs.
     if: |
       always() &&
-      needs.dry_binaries.result == 'success' &&
+      needs.prepare.result == 'success' &&
+      (needs.dry_binaries.result == 'success' || (needs.prepare.outputs.chart_only_tag == '1' && needs.dry_binaries.result == 'skipped')) &&
       needs.dry_chart.result == 'success' &&
       (needs.dry_images.result == 'success' || needs.dry_images.result == 'skipped')
     runs-on: ubuntu-latest
@@ -535,6 +568,7 @@ jobs:
       - name: Checkout (for dry-run.sh inventory stage)
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: Download binaries partial
+        if: needs.dry_binaries.result == 'success'
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: dry-binaries-${{ env.VERSION }}
@@ -544,9 +578,9 @@ jobs:
         with:
           name: dry-chart-${{ env.VERSION }}
           path: dist/release-${{ env.VERSION }}
-      - name: Download image proofs partial
+      - name: Download gated images and proofs partial
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-        continue-on-error: true
+        if: needs.dry_images.result == 'success'
         with:
           name: dry-images-${{ env.VERSION }}
           path: dist/release-${{ env.VERSION }}
@@ -565,6 +599,7 @@ jobs:
           path: dist/release-${{ env.VERSION }}/
           retention-days: 14
           if-no-files-found: error
+          compression-level: 0
 
   # ── publish phase (parallel) ────────────────────────────────────────────────
   # Each publish job independently rebinds to the tag commit and pushes one
@@ -596,56 +631,43 @@ jobs:
           publish: "1"
           tag_name: ${{ env.TAG_NAME }}
           expected_sha: ${{ needs.dry_run.outputs.source_sha }}
-      - name: Setup Bun
-        uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+      - name: Download gated release artifact
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          bun-version: ${{ env.BUN_VERSION }}
-      - name: Set up QEMU
-        uses: docker/setup-qemu-action@99012661954931238ded8c8b007157a8430204e1 # v4.4.0
+          name: release-${{ env.VERSION }}
+          path: dist/release-${{ env.VERSION }}
       - name: Set up Docker Buildx
         uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
       - name: Log in to GHCR
-        uses: docker/login-action@81c6f93d4bc991e510b342a00b419b3bb4efc5c6 # v4.7.0
+        uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
         with:
           registry: ghcr.io
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
       - name: Install cosign
-        uses: sigstore/cosign-installer@6f9f17788090df1f26f669e9d70d6ae9567deba6 # v4.1.2
-      - name: Build frontend for Docker prebuilt
-        run: |
-          set -euo pipefail
-          if [ ! -f web/dist/index.html ]; then
-            (
-              cd web
-              bun install --frozen-lockfile
-              bun run build
-            )
-          fi
-          test -f web/dist/index.html
-      - name: Push and sign multi-arch all-in-one image
+        uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
+      - name: Install pinned ORAS
+        run: bash scripts/release/setup-oras.sh
+      - name: Promote and sign gated multi-arch all-in-one image
         env:
           VERSION: ${{ env.VERSION }}
           IMAGE_OWNER: ${{ env.IMAGE_OWNER }}
         run: |
           set -euo pipefail
           IMAGE="ghcr.io/${IMAGE_OWNER}/uptime-phoenix"
-          tags=()
-          while IFS= read -r tag; do tags+=( -t "$tag" ); done < <(./scripts/release/image-tags.sh "${IMAGE}" "${VERSION}")
-          docker buildx build \
-            --platform linux/amd64,linux/arm64 \
-            --build-arg "VERSION=${VERSION}" \
-            --build-arg "USE_PREBUILT_WEB=1" \
-            "${tags[@]}" \
-            --push \
-            --metadata-file /tmp/aio-meta.json \
-            -f Dockerfile \
-            .
-          digest="$(jq -r '."containerimage.digest"' /tmp/aio-meta.json)"
-          echo "Pushed ${IMAGE}@${digest}"
-          # Fail before signing if any platform carries a foreign binary (v0.5.1/v0.6.0
-          # shipped x86-64 in linux/arm64). Every pushed tag must resolve to the signed digest.
-          tag_args=(); for ((i = 1; i < ${#tags[@]}; i += 2)); do tag_args+=(--tag "${tags[i]}"); done
+          promote_args=()
+          tag_args=()
+          while IFS= read -r tag; do
+            promote_args+=(--tag "${tag##*:}")
+            tag_args+=(--tag "$tag")
+          done < <(./scripts/release/image-tags.sh "${IMAGE}" "${VERSION}")
+          archive="dist/release-${VERSION}/images/uptime-phoenix.oci.tar"
+          digest_file="dist/release-${VERSION}/images/uptime-phoenix.digest"
+          python3 scripts/release/promote-oci-image.py \
+            --archive "$archive" --digest-file "$digest_file" --image "$IMAGE" "${promote_args[@]}"
+          digest="$(<"$digest_file")"
+          # Fail before signing if any platform carries a foreign binary. Every
+          # destination tag must resolve to the gated archive's exact digest.
           ./scripts/release/verify-image-arch.sh "${IMAGE}@${digest}" /uptime-phoenix "${tag_args[@]}" linux/amd64 linux/arm64
           cosign sign --yes "${IMAGE}@${digest}"
 
@@ -680,34 +702,24 @@ jobs:
           publish: "1"
           tag_name: ${{ env.TAG_NAME }}
           expected_sha: ${{ needs.dry_run.outputs.source_sha }}
-      - name: Setup Bun
-        uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+      - name: Download gated release artifact
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          bun-version: ${{ env.BUN_VERSION }}
-      - name: Set up QEMU
-        uses: docker/setup-qemu-action@99012661954931238ded8c8b007157a8430204e1 # v4.4.0
+          name: release-${{ env.VERSION }}
+          path: dist/release-${{ env.VERSION }}
       - name: Set up Docker Buildx
         uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
       - name: Log in to GHCR
-        uses: docker/login-action@81c6f93d4bc991e510b342a00b419b3bb4efc5c6 # v4.7.0
+        uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
         with:
           registry: ghcr.io
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
       - name: Install cosign
-        uses: sigstore/cosign-installer@6f9f17788090df1f26f669e9d70d6ae9567deba6 # v4.1.2
-      - name: Build frontend for Docker prebuilt
-        run: |
-          set -euo pipefail
-          if [ ! -f web/dist/index.html ]; then
-            (
-              cd web
-              bun install --frozen-lockfile
-              bun run build
-            )
-          fi
-          test -f web/dist/index.html
-      - name: Push and sign multi-arch split image
+        uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
+      - name: Install pinned ORAS
+        run: bash scripts/release/setup-oras.sh
+      - name: Promote and sign gated multi-arch split image
         env:
           VERSION: ${{ env.VERSION }}
           IMAGE_OWNER: ${{ env.IMAGE_OWNER }}
@@ -715,24 +727,19 @@ jobs:
         run: |
           set -euo pipefail
           IMAGE="ghcr.io/${IMAGE_OWNER}/uptime-phoenix-${TARGET}"
-          tags=()
-          while IFS= read -r tag; do tags+=( -t "$tag" ); done < <(./scripts/release/image-tags.sh "${IMAGE}" "${VERSION}")
-          echo "==> push ${IMAGE}:${VERSION}"
-          docker buildx build \
-            --platform linux/amd64,linux/arm64 \
-            --target "${TARGET}" \
-            --build-arg "VERSION=${VERSION}" \
-            --build-arg "USE_PREBUILT_WEB=1" \
-            "${tags[@]}" \
-            --push \
-            --metadata-file "/tmp/split-${TARGET}-meta.json" \
-            -f Dockerfile.split \
-            .
-          digest="$(jq -r '."containerimage.digest"' "/tmp/split-${TARGET}-meta.json")"
+          promote_args=()
+          tag_args=()
+          while IFS= read -r tag; do
+            promote_args+=(--tag "${tag##*:}")
+            tag_args+=(--tag "$tag")
+          done < <(./scripts/release/image-tags.sh "${IMAGE}" "${VERSION}")
+          archive="dist/release-${VERSION}/images/uptime-phoenix-${TARGET}.oci.tar"
+          digest_file="dist/release-${VERSION}/images/uptime-phoenix-${TARGET}.digest"
+          python3 scripts/release/promote-oci-image.py \
+            --archive "$archive" --digest-file "$digest_file" --image "$IMAGE" "${promote_args[@]}"
+          digest="$(<"$digest_file")"
           if [[ "${TARGET}" != web ]]; then
-            # Fail before signing if any platform carries a foreign binary (v0.5.1/v0.6.0
-            # shipped x86-64 in linux/arm64). Every pushed tag must resolve to the signed digest.
-            tag_args=(); for ((i = 1; i < ${#tags[@]}; i += 2)); do tag_args+=(--tag "${tags[i]}"); done
+            # Every destination tag must resolve to the gated archive's exact digest.
             ./scripts/release/verify-image-arch.sh "${IMAGE}@${digest}" "/uptime-phoenix-${TARGET}" "${tag_args[@]}" linux/amd64 linux/arm64
           fi
           echo "==> cosign sign ${IMAGE}@${digest}"
@@ -764,46 +771,56 @@ jobs:
           publish: "1"
           tag_name: ${{ env.TAG_NAME }}
           expected_sha: ${{ needs.dry_run.outputs.source_sha }}
-      - name: Set up QEMU
-        uses: docker/setup-qemu-action@99012661954931238ded8c8b007157a8430204e1 # v4.4.0
+      - name: Download gated release artifact
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: release-${{ env.VERSION }}
+          path: dist/release-${{ env.VERSION }}
       - name: Set up Docker Buildx
         uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
       - name: Log in to GHCR
-        uses: docker/login-action@81c6f93d4bc991e510b342a00b419b3bb4efc5c6 # v4.7.0
+        uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
         with:
           registry: ghcr.io
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
       - name: Install cosign
-        uses: sigstore/cosign-installer@6f9f17788090df1f26f669e9d70d6ae9567deba6 # v4.1.2
-      - name: Build, push and sign multi-arch probe image
+        uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
+      - name: Install pinned ORAS
+        run: bash scripts/release/setup-oras.sh
+      - name: Promote and sign gated multi-arch probe image
         env:
           VERSION: ${{ env.VERSION }}
           IMAGE_OWNER: ${{ env.IMAGE_OWNER }}
         run: |
           set -euo pipefail
           IMAGE="ghcr.io/${IMAGE_OWNER}/uptime-phoenix-probe"
-          tags=()
-          while IFS= read -r tag; do tags+=( -t "$tag" ); done < <(./scripts/release/image-tags.sh "${IMAGE}" "${VERSION}")
-          docker buildx build \
-            --platform linux/amd64,linux/arm64 \
-            --build-arg "VERSION=${VERSION}" \
-            "${tags[@]}" \
-            --push \
-            --metadata-file /tmp/probe-meta.json \
-            -f Dockerfile.probe \
-            .
-          digest="$(jq -r '."containerimage.digest"' /tmp/probe-meta.json)"
-          # Fail before signing if any platform carries a foreign binary (v0.5.1/v0.6.0
-          # shipped x86-64 in linux/arm64). Every pushed tag must resolve to the signed digest.
-          tag_args=(); for ((i = 1; i < ${#tags[@]}; i += 2)); do tag_args+=(--tag "${tags[i]}"); done
+          promote_args=()
+          tag_args=()
+          while IFS= read -r tag; do
+            promote_args+=(--tag "${tag##*:}")
+            tag_args+=(--tag "$tag")
+          done < <(./scripts/release/image-tags.sh "${IMAGE}" "${VERSION}")
+          archive="dist/release-${VERSION}/images/uptime-phoenix-probe.oci.tar"
+          digest_file="dist/release-${VERSION}/images/uptime-phoenix-probe.digest"
+          python3 scripts/release/promote-oci-image.py \
+            --archive "$archive" --digest-file "$digest_file" --image "$IMAGE" "${promote_args[@]}"
+          digest="$(<"$digest_file")"
+          # Every destination tag must resolve to the gated archive's exact digest.
           ./scripts/release/verify-image-arch.sh "${IMAGE}@${digest}" /uptime-phoenix-probe "${tag_args[@]}" linux/amd64 linux/arm64
           cosign sign --yes "${IMAGE}@${digest}"
 
   publish_chart:
     name: publish / chart
-    needs: [dry_run, ci_gate]
-    if: needs.dry_run.outputs.publish == '1' && needs.dry_run.outputs.build_chart == '1'
+    needs: [dry_run, ci_gate, publish_aio, publish_split, publish_probe]
+    # Chart-only releases intentionally skip the image jobs. For an app release
+    # do not expose a chart pointing at images whose publication failed.
+    if: >-
+      !cancelled() && needs.dry_run.result == 'success' && needs.ci_gate.result == 'success' &&
+      needs.dry_run.outputs.publish == '1' && needs.dry_run.outputs.build_chart == '1' &&
+      (needs.dry_run.outputs.build_aio != '1' || needs.publish_aio.result == 'success') &&
+      (needs.dry_run.outputs.build_split != '1' || needs.publish_split.result == 'success') &&
+      (needs.dry_run.outputs.build_probe != '1' || needs.publish_probe.result == 'success')
     runs-on: ubuntu-latest
     timeout-minutes: 30
     environment: release
@@ -831,7 +848,7 @@ jobs:
           name: release-${{ env.VERSION }}
           path: dist/release-${{ env.VERSION }}
       - name: Setup Helm
-        uses: azure/setup-helm@9bc31f4ebc9c6b171d7bfbaa5d006ae7abdb4310 # v5.0.1
+        uses: azure/setup-helm@2f5e7bc67f1f9972ab16657bb795f36d8f04de0e # v5.1.0
         with:
           version: v3.16.4
       - name: Log in to GHCR (helm OCI)
@@ -848,45 +865,28 @@ jobs:
           IMAGE_OWNER: ${{ env.IMAGE_OWNER }}
         run: |
           set -euo pipefail
-          # Prefer the dry-run stamped chart package if present; otherwise re-package.
+          app_version="$(python3 scripts/release/chart-app-version.py "$VERSION")"
+          # Only publish the archive that traversed the dry-run and artifact gates.
           CHART_TGZ="dist/release-${VERSION}/charts/uptime-phoenix-${VERSION}.tgz"
-          if [ ! -f "${CHART_TGZ}" ]; then CHART_TGZ=""; fi
-          if [ -z "${CHART_TGZ}" ]; then
-            echo "No chart tgz in dry-run artifact; packaging from charts/uptime-phoenix"
-            CHART_SRC="$(mktemp -d)/uptime-phoenix"
-            cp -R charts/uptime-phoenix "${CHART_SRC}"
-            python3 - "${CHART_SRC}/Chart.yaml" "${VERSION}" <<'PY'
-          import pathlib, sys, re
-          path = pathlib.Path(sys.argv[1])
-          version = sys.argv[2]
-          text = path.read_text(encoding="utf-8")
-          text2, vn = re.subn(r'(?m)^version:\s*.*$', f'version: "{version}"', text, count=1)
-          text2, an = re.subn(r'(?m)^appVersion:\s*.*$', f'appVersion: "{version}"', text2, count=1)
-          if vn != 1 or an != 1:
-              raise SystemExit(f"failed to stamp chart version metadata in {path}")
-          path.write_text(text2, encoding="utf-8")
-          PY
-            mkdir -p "dist/release-${VERSION}/charts"
-            helm package "${CHART_SRC}" --version "${VERSION}" --app-version "${VERSION}" --destination "dist/release-${VERSION}/charts"
-            CHART_TGZ=""
-            for f in "dist/release-${VERSION}/charts"/uptime-phoenix-*.tgz; do
-              if [ -f "$f" ]; then
-                CHART_TGZ="$f"
-                break
-              fi
-            done
-          fi
-          if [ -z "${CHART_TGZ}" ]; then
-            echo "ERROR: no Helm chart package found to push" >&2
-            exit 1
-          fi
+          test -f "${CHART_TGZ}"
           metadata="$(helm show chart "${CHART_TGZ}")"
           grep -Fx "version: ${VERSION}" <<<"${metadata}" >/dev/null
-          grep -Fx "appVersion: ${VERSION}" <<<"${metadata}" >/dev/null
-          echo "Pushing ${CHART_TGZ} to oci://ghcr.io/${IMAGE_OWNER}/charts"
-          # Helm OCI: package lands as ghcr.io/<owner>/charts/uptime-phoenix:<chartVersion>
-          # A selected chart must publish successfully before the release fan-in.
-          helm push "${CHART_TGZ}" "oci://ghcr.io/${IMAGE_OWNER}/charts"
+          grep -Fx "appVersion: ${app_version}" <<<"${metadata}" >/dev/null
+          repo="oci://ghcr.io/${IMAGE_OWNER}/charts"
+          ref="${repo}/uptime-phoenix"
+          checkdir="$(mktemp -d)"
+          trap 'rm -rf "$checkdir"' EXIT
+          # A retry may encounter our own completed push. Never replace other bytes,
+          # or treat a network/auth error as proof the tag is free.
+          if helm pull "$ref" --version "$VERSION" --destination "$checkdir" 2>"$checkdir/error"; then
+            cmp "$CHART_TGZ" "$checkdir/uptime-phoenix-${VERSION}.tgz"
+          else
+            grep -Eiq 'manifest[_ ]unknown|not found|404' "$checkdir/error" || { echo "Cannot verify OCI tag availability" >&2; exit 1; }
+            helm push "$CHART_TGZ" "$repo"
+            helm pull "$ref" --version "$VERSION" --destination "$checkdir"
+            cmp "$CHART_TGZ" "$checkdir/uptime-phoenix-${VERSION}.tgz"
+          fi
+          echo "Verified published OCI chart ${VERSION} against the gated archive."
 
   # ── create GitHub Release (fan-in) ──────────────────────────────────────────
   # Attaches binaries/chart/INVENTORY to the tag's Release. Runs only when every
@@ -899,10 +899,14 @@ jobs:
       needs.ci_gate.result == 'success' &&
       needs.dry_run.result == 'success' &&
       needs.dry_run.outputs.publish == '1' &&
-      needs.publish_aio.result != 'failure' && needs.publish_aio.result != 'cancelled' &&
-      needs.publish_split.result != 'failure' && needs.publish_split.result != 'cancelled' &&
-      needs.publish_probe.result != 'failure' && needs.publish_probe.result != 'cancelled' &&
-      needs.publish_chart.result != 'failure' && needs.publish_chart.result != 'cancelled'
+      ((needs.dry_run.outputs.build_aio == '1' && needs.publish_aio.result == 'success') ||
+       (needs.dry_run.outputs.build_aio != '1' && needs.publish_aio.result == 'skipped')) &&
+      ((needs.dry_run.outputs.build_split == '1' && needs.publish_split.result == 'success') ||
+       (needs.dry_run.outputs.build_split != '1' && needs.publish_split.result == 'skipped')) &&
+      ((needs.dry_run.outputs.build_probe == '1' && needs.publish_probe.result == 'success') ||
+       (needs.dry_run.outputs.build_probe != '1' && needs.publish_probe.result == 'skipped')) &&
+      ((needs.dry_run.outputs.build_chart == '1' && needs.publish_chart.result == 'success') ||
+       (needs.dry_run.outputs.build_chart != '1' && needs.publish_chart.result == 'skipped'))
     runs-on: ubuntu-latest
     timeout-minutes: 30
     environment: release
@@ -950,14 +954,16 @@ jobs:
             echo "chart not selected — omitting from GitHub Release"
           fi
       - name: Create GitHub Release
-        uses: softprops/action-gh-release@efb35369e0ad2afab669f228072c1b0d510eae64 # v3.0.3
+        uses: softprops/action-gh-release@8a0cd651e5b2365bd640854a3fa5dfc70e4875f3 # v3.0.4
         with:
-          tag_name: v${{ env.VERSION }}
-          name: Uptime Phoenix v${{ env.VERSION }}
+          tag_name: ${{ env.TAG_NAME }}
+          name: ${{ startsWith(env.TAG_NAME, 'vchart-') && format('Uptime Phoenix Helm chart {0}', env.VERSION) || format('Uptime Phoenix v{0}', env.VERSION) }}
           # Only attaches to an existing tag (checked above). Does not create a
           # new commit on main. If the release already exists, files are updated.
           draft: false
           prerelease: ${{ contains(env.VERSION, '-') }}
+          # A chart-only patch must not displace the latest application download.
+          make_latest: ${{ needs.dry_run.outputs.build_chart == '1' && needs.dry_run.outputs.build_binaries == '0' && needs.dry_run.outputs.build_split == '0' && needs.dry_run.outputs.build_probe == '0' && needs.dry_run.outputs.build_aio == '0' && 'false' || 'legacy' }}
           generate_release_notes: true
           fail_on_unmatched_files: false
           files: |

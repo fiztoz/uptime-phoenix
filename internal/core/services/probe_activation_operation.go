@@ -135,7 +135,7 @@ func (s *ProbeActivationOperationService) Submit(ctx context.Context, request Pr
 		ListenPort: request.ListenPort, ClientKeyFingerprint: clientFingerprint, RequestedBy: request.RequestedBy,
 	}
 	if identity.ListenPort == 0 {
-		identity.ListenPort = domain.ProbeActivationDefaultPort
+		identity.ListenPort = install.Identity.EffectiveListenPort()
 	}
 	if !identity.Valid() {
 		return nil, domain.ErrValidation

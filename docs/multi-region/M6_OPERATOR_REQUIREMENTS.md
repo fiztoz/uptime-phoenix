@@ -191,9 +191,9 @@ unrecoverable. All processes of one installation must use the same key.
 2. On reconnect the hub advertises its committed cursor. The probe resends, or
    declares `restore_loss` when the hub is behind the probe's retention floor.
    Lost data is not reconstructed.
-3. Re-run clear-history for every monitor cleared after the backup. A pre-clear
-   backup has neither the deleted rows nor the fence, so an old queue can
-   resurrect them until the clear is run again.
+3. Re-run clear-history for every monitor cleared after the backup. This
+   removes any restored pre-clear rows and reinstates the fence against
+   queued evidence.
 4. Do not accept an enrollment token from before the restore. A probe whose
    credential did not survive reenrolls.
 5. Resume workers only after cursors and fences match.

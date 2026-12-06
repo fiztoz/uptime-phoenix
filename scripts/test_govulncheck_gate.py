@@ -1,11 +1,15 @@
 """Unit tests for the fail-closed govulncheck gate (issue #225)."""
 
+from contextlib import chdir, redirect_stderr, redirect_stdout
 from datetime import date
 import copy
+import io
 import json
+import os
 from pathlib import Path
 import tempfile
 import unittest
+from unittest.mock import patch
 
 import govulncheck_gate as gate
 
@@ -76,14 +80,8 @@ def echo_finding(module: str, version: str) -> dict:
 
 MODULE_ONLY_FINDING = {
     "finding": {
-        "osv": "GO-2026-5932",
-        "fixed_version": "v0.58.1",
-        "trace": [
-            {
-                "module": "golang.org/x/crypto",
-                "version": "v0.58.0",
-            }
-        ],
+        "osv": "GO-2000-0001",
+        "trace": [{"module": "example.com/dependency", "version": "v1.0.0"}],
     }
 }
 
@@ -168,6 +166,28 @@ reason = "Expired exception must fail closed."
         with self.assertRaisesRegex(ValueError, "expired"):
             gate.load_ignores(cfg, today=date(2026, 11, 7))
 
+    def test_rejects_exception_with_empty_or_missing_reason(self):
+        # Every exception must explain itself. Owner and tracking issue live in
+        # the reason/comments as documentation; the gate enforces only a
+        # non-empty reason and a valid, unexpired ignoreUntil.
+        for reason_line in ('reason = ""\n', 'reason = "   "\n', ""):
+            with self.subTest(reason_line=reason_line):
+                cfg = self.write_config(
+                    '[[IgnoredVulns]]\nid = "GHSA-fc5q-39xc-vjpf"\nignoreUntil = 2026-12-18\n' + reason_line
+                )
+                with self.assertRaisesRegex(ValueError, "invalid IgnoredVulns entry"):
+                    gate.load_ignores(cfg, today=date(2026, 11, 18))
+
+    def test_exception_is_still_valid_on_its_ignore_until_date(self):
+        # The gate accepts the ignoreUntil date itself; osv-scanner treats that
+        # date as already expired, so CI goes red on ignoreUntil, not the day after.
+        cfg = self.write_config(
+            '[[IgnoredVulns]]\nid = "GHSA-fc5q-39xc-vjpf"\nignoreUntil = 2026-12-18\nreason = "Build-time only."\n'
+        )
+        self.assertIn("GHSA-fc5q-39xc-vjpf", gate.load_ignores(cfg, today=date(2026, 12, 18)))
+        with self.assertRaisesRegex(ValueError, "expired"):
+            gate.load_ignores(cfg, today=date(2026, 12, 19))
+
     def test_rejects_symbol_finding_with_available_fixed_version_even_if_listed(self):
         cfg = self.write_config(
             """
@@ -195,20 +215,73 @@ reason = "Must not suppress a symbol finding that has a fixed_version."
 
     def test_repository_osv_scanner_toml_is_valid_today(self):
         repo_cfg = Path(__file__).resolve().parent.parent / "osv-scanner.toml"
-        ignores = gate.load_ignores(repo_cfg, today=date(2026, 11, 7))
-        self.assertIn("GO-2026-6872", ignores)
-        self.assertIn("GO-2026-6875", ignores)
+        ignores = gate.load_ignores(repo_cfg, today=date(2026, 12, 2))
+        self.assertNotIn("GO-2026-6872", ignores)
+        self.assertNotIn("GO-2026-6875", ignores)
+        self.assertNotIn("GO-2026-5932", ignores)
+        self.assertEqual(ignores, {})
 
-    def test_repository_scope_pins_echo_exceptions_to_go_mod_version(self):
+    def test_repository_has_no_govulncheck_exceptions(self):
         root = Path(__file__).resolve().parent.parent
-        ignores = gate.load_ignores(root / "osv-scanner.toml", today=date(2026, 11, 7))
+        ignores = gate.load_ignores(root / "osv-scanner.toml", today=date(2026, 12, 2))
         scopes = gate.load_scopes(root / "govulncheck-scope.toml", ignores)
         go_mod = (root / "go.mod").read_text(encoding="utf-8")
-        for vuln_id in ("GO-2026-6872", "GO-2026-6875"):
-            scope = scopes[vuln_id]
-            self.assertEqual(scope["module"], "github.com/labstack/echo/v4")
-            self.assertEqual(scope["versions"], {"v4.16.3"})
-            self.assertIn("github.com/labstack/echo/v4 v4.16.3", go_mod)
+        self.assertNotIn("GO-2026-6872", scopes)
+        self.assertNotIn("GO-2026-6875", scopes)
+        self.assertNotIn("GO-2026-5932", scopes)
+        self.assertEqual(scopes, {})
+        self.assertIn("github.com/labstack/echo/v4 v4.16.6", go_mod)
+
+
+class CryptoFloorTests(unittest.TestCase):
+    def test_gate_checks_resolved_crypto_release(self):
+        # A file proxy provides only version metadata. No module code or
+        # external network is needed to exercise the gate with Go's resolver.
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            proxy = root / "proxy"
+            versions = proxy / "golang.org/x/crypto/@v"
+            versions.mkdir(parents=True)
+            for version in ("v0.58.9", "v0.59.0", "v0.100.0", "v0.59.0-rc.1"):
+                (versions / f"{version}.info").write_text(json.dumps({
+                    "Version": version, "Time": "2026-01-01T00:00:00Z",
+                }))
+            (root / "osv-scanner.toml").touch()
+            (root / "govulncheck-scope.toml").touch()
+            local = root / "local"
+            local.mkdir()
+            (local / "go.mod").write_text("module golang.org/x/crypto\n")
+            scanner = root / "govulncheck"
+            scanner.write_text("#!/bin/sh\nexit 0\n")
+            scanner.chmod(0o755)
+
+            require = "require golang.org/x/crypto"
+            replace = "replace golang.org/x/crypto"
+            tests = [
+                (f"   {require} v0.59.0", True),
+                ("require(\n golang.org/x/crypto v0.100.0\n)", True),
+                (f"{require} v0.58.9", False),
+                (f"{require} v0.59.0-rc.1", False),
+                (f"{require} v0.59.0\n{replace} => golang.org/x/crypto v0.58.9", False),
+                (f"{require} v0.58.9\n{replace} => golang.org/x/crypto v0.100.0", True),
+                (f"{require} v0.59.0\n{replace} => example.com/fork v0.100.0", False),
+                (f"{require} v0.59.0\n{replace} => ./local", False),
+                (f"{require} v0.59.0\n{replace} v0.58.9 => ./local", True),
+            ]
+            env = {
+                "GOPROXY": proxy.as_uri(), "GOSUMDB": "off", "GOWORK": "off",
+                "GOMODCACHE": str(root / "cache"), "GOTOOLCHAIN": "local",
+            }
+            with patch.dict(os.environ, env), chdir(root):
+                for directives, accepted in tests:
+                    with self.subTest(directives=directives):
+                        (root / "go.mod").write_text(f"module example.com/app\n\ngo 1.24\n{directives}\n")
+                        errors = io.StringIO()
+                        with redirect_stdout(io.StringIO()), redirect_stderr(errors):
+                            result = gate.main(["--govulncheck", str(scanner), "./..."])
+                        self.assertEqual(result, 0 if accepted else 1, errors.getvalue())
+                        if not accepted:
+                            self.assertIn("need golang.org/x/crypto release >= v0.59.0", errors.getvalue())
 
 
 if __name__ == "__main__":

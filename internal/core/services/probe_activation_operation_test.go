@@ -3,6 +3,7 @@ package services
 import (
 	"context"
 	"errors"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -175,16 +176,33 @@ func TestProbeActivationOperationServiceDispatchesOnceFromStoredInstall(t *testi
 	}
 }
 
+func TestProbeActivationOperationServiceUsesInstalledPort(t *testing.T) {
+	h := newActOpHarness(t, 1)
+	h.installs.op.Identity.ListenPort = 9443
+	if _, err := h.svc.Submit(t.Context(), actOpSubmission()); err != nil {
+		t.Fatal(err)
+	}
+	id := <-h.runs
+	if id.ListenPort != 9443 || !strings.HasSuffix(id.Endpoint(), ":9443/ws/probe/v1") {
+		t.Fatal("activation did not use installed port")
+	}
+	close(h.release)
+}
+
 func TestProbeActivationOperationServiceRefusals(t *testing.T) {
 	cases := map[string]struct {
 		mutate func(*actOpHarness, *ProbeActivationSubmission)
 		want   error
 	}{
-		"bad id":          {func(_ *actOpHarness, s *ProbeActivationSubmission) { s.OperationID = "x" }, domain.ErrValidation},
-		"empty key":       {func(_ *actOpHarness, s *ProbeActivationSubmission) { s.PrivateKey = nil }, domain.ErrValidation},
-		"no actor":        {func(_ *actOpHarness, s *ProbeActivationSubmission) { s.RequestedBy = 0 }, domain.ErrValidation},
-		"bad probe key":   {func(_ *actOpHarness, s *ProbeActivationSubmission) { s.ProbeKey = "Local" }, domain.ErrValidation},
-		"reserved key":    {func(_ *actOpHarness, s *ProbeActivationSubmission) { s.ProbeKey = "local" }, domain.ErrValidation},
+		"bad id":        {func(_ *actOpHarness, s *ProbeActivationSubmission) { s.OperationID = "x" }, domain.ErrValidation},
+		"empty key":     {func(_ *actOpHarness, s *ProbeActivationSubmission) { s.PrivateKey = nil }, domain.ErrValidation},
+		"no actor":      {func(_ *actOpHarness, s *ProbeActivationSubmission) { s.RequestedBy = 0 }, domain.ErrValidation},
+		"bad probe key": {func(_ *actOpHarness, s *ProbeActivationSubmission) { s.ProbeKey = "Local" }, domain.ErrValidation},
+		"reserved key":  {func(_ *actOpHarness, s *ProbeActivationSubmission) { s.ProbeKey = "local" }, domain.ErrValidation},
+		"port mismatch": {func(h *actOpHarness, s *ProbeActivationSubmission) {
+			h.installs.op.Identity.ListenPort = 9443
+			s.ListenPort = 8443
+		}, domain.ErrValidation},
 		"privileged port": {func(_ *actOpHarness, s *ProbeActivationSubmission) { s.ListenPort = 443 }, domain.ErrValidation},
 		"install missing": {func(h *actOpHarness, _ *ProbeActivationSubmission) { h.installs.err = ports.ErrNotFound }, ports.ErrNotFound},
 		"install not ready": {func(h *actOpHarness, _ *ProbeActivationSubmission) {

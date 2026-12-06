@@ -4,6 +4,7 @@
  */
 import type { Monitor } from "#lib/stores/ws.svelte.js";
 import type { Status } from "#lib/monitor-types.js";
+import type { ProjectionDecision } from "#lib/projection-version.js";
 
 export type MonitorStatus = Monitor["status"];
 
@@ -46,11 +47,31 @@ function toMonitorStatusHint(
   return status;
 }
 
-/** Timestamp in ms, or null when the value cannot be parsed. */
-function parsedTime(value: string | undefined): number | null {
-  if (value == null) return null;
-  const ms = new Date(value).getTime();
-  return Number.isNaN(ms) ? null : ms;
+/** Compare RFC3339 heartbeat instants, including Go's sub-millisecond precision. */
+export function compareHeartbeatTime(left: string, right: string): number {
+  const milliseconds = Date.parse(left) - Date.parse(right);
+  if (milliseconds !== 0 || left === right) return milliseconds;
+  const remainder = (value: string) => {
+    const fraction = /\.(\d+)/.exec(value)?.[1] ?? "";
+    return Number(fraction.slice(3, 9).padEnd(6, "0"));
+  };
+  return remainder(left) - remainder(right);
+}
+
+/** Versioned projections retain their ordering. Local checks use observation time. */
+export function shouldApplyHeartbeat(
+  decision: ProjectionDecision,
+  incoming: string,
+  previous?: string,
+): boolean {
+  if (decision === "stale") return false;
+  if (decision !== "unversioned") return true;
+  if (Number.isNaN(Date.parse(incoming))) return false;
+  return (
+    !previous ||
+    Number.isNaN(Date.parse(previous)) ||
+    compareHeartbeatTime(incoming, previous) >= 0
+  );
 }
 
 /**
@@ -67,11 +88,11 @@ function newerStatusHint(
 ): MonitorStatus | undefined {
   if (liveStatus == null) return historyStatus;
   if (historyStatus == null) return liveStatus;
-  const historyMs = parsedTime(historyTime);
-  const liveMs = parsedTime(liveTime);
-  if (historyMs == null) return liveStatus;
-  if (liveMs == null) return historyStatus;
-  return liveMs >= historyMs ? liveStatus : historyStatus;
+  if (!historyTime || Number.isNaN(Date.parse(historyTime))) return liveStatus;
+  if (!liveTime || Number.isNaN(Date.parse(liveTime))) return historyStatus;
+  return compareHeartbeatTime(liveTime, historyTime) >= 0
+    ? liveStatus
+    : historyStatus;
 }
 
 /**
@@ -195,6 +216,8 @@ export interface AcceptLiveHeartbeatInput {
   clearedAt: string | null;
   hbTime: string;
   lastProcessedTime: string | null;
+  previousHeartbeat?: LiveHeartbeat | null;
+  heartbeat?: LiveHeartbeat;
 }
 
 /** Latest heartbeat timestamp from observability rows (ISO), or null when empty. */
@@ -202,11 +225,11 @@ export function latestObservedTime(
   rows: Array<{ time: string }>,
 ): string | null {
   let latest: string | null = null;
-  let latestMs = Number.NEGATIVE_INFINITY;
   for (const row of rows) {
-    const ms = new Date(row.time).getTime();
-    if (!Number.isNaN(ms) && ms > latestMs) {
-      latestMs = ms;
+    if (
+      !Number.isNaN(Date.parse(row.time)) &&
+      (!latest || compareHeartbeatTime(row.time, latest) > 0)
+    ) {
       latest = row.time;
     }
   }
@@ -221,10 +244,7 @@ export function heartbeatsAfterClear<T extends { time: string }>(
   if (!clearedAt) return rows;
   const clearedMs = new Date(clearedAt).getTime();
   if (Number.isNaN(clearedMs)) return rows;
-  return rows.filter((row) => {
-    const rowMs = new Date(row.time).getTime();
-    return !Number.isNaN(rowMs) && rowMs > clearedMs;
-  });
+  return rows.filter((row) => compareHeartbeatTime(row.time, clearedAt) > 0);
 }
 
 /** Stop post-clear API polling once observability data is back. */
@@ -248,14 +268,21 @@ export function monitorDataSource(
 
 /** Whether a WS heartbeat should merge into chart/history/timeline after a clear. */
 export function acceptLiveHeartbeat(input: AcceptLiveHeartbeatInput): boolean {
-  const { clearedAt, hbTime, lastProcessedTime } = input;
-  if (lastProcessedTime === hbTime) return false;
-  if (clearedAt) {
-    const clearedMs = new Date(clearedAt).getTime();
-    const hbMs = new Date(hbTime).getTime();
-    if (!Number.isNaN(clearedMs) && !Number.isNaN(hbMs) && hbMs <= clearedMs) {
-      return false;
-    }
-  }
-  return true;
+  const { clearedAt, hbTime, lastProcessedTime, previousHeartbeat, heartbeat } =
+    input;
+  if (Number.isNaN(Date.parse(hbTime))) return false;
+  if (clearedAt && compareHeartbeatTime(hbTime, clearedAt) <= 0) return false;
+  if (!lastProcessedTime) return true;
+  const order = compareHeartbeatTime(hbTime, lastProcessedTime);
+  if (order !== 0) return Number.isNaN(order) || order > 0;
+  // Separate checks may share a timestamp. Reprocess a changed wire sample,
+  // while suppressing repeats of the same sample on subsequent effect passes.
+  return (
+    !!previousHeartbeat &&
+    !!heartbeat &&
+    (heartbeat.status !== previousHeartbeat.status ||
+      heartbeat.overall_status !== previousHeartbeat.overall_status ||
+      heartbeat.ping !== previousHeartbeat.ping ||
+      heartbeat.msg !== previousHeartbeat.msg)
+  );
 }

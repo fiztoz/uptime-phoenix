@@ -79,3 +79,74 @@ func TestSessionPrincipalRevocation(t *testing.T) {
 		})
 	}
 }
+
+func TestAPIKeyPrincipalRevocation(t *testing.T) {
+	for _, tc := range []struct {
+		name       string
+		authHeader string
+		gate       func(*services.AuthService, *memory.APIKeyRepo) echo.MiddlewareFunc
+	}{
+		{
+			name:       "session or key",
+			authHeader: "X-API-Key",
+			gate: func(svc *services.AuthService, keys *memory.APIKeyRepo) echo.MiddlewareFunc {
+				return middleware.SessionOrAPIKey(svc, keys, "read")
+			},
+		},
+		{
+			name:       "api key only",
+			authHeader: "Authorization",
+			gate: func(svc *services.AuthService, keys *memory.APIKeyRepo) echo.MiddlewareFunc {
+				return middleware.APIKeyMiddleware(svc, keys)
+			},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			users := memory.NewUserRepo()
+			keys := memory.NewAPIKeyRepo()
+			user := &domain.User{Username: "api-key-owner", Active: true}
+			if err := users.Create(t.Context(), user); err != nil {
+				t.Fatal(err)
+			}
+			jwt := auth.NewJWTAuthenticator(strings.Repeat("fixture", 8), 1, users)
+			svc := services.NewAuthService(users, keys, jwt, nil)
+			plaintext, _, err := svc.CreateAPIKey(t.Context(), user.ID, "fixture", []string{"read"}, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+
+			reached := false
+			e := echo.New()
+			e.GET("/protected", func(c echo.Context) error {
+				reached = true
+				return c.NoContent(http.StatusNoContent)
+			}, tc.gate(svc, keys))
+			request := func(want int, wantReached bool) {
+				t.Helper()
+				reached = false
+				req := httptest.NewRequest(http.MethodGet, "/protected", nil)
+				value := plaintext
+				if tc.authHeader == "Authorization" {
+					value = "ApiKey " + plaintext
+				}
+				req.Header.Set(tc.authHeader, value)
+				rec := httptest.NewRecorder()
+				e.ServeHTTP(rec, req)
+				if rec.Code != want || reached != wantReached {
+					t.Fatalf("HTTP=%d reached=%v; want %d/%v", rec.Code, reached, want, wantReached)
+				}
+			}
+
+			request(http.StatusNoContent, true)
+			user.Active = false
+			if err := users.Update(t.Context(), user); err != nil {
+				t.Fatal(err)
+			}
+			request(http.StatusUnauthorized, false)
+			if err := users.Delete(t.Context(), user.ID); err != nil {
+				t.Fatal(err)
+			}
+			request(http.StatusUnauthorized, false)
+		})
+	}
+}

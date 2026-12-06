@@ -13,13 +13,16 @@ osv-scanner.toml and suppresses ONLY symbol-level findings that:
 
 Any finding with an available fixed_version, any unlisted symbol finding, any
 finding in an unverified module or version, any expired ignoreUntil date, or
-any non-zero govulncheck execution error fails closed.
+any non-zero govulncheck execution error fails closed. The gate also checks
+that the resolved x/crypto dependency meets the project's v0.59.0 release
+floor (#307), including when Go selects a replacement module.
 """
 
 import argparse
 from datetime import date, datetime, timezone
 import json
 from pathlib import Path
+import re
 import subprocess
 import sys
 import tomllib
@@ -146,6 +149,24 @@ def evaluate_stream(stream: str, ignores: dict[str, dict], scopes: dict[str, dic
     return blocked, suppressed
 
 
+def check_crypto_version() -> None:
+    # GO-2026-5932 can be reported at module level only. Ask the same Go
+    # resolver used by the build, including version-specific replacements.
+    module = "golang.org/x/crypto"
+    proc = subprocess.run(
+        ["go", "list", "-m", "-json=Path,Version,Replace", module],
+        capture_output=True, text=True, check=False,
+    )
+    if proc.returncode:
+        raise ValueError(f"could not resolve {module}: {proc.stderr.strip()}")
+    selected = json.loads(proc.stdout)
+    effective = selected.get("Replace", selected)
+    version = effective.get("Version", "")
+    release = re.fullmatch(r"v([0-9]+)\.([0-9]+)\.([0-9]+)", version)
+    if effective["Path"] != module or not release or tuple(map(int, release.groups())) < (0, 59, 0):
+        raise ValueError(f"need {module} release >= v0.59.0, resolved {effective['Path']}@{version or '(local)'}")
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument(
@@ -181,6 +202,12 @@ def main(argv: list[str] | None = None) -> int:
         scopes = load_scopes(args.scope, ignores)
     except Exception as exc:
         print(f"govulncheck-gate: invalid scope {args.scope}: {exc}", file=sys.stderr)
+        return 1
+
+    try:
+        check_crypto_version()
+    except (ValueError, OSError) as exc:
+        print(f"govulncheck-gate: {exc}", file=sys.stderr)
         return 1
 
     cmd = [args.govulncheck, "-format", "json", *args.packages]

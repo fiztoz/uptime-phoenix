@@ -67,6 +67,7 @@ type StatusPageService struct {
 	monitorRepo     ports.MonitorRepository
 	hbRepo          ports.HeartbeatRepository
 	passwords       ports.PasswordHasher
+	feedTokens      ports.StatusFeedTokenCodec
 	tlsInfo         ports.TLSInfoRepository
 	incidentMail    statusPageIncidentNotifier
 	subAvail        statusPageSubscriptionAvailability
@@ -179,6 +180,9 @@ type PublicStatusResponse struct {
 	Monitors               []*PublicMonitorStatus `json:"monitors"`
 	Incidents              []*PublicIncidentView  `json:"incidents"`
 	SubscriptionsAvailable bool                   `json:"subscriptions_available"`
+	// FeedToken is projected only by the explicit HTTP view after a protected
+	// page's access code succeeds. It is never present on anonymous responses.
+	FeedToken string `json:"-"`
 }
 
 // NewStatusPageService creates a new StatusPageService with all required
@@ -227,6 +231,11 @@ func (s *StatusPageService) SetSubscriptionAvailability(a statusPageSubscription
 	s.subAvail = a
 }
 
+// SetFeedTokenCodec attaches the capability issuer used after protected-page unlock.
+func (s *StatusPageService) SetFeedTokenCodec(codec ports.StatusFeedTokenCodec) {
+	s.feedTokens = codec
+}
+
 // SetAggregateStatus makes public status and incident recovery follow overall
 // policy for monitors assigned to a remote probe. Optional.
 func (s *StatusPageService) SetAggregateStatus(r AggregateStatusReader) { s.overall = r }
@@ -267,7 +276,8 @@ func (s *StatusPageService) GetPublicStatus(ctx context.Context, slug string) (*
 }
 
 // GetPublicStatusWithAccess verifies an access code and returns the complete
-// public status-page payload. Unprotected pages also accept this path.
+// public status-page payload plus a page-scoped feed capability. Unprotected
+// pages also accept this path and need no feed capability.
 func (s *StatusPageService) GetPublicStatusWithAccess(
 	ctx context.Context,
 	slug string,
@@ -306,6 +316,13 @@ func (s *StatusPageService) getPublicStatus(
 		}
 		if err := s.passwords.Verify(sp.PasswordHash, *accessCode); err != nil {
 			return nil, fmt.Errorf("get public status: %w", domain.ErrUnauthorized)
+		}
+		if s.feedTokens == nil {
+			return nil, fmt.Errorf("get public status: %w: feed token codec is not configured", domain.ErrInternal)
+		}
+		resp.FeedToken, err = s.feedTokens.Issue(sp.ID, sp.PasswordHash)
+		if err != nil {
+			return nil, fmt.Errorf("get public status: issue feed token: %w", err)
 		}
 	}
 
@@ -1159,14 +1176,21 @@ func (s *StatusPageService) ListCNAMEs(ctx context.Context, statusPageID int64) 
 	return s.cnameRepo.ListByStatusPage(ctx, statusPageID)
 }
 
-// ResolveDomain looks up a status page by its custom domain. Returns the
-// status page if a matching CNAME record is found.
-func (s *StatusPageService) ResolveDomain(ctx context.Context, domain string) (*domain.StatusPage, error) {
-	cname, err := s.cnameRepo.GetByDomain(ctx, domain)
+// ResolveDomain looks up a published status page by its custom domain. Returns
+// ErrNotFound when the matching page is unpublished.
+func (s *StatusPageService) ResolveDomain(ctx context.Context, hostname string) (*domain.StatusPage, error) {
+	cname, err := s.cnameRepo.GetByDomain(ctx, hostname)
 	if err != nil {
 		return nil, fmt.Errorf("status page service: resolve domain: %w", err)
 	}
-	return s.repo.GetByID(ctx, cname.StatusPageID)
+	sp, err := s.repo.GetByID(ctx, cname.StatusPageID)
+	if err != nil {
+		return nil, fmt.Errorf("status page service: resolve domain: %w", err)
+	}
+	if !sp.Published {
+		return nil, fmt.Errorf("status page service: resolve domain: %w", domain.ErrNotFound)
+	}
+	return sp, nil
 }
 
 // SetPassword validates and hashes a raw status-page access code through the

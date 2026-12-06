@@ -1,9 +1,41 @@
+import { readFileSync } from "node:fs";
 import { describe, expect, test } from "bun:test";
 import {
   extensionIconSrc,
   normalizeExtension,
   normalizeExtensions,
 } from "./extensions";
+
+const extensionPageSource = readFileSync(
+  new URL("../../routes/(admin)/extensions/[id]/+page.svelte", import.meta.url),
+  "utf8",
+);
+const extensionFrameTag =
+  extensionPageSource.match(/<iframe[\s\S]*?>/)?.[0] ?? "";
+const extensionSandbox =
+  extensionFrameTag.match(/\bsandbox="([^"]*)"/)?.[1].split(/\s+/) ?? [];
+
+describe("extension frame sandbox", () => {
+  test("keeps extension content off the Phoenix origin", () => {
+    expect(extensionFrameTag).toContain("sandbox=");
+    expect(extensionSandbox).not.toContain("allow-same-origin");
+    expect(extensionSandbox).not.toContain("allow-top-navigation");
+    expect(extensionSandbox).not.toContain(
+      "allow-top-navigation-by-user-activation",
+    );
+    expect(extensionSandbox).not.toContain("allow-popups-to-escape-sandbox");
+  });
+
+  test("retains interactive behavior inside the sandbox", () => {
+    expect(extensionSandbox).toEqual([
+      "allow-scripts",
+      "allow-forms",
+      "allow-modals",
+      "allow-popups",
+      "allow-downloads",
+    ]);
+  });
+});
 
 describe("normalizeExtension", () => {
   test("keeps id, title, path, and derived icon and drops unknown fields", () => {

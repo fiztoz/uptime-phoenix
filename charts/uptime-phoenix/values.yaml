@@ -148,15 +148,17 @@ mariadb:
     characterSet: utf8mb4
     collation: utf8mb4_unicode_ci
     maxConnections: 200
-    # "" leaves MariaDB's 128M default. A monitoring database is
-    # heartbeat-write-bound, so ~50-70% of the memory limit is the usual tune.
+    # "" leaves MariaDB's 128M default. Set this to about 50-60% of the RAM
+    # available to MariaDB (for a container, 50-60% of the memory limit — raise
+    # the limit first if you need a larger pool). A monitoring database is
+    # heartbeat-write-bound once tables grow.
     innodbBufferPoolSize: 256M
     extraArgs: []
   # The Phoenix Pods gate on an authenticated `SELECT 1` against this instance
   # before starting (mariadb-admin ping exits 0 even on access-denied, so it
   # cannot catch a password that drifted from the datadir). attempts * 5s is
   # the budget: first boot provisions the datadir, runs mariadb-install-db and
-  # all 34 Phoenix migrations.
+  # all 94 Phoenix migrations.
   waitFor:
     attempts: 60
   persistence:
@@ -262,7 +264,7 @@ secret:
 # Enabling opts the worker role (the all-in-one pod is its own worker) into
 # remote connector ownership: PROBES_ENABLED=true plus PROBE_SECRET_KEY_FILE
 # mounted from an operator-owned Secret. The API tier never runs connector
-# workers and never receives the key. The chart never generates, stores or
+# workers, but needs the same key for administration. The chart never generates, stores or
 # rotates the installation key — see docs/multi-region/KEY_PROVISIONING.md for
 # provisioning and permissions, and docs/multi-region/M2_OPERATOR_GUIDE.md for
 # enrollment.
@@ -273,6 +275,26 @@ probes:
   secretName: ""
   # Key inside that Secret; it becomes the mounted file name.
   secretKey: installation-key
+  # Public-host SSH preparation + systemd install (API/all only). Off by default.
+  # See values-probe-ssh-public-amd64.yaml for a complete pinned release profile.
+  sshInstall:
+    enabled: false
+    stageSecretName: ""       # Separate existing Secret; must contain stage.key.
+    dockerArtifactClaim: ""   # Optional existing PVC with setup-docker.json and a pinned OCI layout.
+    downloadImage: curlimages/curl:8.20.0@sha256:b3f1fb2a51d923260350d21b8654bbc607164a987e2f7c84a0ac199a67df812a
+    release:
+      # Linux profile for the remote host, not the Kubernetes node. Inert unless enabled.
+      # Release packaging stamps this block. Override both pins for a different profile.
+      # BEGIN packaged installer pins
+      version: "0.6.8"
+      architecture: amd64
+      helper:
+        sha256: "01f737737181c928143e4cbc3d5833401f2c89da7641f9474ce73063a5c3f657"
+        bytes: 51769504
+      probe:
+        sha256: "bfe4141d0292580dfd5426563a2fe90b12f8096266fe5777318c319f67795807"
+        bytes: 48267424
+      # END packaged installer pins
 
 # ── Redis EventBus (opt-in, only needed for multi-pod modes) ───────────────────
 redis:
@@ -739,7 +761,7 @@ observability:
 # extensions:
 #   - id: ecs-usage          # DNS-1123 label, required
 #     title: Storage         # sidebar label
-#     path: /storage         # Ingress + iframe src; must start with /
+#     path: /storage         # clean same-origin Ingress + iframe path
 #     icon: /storage/icon.svg  # optional; default {path}/icon.svg from the plugin image
 #     image: ghcr.io/myteam/ecs-usage:1.2.3
 #     pullPolicy: IfNotPresent
@@ -749,14 +771,13 @@ observability:
 #     resources: {}          # optional
 #     env: []                # optional extra env
 #     envFromSecret: ""      # optional Secret name, all keys as env
-#     uiToken: ""            # optional; single source of truth for the plugin's
-#                            # UI_TOKEN: injected into the extension pod AND used
-#                            # by Phoenix's gated /api/extensions/:id/frame redirect
-#                            # hand-off. Kept in the managed Secret, never in the
-#                            # catalog API.
 #     database:
 #       secretName: ""       # optional; if set, mounted as DATABASE_DSN
 #       secretKey: dsn
+#
+# Phoenix never hands extension credentials to the browser. Do not configure
+# the retired uiToken field; protect each direct extension path with its own
+# ingress authentication and authorization.
 #
 # Paths must not equal or nest under reserved Phoenix routes:
 # /api /ws /dashboard /insights /monitors /alerts /notifications

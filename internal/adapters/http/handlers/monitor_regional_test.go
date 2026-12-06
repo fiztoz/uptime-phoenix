@@ -27,6 +27,7 @@ type regionalReadFake struct {
 	hours       int
 	at          time.Time
 
+	chart        services.ChartData
 	observations []domain.RegionalObservation
 	historyErr   error
 	historyProbe string
@@ -44,6 +45,10 @@ func (r *regionalReadFake) Health(_ context.Context, _, _ int64, hours int, at t
 	r.at = at
 	return r.health, r.err
 }
+func (r *regionalReadFake) RegionalChart(_ context.Context, _, _ int64, _ string, _, _ time.Time, _ time.Duration, _ int) (services.ChartData, error) {
+	return r.chart, r.historyErr
+}
+
 func (r *regionalReadFake) RegionalHistory(_ context.Context, _, _ int64, probeID string, from, to time.Time) ([]domain.RegionalObservation, error) {
 	r.calls++
 	r.historyProbe = probeID

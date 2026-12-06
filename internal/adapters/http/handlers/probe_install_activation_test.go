@@ -448,9 +448,8 @@ func TestProbeActivationSubmitStrictBinding(t *testing.T) {
 	for _, location := range []string{" x", "x ", "x\ny", "x\x00y", strings.Repeat("a", 256), strings.Repeat("é", 256)} {
 		cases = append(cases, bindCase{"location " + strconv.Quote(location), activationJSON(activationSet(base, "location", activationQuote(location))), 400, "invalid_activation"})
 	}
-	// listen_port: 0 (default) or exactly the installed unit's 8443; the
-	// probe listens nowhere else.
-	for _, port := range []string{"1", "80", "1023", "1024", "8080", "9443", "65535", "65536", "70000", "99999", "4294967296"} {
+	// Check the shape/range here; the service compares against the stored install.
+	for _, port := range []string{"1", "80", "1023", "65536", "70000", "99999", "4294967296"} {
 		cases = append(cases, bindCase{"listen_port " + port, activationJSON(activationSet(base, "listen_port", port)), 400, "invalid_activation"})
 	}
 	// Every member: missing, null, duplicate, case variant, wrong JSON type.
@@ -561,9 +560,9 @@ func TestProbeActivationSubmitAcceptedBoundaries(t *testing.T) {
 				t.Fatalf("port = %d, want 0 (service applies the default)", got.ListenPort)
 			}
 		}},
-		{"default port", activationJSON(activationSet(base, "listen_port", "0")), func(t *testing.T, got services.ProbeActivationSubmission) {
-			if got.ListenPort != 0 {
-				t.Fatalf("port = %d, want 0 passed through as the default", got.ListenPort)
+		{"custom port", activationJSON(activationSet(base, "listen_port", "9443")), func(t *testing.T, got services.ProbeActivationSubmission) {
+			if got.ListenPort != 9443 {
+				t.Fatalf("port = %d, want 9443", got.ListenPort)
 			}
 		}},
 		{"unit port", activationJSON(activationSet(base, "listen_port", "8443")), func(t *testing.T, got services.ProbeActivationSubmission) {
@@ -1323,6 +1322,7 @@ func TestProbeActivationRequestValidMatchesDomain(t *testing.T) {
 						request := probeActivationSubmitRequest{PrivateKey: "k", ProbeKey: key, Name: name, Location: location, ListenPort: port}
 						identity := activationIdentity()
 						identity.ProbeKey, identity.Name, identity.Location, identity.RequestedBy = key, name, location, actor
+						identity.Install.ListenPort = domain.CanonicalProbeListenPort(int(port))
 						identity.ListenPort = int(port)
 						if port == 0 {
 							identity.ListenPort = domain.ProbeActivationDefaultPort

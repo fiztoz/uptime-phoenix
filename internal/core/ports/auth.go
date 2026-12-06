@@ -42,6 +42,25 @@ type Authenticator interface {
 	VerifyPending2FATicket(ctx context.Context, ticket string) (userID int64, err error)
 }
 
+// SessionTokenVerifier exposes the authenticated principal and absolute expiry
+// of a session token. Long-lived transports use the expiry to bind their own
+// lifetime to the session instead of treating admission as permanent.
+type SessionTokenVerifier interface {
+	VerifySessionToken(ctx context.Context, token string) (userID int64, expiresAt time.Time, err error)
+}
+
+// FactorManagementTicketRepository persists short-lived, purpose-bound
+// authorization tickets used for authentication-factor mutations. Ticket
+// material is hashed before it crosses this port; Consume must atomically
+// allow at most one caller across every process sharing the repository.
+type FactorManagementTicketRepository interface {
+	// Issue stores a ticket hash for userID until expiresAt.
+	Issue(ctx context.Context, userID int64, tokenHash [32]byte, issuedAt, expiresAt time.Time) error
+	// Consume atomically removes a matching, unexpired ticket. It returns false
+	// for an unknown, expired, already-used, or differently owned ticket.
+	Consume(ctx context.Context, userID int64, tokenHash [32]byte, at time.Time) (bool, error)
+}
+
 // TwoFactor defines TOTP-based two-factor authentication operations.
 //
 // Implementations are expected to be stateless with respect to users: the

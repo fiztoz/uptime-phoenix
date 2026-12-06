@@ -27,12 +27,13 @@ import (
 //
 // The routes enforce both; see router.go.
 type EscalationHandlers struct {
-	svc *services.EscalationService
+	svc    *services.EscalationService
+	access *services.AccessService
 }
 
-// NewEscalationHandlers creates handlers bound to the escalation service.
-func NewEscalationHandlers(svc *services.EscalationService) *EscalationHandlers {
-	return &EscalationHandlers{svc: svc}
+// NewEscalationHandlers creates handlers bound to the escalation and access services.
+func NewEscalationHandlers(svc *services.EscalationService, access *services.AccessService) *EscalationHandlers {
+	return &EscalationHandlers{svc: svc, access: access}
 }
 
 // EscalationStepView is the wire shape of one rung of a ladder. WaitMinutes is
@@ -246,8 +247,18 @@ func (h *EscalationHandlers) Delete(c echo.Context) error {
 //
 // Auth matches policy List (can_manage_notifications / admin). Write-side
 // assign/unassign stays on the existing monitor/group PUT routes, which are
-// admin-only.
+// admin-only. Returned entity references are independently scoped through
+// AccessService because notification-management does not grant monitor or group
+// visibility.
 func (h *EscalationHandlers) ListAssignments(c echo.Context) error {
+	userID, ok := userIDFromContext(c)
+	if !ok {
+		return unauthenticated(c)
+	}
+	if h.access == nil {
+		return c.JSON(http.StatusForbidden, errorBody("access control unavailable"))
+	}
+
 	id, err := escalationPathID(c)
 	if err != nil {
 		return c.JSON(http.StatusBadRequest, errorBody("invalid policy id"))
@@ -256,7 +267,40 @@ func (h *EscalationHandlers) ListAssignments(c echo.Context) error {
 	if err != nil {
 		return mapEscalationError(c, err)
 	}
-	return c.JSON(http.StatusOK, toEscalationPolicyAssignmentsView(view))
+
+	out := toEscalationPolicyAssignmentsView(view)
+	ctx := c.Request().Context()
+	allMonitors, visibleMonitorIDs, err := h.access.VisibleMonitorIDs(ctx, userID)
+	if err != nil {
+		return mapEscalationError(c, err)
+	}
+	if !allMonitors {
+		out.Monitors = filterEscalationEntityRefs(out.Monitors, visibleMonitorIDs)
+	}
+
+	allGroups, visibleGroupIDs, err := h.access.VisibleGroupIDs(ctx, userID)
+	if err != nil {
+		return mapEscalationError(c, err)
+	}
+	if !allGroups {
+		out.Groups = filterEscalationEntityRefs(out.Groups, visibleGroupIDs)
+	}
+
+	return c.JSON(http.StatusOK, out)
+}
+
+func filterEscalationEntityRefs(refs []EscalationEntityRefView, visibleIDs []int64) []EscalationEntityRefView {
+	allowed := make(map[int64]bool, len(visibleIDs))
+	for _, id := range visibleIDs {
+		allowed[id] = true
+	}
+	filtered := make([]EscalationEntityRefView, 0, len(refs))
+	for _, ref := range refs {
+		if allowed[ref.ID] {
+			filtered = append(filtered, ref)
+		}
+	}
+	return filtered
 }
 
 // GetMonitorAssignment handles GET /api/monitors/:id/escalation-policy.

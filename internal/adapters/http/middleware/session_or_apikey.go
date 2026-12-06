@@ -1,6 +1,7 @@
 package middleware
 
 import (
+	"context"
 	"net/http"
 	"slices"
 	"strings"
@@ -45,21 +46,39 @@ func SessionOrAPIKey(authSvc *services.AuthService, apiKeyRepo ports.APIKeyRepos
 			}
 
 			key := apiKeyFromRequest(c, raw)
-			if key != "" && apiKeyRepo != nil {
-				// Fingerprint (SHA-256) of high-entropy API token — not password hashing.
-				hash := services.FingerprintAPIKey(key)
-				ak, err := apiKeyRepo.GetByHash(ctx, hash)
-				if err == nil && ak != nil && ak.Active &&
-					!services.APIKeyExpired(ak, time.Now()) &&
-					(requiredScope == "" || slices.Contains(ak.Scopes, requiredScope)) {
-					c.Set(ContextUserIDKey, ak.UserID)
-					return next(c)
-				}
+			if userID, ok := activeAPIKeyPrincipal(ctx, authSvc, apiKeyRepo, key, requiredScope); ok {
+				c.Set(ContextUserIDKey, userID)
+				return next(c)
 			}
 
 			return c.JSON(http.StatusUnauthorized, map[string]string{"error": "authentication required"})
 		}
 	}
+}
+
+// activeAPIKeyPrincipal resolves an API key to its current user and accepts it
+// only while both the credential and its exact owner remain valid. Reloading the
+// owner on every request makes account deactivation and deletion immediately
+// revoke API-key authentication, matching the session-token invariant.
+func activeAPIKeyPrincipal(ctx context.Context, authSvc *services.AuthService, apiKeyRepo ports.APIKeyRepository, key, requiredScope string) (int64, bool) {
+	if key == "" || authSvc == nil || apiKeyRepo == nil {
+		return 0, false
+	}
+
+	// Fingerprint (SHA-256) of high-entropy API token — not password hashing.
+	hash := services.FingerprintAPIKey(key)
+	ak, err := apiKeyRepo.GetByHash(ctx, hash)
+	if err != nil || ak == nil || !ak.Active ||
+		services.APIKeyExpired(ak, time.Now()) ||
+		(requiredScope != "" && !slices.Contains(ak.Scopes, requiredScope)) {
+		return 0, false
+	}
+
+	user, err := authSvc.GetUser(ctx, ak.UserID)
+	if err != nil || user == nil || user.ID != ak.UserID || !user.Active {
+		return 0, false
+	}
+	return user.ID, true
 }
 
 // apiKeyFromRequest extracts a plaintext API key from either the

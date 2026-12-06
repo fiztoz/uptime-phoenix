@@ -22,15 +22,33 @@ permissions:
   contents: read
 
 jobs:
+  scope:
+    name: ci-scope
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      lane: ${{ steps.diff.outputs.lane }}
+      base: ${{ steps.diff.outputs.base }}
+      smoke: ${{ steps.diff.outputs.smoke }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - id: diff
+        run: python3 -B scripts/ci-chart-scope.py
+
   backend:
     name: backend
+    needs: scope
+    if: needs.scope.outputs.lane == 'full'
     runs-on: ubuntu-latest
     timeout-minutes: 60
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: Setup Go
-        uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version-file: go.mod
           cache: true
@@ -46,8 +64,29 @@ jobs:
       - name: Build
         run: go build ./...
 
+      # Exercise the real service manager only on a GitHub-owned ephemeral VM.
+      # Build first as the runner user. The root test owns one random unit and
+      # gives its test listener a private network namespace; it needs no secrets.
+      - name: Systemd probe upgrade and rollback on a disposable runner
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$RUNNER_ENVIRONMENT" = github-hosted
+          fixture="$(mktemp -d "$RUNNER_TEMP/upgrade.XXXXXXXX")"
+          trap 'rm -rf -- "$fixture"' EXIT
+          CGO_ENABLED=0 go build -trimpath -ldflags "-X github.com/fiztoz/uptime-phoenix/internal/version.Version=1.0.0" -o "$fixture/previous" ./cmd/probe
+          CGO_ENABLED=0 go build -trimpath -ldflags "-X github.com/fiztoz/uptime-phoenix/internal/version.Version=1.1.0" -o "$fixture/target" ./cmd/probe
+          go test -c -tags phoenix_systemd_acceptance -o "$fixture/systemd.test" ./internal/adapters/provisioning
+          sudo -n env RUNNER_ENVIRONMENT="$RUNNER_ENVIRONMENT" GITHUB_ACTIONS="$GITHUB_ACTIONS" PHOENIX_UPGRADE_FIXTURES="$fixture" "$fixture/systemd.test" -test.v -test.run '^TestDisposableSystemdUpgrade$' | tee "$fixture/result"
+          grep -F -- '--- PASS: TestDisposableSystemdUpgrade ' "$fixture/result"
+
       - name: Release and backend harness regressions
         run: make release-image-gate m6-backend-harness-gate
+
+      # Standard-library Python only (python3 is preinstalled on ubuntu-latest,
+      # as for the step above); the driver test uses a loopback fake hub.
+      - name: Offline script tests
+        run: make bounded-load-driver-test m6-load-analyzer-test
 
       - name: Vet
         run: go vet ./internal/...
@@ -99,6 +138,8 @@ jobs:
 
   frontend:
     name: frontend
+    needs: scope
+    if: needs.scope.outputs.lane == 'full'
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
@@ -119,13 +160,15 @@ jobs:
 
   e2e:
     name: e2e
+    needs: scope
+    if: needs.scope.outputs.lane == 'full'
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: Setup Go
-        uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version-file: go.mod
           cache: true
@@ -171,12 +214,14 @@ jobs:
 
   repository-race:
     name: repository-race-${{ matrix.shard }}
+    needs: scope
+    if: needs.scope.outputs.lane == 'full'
     runs-on: ubuntu-latest
     timeout-minutes: 50
     strategy:
       fail-fast: false
       matrix:
-        shard: [0, 1, 2, 3, 4]
+        shard: [0, 1, 2, 3, 4, 5]
     # Each runner owns its database. Never parallelize destructive contracts
     # inside one shared MariaDB instance.
     services:
@@ -201,7 +246,7 @@ jobs:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: Setup Go
-        uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version-file: go.mod
           cache: true
@@ -221,7 +266,7 @@ jobs:
       - name: Complete repository parents (race, both engines)
         run: >-
           python3 -B scripts/repository_test_shards.py run
-          --index ${{ matrix.shard }} --count 5 --source-sha "${{ github.sha }}"
+          --index ${{ matrix.shard }} --count 6 --source-sha "${{ github.sha }}"
           --report "$RUNNER_TEMP/coverage/repository-shard-${{ matrix.shard }}.json"
 
       # Preserve actual-engine coverage for current AND future subpackages.
@@ -250,8 +295,8 @@ jobs:
   # matrix work an explicit failure, never a skipped success-shaped aggregate.
   mariadb-contract:
     name: mariadb-contract
-    needs: repository-race
-    if: always()
+    needs: [scope, repository-race]
+    if: always() && needs.scope.outputs.lane != 'chart'
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
@@ -263,7 +308,7 @@ jobs:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: Setup Go
-        uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version-file: go.mod
           cache: true
@@ -278,18 +323,30 @@ jobs:
       - name: Verify complete inventory and actual MariaDB leaves
         run: >-
           python3 -B scripts/repository_test_shards.py verify
-          --count 5 --source-sha "${{ github.sha }}"
+          --count 6 --source-sha "${{ github.sha }}"
           --reports "$RUNNER_TEMP/repository-coverage"
 
   helm:
     name: helm
+    needs: scope
+    if: ${{ !cancelled() }}
     runs-on: ubuntu-latest
-    timeout-minutes: 10
+    timeout-minutes: 25
     steps:
+      - name: Require a verified CI lane
+        env:
+          RESULT: ${{ needs.scope.result }}
+          LANE: ${{ needs.scope.outputs.lane }}
+        run: |
+          test "$RESULT" = success
+          case "$LANE" in full|chart) ;; *) exit 1;; esac
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
       - name: Setup Helm
-        uses: azure/setup-helm@9bc31f4ebc9c6b171d7bfbaa5d006ae7abdb4310 # v5.0.1
+        uses: azure/setup-helm@2f5e7bc67f1f9972ab16657bb795f36d8f04de0e # v5.1.0
         with:
           version: v3.16.4
 
@@ -298,10 +355,24 @@ jobs:
 
       - name: helm validate (render matrix + in-release MariaDB assertions)
         run: make helm-validate
+      - name: Test chart CI policy
+        run: python3 -B scripts/test-chart-ci.py
+      - name: Chart-only install and upgrade
+        if: needs.scope.outputs.lane == 'chart'
+        env:
+          BASE: ${{ needs.scope.outputs.base }}
+        run: bash scripts/ci-chart-smoke.sh "$BASE"
+      - name: Exercise chart smoke on mixed changes
+        if: needs.scope.outputs.lane == 'full' && needs.scope.outputs.smoke == 'true'
+        env:
+          BASE: ${{ needs.scope.outputs.base }}
+        run: bash scripts/ci-chart-smoke.sh "$BASE"
 
 
   docker:
     name: docker
+    needs: scope
+    if: needs.scope.outputs.lane == 'full'
     runs-on: ubuntu-latest
     timeout-minutes: 45
     # Only this job writes: the type=gha build cache needs actions: write.

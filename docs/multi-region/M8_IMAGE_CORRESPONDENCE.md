@@ -18,8 +18,9 @@ actual `Dockerfile.probe`. Go/SQL/module changes or untracked Go/SQL files refus
 An uncommitted Dockerfile fix requires explicit `--allow-working-dockerfile`;
 the sole overlay and both tracked/working hashes are recorded. It never silently
 verifies a stale Dockerfile while claiming to have tested the working fix. It resolves and hashes the public Go/distroless index
-bytes, then changes **only the two base references** in the copied Dockerfile to
-those immutable references. Original/rendered Dockerfile hashes are recorded.
+bytes, then changes **only the two base defaults consumed by the variable
+`FROM` lines** in the copied Dockerfile to those immutable references.
+Original/rendered Dockerfile hashes are recorded.
 Fresh local builds export OCI bytes and independent BuildKit metadata for
 **each platform sequentially** to bound memory on small Docker VMs. Each original
 index is verified independently; no combined registry index is fabricated or
@@ -176,7 +177,7 @@ not retroactively expand this built-image evidence.
   while compiling both targets. Kept as failure, not a compile/assertion success.
 - Reviewer identified a real new-gate pin rewrite defect: a preceding comment
   containing a base tag intercepted whole-text replacement. `pin-comment-red`
-  failed; substitutions now target only the matched FROM lines. A separate
+  failed; substitutions now target only the matched base-argument lines. A separate
   concern about parsing-before-digest was not the current adapter behavior;
   actual CLIs already compare digests first. Controls were nevertheless made
   shape-preserving: canonical diff-ID text in config and gzip MTIME only, so

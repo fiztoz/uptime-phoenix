@@ -21,6 +21,10 @@ type escalationNotifier interface {
 	DispatchToNotificationIDs(ctx context.Context, notificationIDs []int64, alert domain.AlertContext) error
 }
 
+type escalationAckURLDecider interface {
+	EscalationIncludesAckURL(ctx context.Context, notificationIDs []int64) (bool, error)
+}
+
 // maxEscalationWaitMinutes caps a single step's wait at 7 days. A typo of
 // 100000 would otherwise park an escalation past the heat death of the on-call
 // rotation, and the row would look pending forever with no way to tell it from
@@ -56,6 +60,7 @@ type EscalationService struct {
 	probeAssignments ports.MonitorProbeAssignmentRepository
 	appliedReader    ports.LocalAppliedConfigReader
 	outbox           ports.EscalationOutboxRepository
+	publicURL        string
 
 	// workerID names this process in lease_owner. Empty in single-worker
 	// installs, which is fine — the per-claim nonce still makes the token unique.
@@ -97,6 +102,11 @@ func (s *EscalationService) SetAppliedConfigReader(reader ports.LocalAppliedConf
 // reader must be wired before workers start; the durable path fails closed.
 func (s *EscalationService) SetDeliveryOutbox(repo ports.EscalationOutboxRepository) {
 	s.outbox = repo
+}
+
+// SetPublicURL configures acknowledgement links for later escalation steps.
+func (s *EscalationService) SetPublicURL(url string) {
+	s.publicURL = strings.TrimRight(strings.TrimSpace(url), "/")
 }
 
 // SetAssignmentRepository checks execution identity before starting or sending a ladder.
@@ -646,6 +656,7 @@ func (s *EscalationService) runOne(ctx context.Context, e *domain.AlertEscalatio
 		plan := domain.EscalationStepCommit{
 			EscalationID: e.ID, ClaimToken: token, ExpectedStep: e.NextStep,
 			ConfigRevision: appliedRevision, At: now, NotificationIDs: step.NotificationIDs,
+			RotateAckToken: s.publicURL != "",
 		}
 		if next != nil {
 			plan.NextStep = next.StepOrder
@@ -661,9 +672,27 @@ func (s *EscalationService) runOne(ctx context.Context, e *domain.AlertEscalatio
 			return false, fmt.Errorf("read monitor: %w", err)
 		}
 	}
+	ackURL := ""
+	includeAckURL := false
+	if s.publicURL != "" {
+		if decider, ok := s.notifier.(escalationAckURLDecider); ok {
+			includeAckURL, err = decider.EscalationIncludesAckURL(ctx, step.NotificationIDs)
+			if err != nil {
+				return false, fmt.Errorf("resolve escalation acknowledgement policy: %w", err)
+			}
+		}
+	}
+	if includeAckURL {
+		rotated, rotateErr := rotateAlertAckToken(ctx, s.alerts, alert, now)
+		if rotateErr != nil {
+			return false, fmt.Errorf("rotate acknowledgement token: %w", rotateErr)
+		}
+		alert = rotated
+		ackURL = s.publicURL + "/ack/" + alert.AckToken
+	}
 
 	dispatched := true
-	if err := s.notifier.DispatchToNotificationIDs(ctx, step.NotificationIDs, escalationAlertContext(monitor, alert, policy, step)); err != nil {
+	if err := s.notifier.DispatchToNotificationIDs(ctx, step.NotificationIDs, escalationAlertContext(monitor, alert, policy, step, ackURL)); err != nil {
 		// A send failure must not stall the ladder: log it and advance, exactly
 		// as NotificationService.Dispatch does for a per-provider failure. A
 		// step that could not reach anyone still consumed its wait, and holding
@@ -702,7 +731,12 @@ func splitEscalationStep(steps []domain.EscalationStep, order int) (current, nex
 	return nil, nil
 }
 
-func escalationAlertContext(monitor *domain.Monitor, alert *domain.Alert, policy *domain.EscalationPolicy, step *domain.EscalationStep) domain.AlertContext {
+func escalationAlertContext(monitor *domain.Monitor, alert *domain.Alert, policy *domain.EscalationPolicy, step *domain.EscalationStep, ackURL string) domain.AlertContext {
+	message := fmt.Sprintf("ESCALATION step %d (%s): %s is still DOWN and unacknowledged",
+		step.StepOrder, policy.Name, monitor.Name)
+	if ackURL != "" {
+		message += "\nAcknowledge: " + ackURL
+	}
 	return domain.AlertContext{
 		AlertScope:           domain.AlertScopeMonitor,
 		ProbeID:              domain.NormalizeProbeID(alert.ProbeID),
@@ -716,11 +750,11 @@ func escalationAlertContext(monitor *domain.Monitor, alert *domain.Alert, policy
 		MonitorOwner:         monitor.Owner,
 		Status:               domain.StatusDown,
 		PreviousStatus:       domain.StatusDown,
-		Message: fmt.Sprintf("ESCALATION step %d (%s): %s is still DOWN and unacknowledged",
-			step.StepOrder, policy.Name, monitor.Name),
-		StartedAt:   alert.FiredAt,
-		EventKind:   domain.AlertEventStatusChange,
-		CheckOutput: alert.Message,
+		Message:              message,
+		AckURL:               ackURL,
+		StartedAt:            alert.FiredAt,
+		EventKind:            domain.AlertEventStatusChange,
+		CheckOutput:          alert.Message,
 	}
 }
 

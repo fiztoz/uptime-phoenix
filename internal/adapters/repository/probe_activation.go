@@ -390,8 +390,13 @@ func readAppliedLocalTx(ctx context.Context, tx bun.Tx, encoder ports.LocalProbe
 // runConfigAuthorityTx retries database serialization failures from concurrent
 // writers. The callback contains database work only; it never calls a provider.
 func runConfigAuthorityTx(ctx context.Context, db *bun.DB, fn func(context.Context, bun.Tx) error) error {
+	return runAuthorityTx(ctx, db, configAuthorityTxOptions(db), fn)
+}
+
+// Retry only database work. Every attempt reacquires its authority locks.
+func runAuthorityTx(ctx context.Context, db *bun.DB, options *sql.TxOptions, fn func(context.Context, bun.Tx) error) error {
 	for attempt := 0; ; attempt++ {
-		err := db.RunInTx(ctx, configAuthorityTxOptions(db), fn)
+		err := db.RunInTx(ctx, options, fn)
 		var conflict *mysql.MySQLError
 		if attempt >= 3 || ctx.Err() != nil || !errors.As(err, &conflict) || (conflict.Number != 1020 && conflict.Number != 1213) {
 			return err
