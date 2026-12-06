@@ -107,10 +107,12 @@ short reconnects, worker takeover and sustained selective ingest failure.
 Each result identifies its tested revision, workload and limits.
 [15 November follow-up](M6_FOLLOWUP_2026-11-15.md)
 
-The current TSV selects **131 distinct top-level tests in 10 packages** across
+The current TSV selects **132 distinct top-level tests in 10 packages** across
 T01–T40. T28 adds `TestEdgeRuntimeFencingConfigReceiptAndShutdown`, which uses
 real TLS/WebSocket sessions and an edge SQLite database to check config
-commits and acknowledgement commands across connection generations. T02 uses
+commits and acknowledgement commands across connection generations.
+`TestProbeTakeoverRunsInFlightCheckOnce` counts actual HTTP checks during a
+hub owner change and verifies one observation for the held request. T02 uses
 the raw-history timestamp-tie test and `TestM5HistoryAPI` for full-window chart
 ties on each database. Verify the current selection with the database and
 disk-full fixtures and inspect skips in the runner output. The 9 and

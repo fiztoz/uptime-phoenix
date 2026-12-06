@@ -56,6 +56,7 @@ T26	COVERED+LIVE	./internal/adapters/repository/edge	TestEdgeProviderAttemptGran
 T27	COVERED	./internal/core/services	TestDeliveryConsumer_Reconcile_OldDownAfterRecovery_DelayedSummary|TestDeliveryConsumer_Reconcile_AssignmentSuperseded	
 T28	COVERED+LIVE	./internal/adapters/repository	TestProbeRuntimeTakeoverFencesReplay|TestProbeRuntimeOwnership|TestClaimBatchReacquiresLeaseExpiringDuringLockWait|TestKillOwnershipTakeover	two-worker takeover live in Run F F6
 T28	COVERED+LIVE	./internal/adapters/probe	TestEdgeRuntimeFencingConfigReceiptAndShutdown	Superseded TLS sessions and stale-generation config commits and acknowledgement commands cannot change durable edge state
+T28	COVERED+LIVE	./cmd/probe	TestProbeTakeoverRunsInFlightCheckOnce	A live probe executes one held HTTP check across a hub owner change while an independent control monitor continues
 T29	COVERED	./internal/adapters/probe	TestRuntimeIdentity_SubprocessLockContentionAndRelease	
 T30	COVERED	./internal/adapters/http/handlers	TestRBAC_MonitorGet_HiddenMonitorIs404	
 T30	COVERED	./internal/core/services	TestMonitorRegionalServiceScopeAndFreshness	
