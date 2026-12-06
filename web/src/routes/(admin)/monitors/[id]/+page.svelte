@@ -37,6 +37,7 @@
   import type { Monitor } from "#lib/stores/ws.svelte.js";
   import {
     acceptLiveHeartbeat,
+    compareHeartbeatTime,
     deriveStatusHint,
     displayedMonitor,
     latestObservedTime,
@@ -119,6 +120,8 @@
   let chartHours = $state(24);
   let chartLoading = $state(false);
   let chartRequestGeneration = 0;
+  let pendingChartKey: string | null = null;
+  let chartRefreshQueued = false;
   /** Regional members for the latency-selection picker (empty for local-only). */
   let regionProbes = $state<MonitorProbeAssignmentView[]>([]);
   let selectedProbeId = $state<string | null>(null);
@@ -139,7 +142,16 @@
   );
   let lastKnownStatus = $state<string | null>(null);
   let lastProcessedHeartbeatTime = $state<string | null>(null);
+  let lastAcceptedHeartbeat: WsHeartbeat | null = null;
   let historyRequestGeneration = 0;
+  let pendingHistory: Promise<void> | null = null;
+  let historyRefreshQueued = false;
+  let historyLoading = $state(true);
+  let timelineLoading = $state(true);
+  let statsLoading = $state(true);
+  let notificationsError = $state(false);
+  // Keep only beats received during a pending REST history/timeline snapshot.
+  let pendingLiveBeats: Heartbeat[] | null = null;
 
   let assignedNotifications = $state<MonitorNotification[]>([]);
   let allNotifications = $state<any[]>([]);
@@ -183,6 +195,22 @@
     untrack(() => {
       stopPostClearPolling();
       initialDataSource = null;
+      fetchedMonitor = null;
+      chartData = null;
+      stats = null;
+      timelineHeartbeats = [];
+      statusHistory = [];
+      assignedNotifications = [];
+      assignedTags = [];
+      notificationsError = false;
+      lastKnownStatus = null;
+      lastProcessedHeartbeatTime = null;
+      lastAcceptedHeartbeat = null;
+      pendingChartKey = null;
+      chartRefreshQueued = false;
+      pendingHistory = null;
+      pendingLiveBeats = null;
+      historyRefreshQueued = false;
       selectedProbeId = null;
       selectionInitialized = false;
       regionalChecks = [];
@@ -202,20 +230,31 @@
       void loadDetails();
       void loadRegionProbes();
     });
+    return () => {
+      detailsGeneration++;
+      assignmentRequestGeneration++;
+      chartRequestGeneration++;
+      checksRequestGeneration++;
+      historyRequestGeneration++;
+      statsRequestGeneration++;
+      postClearPollGeneration++;
+    };
   });
 
-  // One bounded chart refresh per burst; regional beats never reload the catalog.
+  // Read the latest aggregate once per burst. Reconcile once more if an event
+  // arrived while that snapshot was in flight.
+  let chartTimer: ReturnType<typeof setTimeout> | undefined;
+  function scheduleChart() {
+    if (chartTimer) return;
+    chartTimer = setTimeout(() => {
+      chartTimer = undefined;
+      void loadChartData(chartHours, true);
+    }, 2000);
+  }
+
   $effect(() => {
     const id = monitorId;
-    let timer: ReturnType<typeof setTimeout> | undefined;
     let historyTimer: ReturnType<typeof setTimeout> | undefined;
-    const schedule = () => {
-      if (timer) return;
-      timer = setTimeout(() => {
-        timer = undefined;
-        void loadChartData(chartHours);
-      }, 2000);
-    };
     // Overall transitions rewrite the synthesized overall stream: refetch the
     // overall history/timeline so Status History advances without a reload
     // (GitHub #57).
@@ -223,9 +262,14 @@
       if (historyTimer) return;
       historyTimer = setTimeout(() => {
         historyTimer = undefined;
-        void refreshOverallHistory();
+        void refreshOverallHistory(true);
       }, 2000);
     };
+    const offLocal = realtime.on("heartbeat", (payload) => {
+      const beat = payload as WsHeartbeat;
+      if (beat.monitor_id === id && !selectedProbeId && !hasRemoteRegions &&
+          beat.overall_status == null) scheduleChart();
+    });
     const offBeat = realtime.on("monitor.probe.heartbeat", (payload) => {
       const check = regionalCheckEvent(payload, id, selectedProbeId);
       if (
@@ -247,7 +291,7 @@
       )
         return;
       if ("probe_id" in payload && payload.probe_id === selectedProbeId)
-        schedule();
+        scheduleChart();
     });
     const offHealth = realtime.on("monitor.health", (payload) => {
       if (
@@ -257,12 +301,14 @@
         payload.monitor_id === id
       ) {
         scheduleHistory();
-        if (selectedProbeId === null) schedule();
+        if (selectedProbeId === null) scheduleChart();
       }
     });
     return () => {
-      clearTimeout(timer);
+      clearTimeout(chartTimer);
+      chartTimer = undefined;
       clearTimeout(historyTimer);
+      offLocal();
       offBeat();
       offHealth();
     };
@@ -273,7 +319,9 @@
     untrack(() => {
       if (regionConnectionEpoch && epoch !== regionConnectionEpoch) {
         void loadRegionProbes();
-        void loadChartData(chartHours);
+        void refreshOverallHistory(true);
+        void loadStats();
+        void loadChartData(chartHours, true);
       }
       regionConnectionEpoch = epoch;
     });
@@ -282,8 +330,10 @@
   $effect(() => {
     const id = monitorId;
     const timer = setInterval(() => {
-      if (!document.hidden && id === monitorId && selectedProbeId)
-        void loadRegionalChecks();
+      if (document.hidden || id !== monitorId) return;
+      if (selectedProbeId) void loadRegionalChecks();
+      if (!realtime.isConnected && !pendingChartKey)
+        void loadChartData(chartHours);
     }, 30_000);
     return () => clearInterval(timer);
   });
@@ -332,17 +382,24 @@
     // Read the map reference so Svelte tracks WS heartbeat updates.
     const hbMap = realtime.heartbeats;
     const live = hbMap.get(monitorId);
+    if (!live) return;
+    const timelineTime = timelineHeartbeats.at(-1)?.time;
+    const historyTime = statusHistory[0]?.time;
     if (
-      !live ||
+      (timelineTime && compareHeartbeatTime(live.time, timelineTime) < 0) ||
+      (historyTime && compareHeartbeatTime(live.time, historyTime) < 0) ||
       !acceptLiveHeartbeat({
         clearedAt: historyClearedAt,
         hbTime: live.time,
         lastProcessedTime: lastProcessedHeartbeatTime,
+        previousHeartbeat: lastAcceptedHeartbeat,
+        heartbeat: live,
       })
     ) {
       return;
     }
 
+    lastAcceptedHeartbeat = live;
     lastProcessedHeartbeatTime = live.time;
     // Overall streams carry policy status: a remote assignment reports the
     // aggregate in `overall_status` and its raw status is only the local
@@ -355,7 +412,9 @@
       statusHistory,
       entry,
       lastKnownStatus,
-      { loadFailed: historyError },
+      // A first snapshot may still fail. Keep its live beats buffered until
+      // it succeeds so one event never stands in for the whole history.
+      { loadFailed: historyError || historyLoading },
     );
     lastKnownStatus = newStatus;
 
@@ -365,8 +424,12 @@
       ...row,
       important: false,
     };
+    if (pendingLiveBeats) {
+      pendingLiveBeats.push(entry);
+      if (pendingLiveBeats.length > 100) pendingLiveBeats.shift();
+    }
     timelineHeartbeats = mergeLiveTimeline(timelineHeartbeats, timelineEntry, {
-      loadFailed: timelineError,
+      loadFailed: timelineError || timelineLoading,
     });
 
     if (
@@ -389,26 +452,56 @@
    * (monitor.health) rewrite that stream server-side; without this the page
    * kept showing rows fetched at mount (GitHub #57).
    */
-  async function refreshOverallHistory() {
+  function refreshOverallHistory(reconcile = false): Promise<void> {
+    if (pendingHistory) {
+      historyRefreshQueued ||= reconcile;
+      return pendingHistory;
+    }
+    historyRefreshQueued = false;
     const id = monitorId;
     const generation = ++historyRequestGeneration;
-    const [historyResult, timelineResult] = await Promise.all([
-      settle(fetchStatusHistory(id)),
-      settle(fetchTimeline(id)),
-    ]);
-    if (generation !== historyRequestGeneration || id !== monitorId) return;
-    // A failed refresh keeps the last good rows and reports the error.
-    historyError = !historyResult.ok;
-    timelineError = !timelineResult.ok;
-    const history = historyResult.ok ? historyResult.value : [];
-    const timeline = timelineResult.ok ? timelineResult.value : [];
-    // Same rule as refreshObservabilityAfterClear: never clobber live rows with
-    // a stale empty response right after a clear.
-    if (history.length > 0) {
-      statusHistory = history;
-      lastKnownStatus = history[0].status;
-    }
-    if (timeline.length > 0) timelineHeartbeats = timeline;
+    const beats: Heartbeat[] = [];
+    pendingLiveBeats = beats;
+    const current = () =>
+      generation === historyRequestGeneration && id === monitorId;
+    historyLoading = true;
+    timelineLoading = true;
+    pendingHistory = Promise.all([
+      settle(fetchStatusHistory(id)).then((result) => {
+        if (!current()) return;
+        historyLoading = false;
+        historyError = !result.ok;
+        if (!result.ok) return;
+        let history = result.value;
+        let status = history[0]?.status ?? null;
+        for (const beat of beats) {
+          if (history[0] && compareHeartbeatTime(beat.time, history[0].time) < 0) continue;
+          history = mergeLiveStatusHistory(history, beat, status);
+          status = beat.status;
+        }
+        if (history.length || !historyClearedAt) {
+          statusHistory = history;
+          lastKnownStatus = status;
+        }
+      }),
+      settle(fetchTimeline(id)).then((result) => {
+        if (!current()) return;
+        timelineLoading = false;
+        timelineError = !result.ok;
+        if (!result.ok) return;
+        let timeline = result.value;
+        for (const beat of beats) {
+          timeline = mergeLiveTimeline(timeline, { ...beat, id: 0, important: false });
+        }
+        if (timeline.length || !historyClearedAt) timelineHeartbeats = timeline;
+      }),
+    ]).then(() => {
+      if (!current()) return;
+      pendingHistory = null;
+      pendingLiveBeats = null;
+      if (historyRefreshQueued) void refreshOverallHistory();
+    });
+    return pendingHistory;
   }
 
   function fetchStatusHistory(id: number): Promise<Heartbeat[]> {
@@ -427,10 +520,18 @@
   async function loadStats() {
     const id = monitorId;
     const generation = ++statsRequestGeneration;
+    const startedWith = lastAcceptedHeartbeat;
+    statsLoading = true;
     const result = await settle(statsApi.get(id));
     if (generation !== statsRequestGeneration || id !== monitorId) return;
+    statsLoading = false;
     statsError = !result.ok;
-    if (result.ok) stats = result.value;
+    if (result.ok) {
+      const live = lastAcceptedHeartbeat;
+      stats = live && startedWith !== live
+        ? { ...result.value, current_ping_ms: liveDisplayRow(live).ping }
+        : result.value;
+    }
   }
 
   /** Retry every observability request; each clears its own error on success. */
@@ -441,59 +542,45 @@
   }
 
   async function refreshObservabilityAfterClear() {
-    const [historyResult, timelineResult, statsResult] = await Promise.all([
-      settle(fetchStatusHistory(monitorId)),
-      settle(fetchTimeline(monitorId)),
-      settle(statsApi.get(monitorId)),
+    await Promise.all([
+      refreshOverallHistory(),
+      loadStats(),
+      selectedProbeId ? loadRegionalChecks() : Promise.resolve(),
     ]);
-    historyError = !historyResult.ok;
-    timelineError = !timelineResult.ok;
-    statsError = !statsResult.ok;
-    const history = historyResult.ok ? historyResult.value : [];
-    const timeline = timelineResult.ok ? timelineResult.value : [];
-    const statsData = statsResult.ok ? statsResult.value : null;
-    // Do not clobber WS-merged rows with stale empty API responses right after clear.
-    if (history.length > 0) statusHistory = history;
-    if (timeline.length > 0) timelineHeartbeats = timeline;
-    if (statsData) stats = statsData;
-    if (selectedProbeId) await loadRegionalChecks();
-    if (history[0]) {
-      lastKnownStatus = history[0].status;
-    }
-    const hint = deriveStatusHint(
-      history[0],
-      realtime.heartbeats.get(monitorId),
-      statsData,
-    );
-    if (fetchedMonitor && hint) {
-      fetchedMonitor = monitorFromApi(fetchedMonitor, hint);
-    }
-    if (shouldStopPostClearPolling(timeline.length, history.length)) {
-      stopPostClearPolling();
-    }
   }
 
-  async function loadChartData(hours: number) {
+  async function loadChartData(hours: number, reconcile = false) {
     chartHours = hours;
+    const id = monitorId;
+    const key = `${id}:${selectedProbeId ?? "overall"}:${hours}`;
+    if (pendingChartKey === key) {
+      chartRefreshQueued ||= reconcile;
+      return;
+    }
     const generation = ++chartRequestGeneration;
-    const key = `${monitorId}:${selectedProbeId ?? "overall"}:${hours}`;
+    pendingChartKey = key;
+    chartRefreshQueued = false;
+    if (chartKey !== key) {
+      chartData = null;
+      chartError = false;
+    }
     chartLoading = true;
     // Latency selection: a selected region reads its own measured regional
     // endpoint; the overall stream carries no measured latency.
     const result = await settle<ChartPayload>(
       selectedProbeId
-        ? regionalApi
-            .chart(monitorId, selectedProbeId, hours)
-            .then((c) => ({
-              ...c,
-              scope: "regional" as const,
-              latency_available: true,
-            }))
+        ? regionalApi.chart(monitorId, selectedProbeId, hours).then((c) => ({
+            ...c,
+            scope: "regional" as const,
+            latency_available: true,
+          }))
         : heartbeatsApi.chart(monitorId, hours),
     );
-    if (generation !== chartRequestGeneration) return;
+    if (generation !== chartRequestGeneration || id !== monitorId) return;
+    pendingChartKey = null;
     applyChart(result, key);
     chartLoading = false;
+    if (chartRefreshQueued) void loadChartData(hours);
   }
 
   /**
@@ -535,12 +622,13 @@
         (selectedProbeId &&
           !regionProbes.some((probe) => probe.probe_id === selectedProbeId))
       ) {
+        const previous = selectedProbeId;
         selectedProbeId = defaultCheckProbe(regionProbes);
         selectionInitialized = true;
         regionalChecks = [];
         checksRequestGeneration += 1;
         void loadRegionalChecks();
-        void loadChartData(chartHours);
+        if (previous !== selectedProbeId) void loadChartData(chartHours);
       } else if (selectedProbeId) {
         void loadRegionalChecks();
       }
@@ -589,90 +677,56 @@
 
   async function loadDetails() {
     const generation = ++detailsGeneration;
-    const chartGeneration = chartRequestGeneration;
+    const id = monitorId;
+    const current = () => generation === detailsGeneration && id === monitorId;
     loading = true;
     loadError = null;
+    const snapshotAt = realtime.beginConditionSnapshot();
+    void conditionsApi
+      .list(id)
+      .catch(() => null)
+      .then((conditions) => {
+        if (current())
+          realtime.applyConditionSnapshot(conditions, snapshotAt, id);
+      });
+    void loadStats();
+    void refreshOverallHistory();
+    void loadChartData(chartHours);
+    void loadNotifications();
+    void settle(tagsApi.listForMonitor(id)).then((tags) => {
+      if (current() && tags.ok) assignedTags = tags.value;
+    });
+    void settle(tagsApi.list()).then((tags) => {
+      if (current() && tags.ok) allTags = tags.value;
+    });
     try {
-      const snapshotAt = realtime.beginConditionSnapshot();
-      const id = monitorId;
-      const hours = chartHours;
-      const [
-        monitorData,
-        statsResult,
-        historyResult,
-        chartResult,
-        timelineResult,
-        conditions,
-      ] = await Promise.all([
-        monitorsApi.get(id),
-        settle(statsApi.get(id)),
-        settle(fetchStatusHistory(id)),
-        settle(heartbeatsApi.chart(id, hours)),
-        settle(fetchTimeline(id)),
-        conditionsApi.list(id).catch(() => null),
-      ]);
-      if (generation !== detailsGeneration) return;
-
-      // A failed request leaves its stream empty and flagged, so the page
-      // shows an error with a Retry instead of "no data" (GitHub #193).
-      const statsData = statsResult.ok ? statsResult.value : null;
-      const history = historyResult.ok ? historyResult.value : [];
-      stats = statsData;
-      statsError = !statsResult.ok;
-      statusHistory = history;
-      historyError = !historyResult.ok;
-      if (
-        selectedProbeId === null &&
-        chartGeneration === chartRequestGeneration
-      )
-        applyChart(chartResult, `${id}:overall:${hours}`);
-      timelineHeartbeats = timelineResult.ok ? timelineResult.value : [];
-      timelineError = !timelineResult.ok;
-      realtime.applyConditionSnapshot(conditions, snapshotAt, monitorId);
-
-      const latestHistory = history[0];
-      const liveHb = realtime.heartbeats.get(monitorId);
-      const statusHint = deriveStatusHint(latestHistory, liveHb, statsData);
-
-      if (monitorData) {
-        fetchedMonitor = monitorFromApi(monitorData, statusHint);
-        if (initialDataSource === null) {
-          initialDataSource = realtime.monitors.some((m) => m.id === monitorId)
-            ? "ws"
-            : "api";
-        }
-      }
-
-      // Seed status tracker; skip re-processing the current WS heartbeat.
-      lastKnownStatus =
-        latestHistory?.status ?? monitor?.status ?? liveHb?.status ?? null;
-      lastProcessedHeartbeatTime = liveHb?.time ?? null;
-
-      assignedNotifications = await notificationsApi.listForMonitor(monitorId);
-      if (generation !== detailsGeneration) return;
-      allNotifications = await notificationsApi.list();
-      if (generation !== detailsGeneration) return;
-
-      try {
-        assignedTags = await tagsApi.listForMonitor(monitorId);
-      } catch {
-        assignedTags = [];
-      }
-      try {
-        allTags = await tagsApi.list();
-      } catch {
-        allTags = [];
-      }
+      const data = await monitorsApi.get(id);
+      if (!current()) return;
+      fetchedMonitor = monitorFromApi(data);
+      initialDataSource ??= realtime.monitors.some((row) => row.id === id)
+        ? "ws"
+        : "api";
     } catch (e: any) {
-      if (generation !== detailsGeneration) return;
+      if (!current()) return;
       const message = e?.message || m.monitor_detail_page_load_failed();
       loadError = message;
       toast.error(message);
     } finally {
-      if (generation === detailsGeneration) {
-        loading = false;
-      }
+      if (current()) loading = false;
     }
+  }
+
+  async function loadNotifications() {
+    const id = monitorId;
+    const generation = detailsGeneration;
+    const [assigned, available] = await Promise.all([
+      settle(notificationsApi.listForMonitor(id)),
+      settle(notificationsApi.list()),
+    ]);
+    if (generation !== detailsGeneration || id !== monitorId) return;
+    notificationsError = !assigned.ok || !available.ok;
+    if (assigned.ok) assignedNotifications = assigned.value;
+    if (available.ok) allNotifications = available.value;
   }
 
   async function handleChartRangeChange(hours: number) {
@@ -879,7 +933,10 @@
         ]) ?? "1970-01-01T00:00:00.000Z";
       lastKnownStatus = null;
       lastProcessedHeartbeatTime = anchor;
-      await heartbeatsApi.clear(monitorId);
+      lastAcceptedHeartbeat = null;
+      const id = monitorId;
+      await heartbeatsApi.clear(id);
+      if (monitorId !== id) return;
       historyClearedAt = anchor;
       regionalChecksClearedAt = anchor;
       statusHistory = [];
@@ -888,6 +945,14 @@
       regionalChecks = [];
       checksRequestGeneration += 1;
       historyRequestGeneration += 1;
+      statsRequestGeneration += 1;
+      chartRequestGeneration += 1;
+      pendingChartKey = null;
+      chartRefreshQueued = false;
+      pendingHistory = null;
+      pendingLiveBeats = null;
+      historyRefreshQueued = false;
+      chartLoading = false;
       stats = stats
         ? {
             ...stats,
@@ -911,8 +976,10 @@
     if (selectedProbeId) return regionalChecks.at(-1)?.ping ?? 0;
     if (overallTimeline) return 0;
     const live = realtime.heartbeats.get(monitorId);
-    if (live?.ping && live.ping > 0) return live.ping;
-    return stats?.current_ping_ms ?? 0;
+    const latest = timelineHeartbeats.at(-1);
+    if (live && (!latest || compareHeartbeatTime(live.time, latest.time) >= 0))
+      return liveDisplayRow(live).ping;
+    return latest?.ping ?? stats?.current_ping_ms ?? 0;
   });
 
   const avgPing24h = $derived(
@@ -1184,16 +1251,22 @@
         {m.monitor_detail_regional_checks_failed()}
       </p>
     {/if}
-    {#key `${monitorId}:${selectedProbeId ?? "overall"}`}
-      <RecentCheckBar
-        heartbeats={selectedProbeId ? regionalChecks : timelineHeartbeats}
-        overall={overallTimeline}
-        loadError={!selectedProbeId && timelineError
-          ? m.monitor_detail_timeline_load_failed()
-          : null}
-        onRetry={retryObservability}
-      />
-    {/key}
+    {#if !selectedProbeId && timelineLoading && !timelineHeartbeats.length}
+      <div aria-label={m.monitor_detail_page_loading()} role="status">
+        <Skeleton class="h-20 w-full" />
+      </div>
+    {:else}
+      {#key `${monitorId}:${selectedProbeId ?? "overall"}`}
+        <RecentCheckBar
+          heartbeats={selectedProbeId ? regionalChecks : timelineHeartbeats}
+          overall={overallTimeline}
+          loadError={!selectedProbeId && timelineError
+            ? m.monitor_detail_timeline_load_failed()
+            : null}
+          onRetry={retryObservability}
+        />
+      {/key}
+    {/if}
 
     {#if statsError}
       <LoadErrorNotice
@@ -1235,14 +1308,14 @@
       />
       <MetricCard
         label={m.monitor_detail_page_metric_uptime_24h()}
-        value={uptime24h}
+        value={!stats && statsLoading ? m.loading() : uptime24h}
         hint={hasRemoteRegions
           ? m.monitor_detail_overall_uptime_hint()
           : undefined}
       />
       <MetricCard
         label={m.monitor_detail_page_metric_uptime_30d()}
-        value={uptime30d}
+        value={!stats && statsLoading ? m.loading() : uptime30d}
         hint={hasRemoteRegions
           ? m.monitor_detail_overall_uptime_hint()
           : undefined}
@@ -1291,14 +1364,20 @@
     ></ResponseTimeChart>
 
     <!-- Status history table (clearing destroys data: admin-only, like the API) -->
-    <StatusHistoryTable
-      heartbeats={statusHistory}
-      onClear={isAdminUser ? handleClearHistory : undefined}
-      clearing={clearingHistory}
-      monitorName={monitor?.name}
-      loadError={historyError ? m.monitor_detail_history_load_failed() : null}
-      onRetry={() => void refreshOverallHistory()}
-    />
+    {#if historyLoading && !statusHistory.length}
+      <div role="status" aria-label={m.monitor_detail_page_loading()}>
+        <Skeleton class="h-24 w-full" />
+      </div>
+    {:else}
+      <StatusHistoryTable
+        heartbeats={statusHistory}
+        onClear={isAdminUser ? handleClearHistory : undefined}
+        clearing={clearingHistory}
+        monitorName={monitor?.name}
+        loadError={historyError ? m.monitor_detail_history_load_failed() : null}
+        onRetry={() => void refreshOverallHistory()}
+      />
+    {/if}
 
     <!-- Config + Tags/Notifications -->
     <div class="grid gap-4 md:grid-cols-2">
@@ -1533,7 +1612,12 @@
         {/if}
       </div>
 
-      {#if assignedNotifications.length === 0}
+      {#if notificationsError}
+        <LoadErrorNotice
+          message={m.notifications_page_load_failed()}
+          onRetry={() => void loadNotifications()}
+        />
+      {:else if assignedNotifications.length === 0}
         <p class="mt-4 text-sm text-muted-foreground">
           {m.monitor_detail_no_notifications()}
         </p>
