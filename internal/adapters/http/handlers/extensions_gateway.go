@@ -5,9 +5,10 @@ import (
 	"strings"
 	"time"
 
+	"github.com/labstack/echo/v4"
+
 	"github.com/fiztoz/uptime-phoenix/internal/adapters/extensiongateway"
 	"github.com/fiztoz/uptime-phoenix/internal/core/domain"
-	"github.com/labstack/echo/v4"
 )
 
 // Call applies the intersection of the live owner grant and key scope to one registered upstream.
