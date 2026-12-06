@@ -20,6 +20,10 @@ at the bottom.
   while handling an HTTP failure (#306).
 - Probe connectors retry a rolled-back MariaDB deadlock transaction up to three
   times, rechecking the lease owner and database clock on each attempt (#256).
+- During a replay drain, standby and cutover workers can find candidates while
+  assignments change. Each claim rechecks eligibility before taking a lease.
+  Local heartbeat recording avoids two MariaDB lock conflicts and briefly
+  waits between attempts when another transaction changed its state (#256).
 - The vulnerability gate checks the resolved `golang.org/x/crypto` version,
   including module replacements, against the existing minimum of v0.59.0 (#307).
 
