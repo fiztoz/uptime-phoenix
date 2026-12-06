@@ -1,4 +1,5 @@
 import { expect, test, type Page } from "@playwright/test";
+import type { Alert } from "../../src/lib/api/alerts";
 import {
   API_BASE,
   BASE_URL,
@@ -159,8 +160,9 @@ test("escalation pages a second channel, and acknowledging stops the ladder", as
           { headers: { Authorization: `Bearer ${token}` } },
         );
         if (!res.ok()) return false;
-        const [alert] = await res.json();
-        const next = alert?.escalation;
+        const alerts = (await res.json()) as Alert[];
+        if (alerts.length !== 1) return false;
+        const next = alerts[0].escalation;
         if (next?.status !== "pending" || next.next_step !== 2) return false;
         secondStepDue = Date.parse(next.next_run_at);
         return Number.isFinite(secondStepDue);
