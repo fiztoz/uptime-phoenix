@@ -30,7 +30,7 @@ async function stubCount(page: Page): Promise<number> {
 test("escalation pages a second channel, and acknowledging stops the ladder", async ({
   page,
 }) => {
-  test.setTimeout(120_000);
+  test.setTimeout(180_000);
 
   await loginViaUI(page);
   const token = await authToken(page);
@@ -60,8 +60,8 @@ test("escalation pages a second channel, and acknowledging stops the ladder", as
 
   await dialog.locator("#esc-name").fill(policyName);
 
-  // Step 1 fires immediately; step 2 would follow immediately after it. The
-  // acknowledgement landing between them is what must stop step 2.
+  // Give the browser time to acknowledge after the first send. One minute is
+  // the shortest positive wait the policy supports.
   const stepAt = (index: number) =>
     dialog.getByTestId("escalation-step").nth(index);
 
@@ -74,7 +74,7 @@ test("escalation pages a second channel, and acknowledging stops the ladder", as
 
   await dialog.getByRole("button", { name: "Add step" }).click();
   await expect(stepAt(1)).toBeVisible();
-  await dialog.locator("#esc-wait-1").fill("0");
+  await dialog.locator("#esc-wait-1").fill("1");
   await stepAt(1)
     .locator("label", { hasText: channelName })
     .locator("input[type=checkbox]")
@@ -115,7 +115,7 @@ test("escalation pages a second channel, and acknowledging stops the ladder", as
     data: {
       name: monitorName,
       type: "tcp",
-      active: true,
+      active: false,
       interval: 20,
       timeout: 2,
       retry_interval: 20,
@@ -136,35 +136,44 @@ test("escalation pages a second channel, and acknowledging stops the ladder", as
   );
   expect(assignRes.ok(), await assignRes.text()).toBeTruthy();
 
-  // --- DOWN → the ladder starts -------------------------------------------
-  // Poll the API rather than the page: the alerts list fetches once on mount
-  // and does not live-refresh, so watching a stale render would just time out.
+  // Start checking only after the policy is assigned. The first DOWN opens
+  // the alert and must create its escalation on that same transition.
+  const initialCount = await stubCount(page);
+  const resume = await page.request.put(
+    `${API_BASE}/api/monitors/${monitorId}`,
+    {
+      headers: { Authorization: `Bearer ${token}` },
+      data: { active: true },
+    },
+  );
+  expect(resume.ok(), await resume.text()).toBeTruthy();
+
+  // Use the runner's recorded due time to observe the canceled step through
+  // its actual delivery window. The alerts page does not poll for changes.
+  let secondStepDue = 0;
   await expect
     .poll(
       async () => {
         const res = await page.request.get(
           `${API_BASE}/api/alerts?open=1&monitor_id=${monitorId}`,
-          {
-            headers: { Authorization: `Bearer ${token}` },
-          },
+          { headers: { Authorization: `Bearer ${token}` } },
         );
-        if (!res.ok()) return 0;
-        return ((await res.json()) as unknown[]).length;
+        if (!res.ok()) return false;
+        const [alert] = await res.json();
+        const next = alert?.escalation;
+        if (next?.status !== "pending" || next.next_step !== 2) return false;
+        secondStepDue = Date.parse(next.next_run_at);
+        return Number.isFinite(secondStepDue);
       },
-      {
-        timeout: 60_000,
-        message: "a firing alert should open for the failing monitor",
-      },
+      { timeout: 60_000, message: "the runner should schedule step 2" },
     )
-    .toBe(1);
-
-  // Step 1 (wait 0) is dispatched by the runner within a poll or two.
+    .toBe(true);
   await expect
     .poll(() => stubCount(page), {
       timeout: 30_000,
       message: "step 1 should reach the webhook channel",
     })
-    .toBeGreaterThanOrEqual(1);
+    .toBe(initialCount + 1);
 
   // --- Acknowledge, in the browser ----------------------------------------
   await page.goto(`${BASE_URL}/alerts`);
@@ -191,10 +200,10 @@ test("escalation pages a second channel, and acknowledging stops the ladder", as
     .toBe("canceled");
 
   // --- No later step, proven by the count not moving -----------------------
-  const afterAck = await stubCount(page);
-  await page.waitForTimeout(8_000); // several runner polls
+  // next_run_at has second precision. Allow three further one-second polls.
+  await page.waitForTimeout(Math.max(0, secondStepDue + 3_000 - Date.now()));
   expect(
     await stubCount(page),
     "no escalation step may fire after the acknowledgement",
-  ).toBe(afterAck);
+  ).toBe(initialCount + 1);
 });

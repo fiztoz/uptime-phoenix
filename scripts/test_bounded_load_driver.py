@@ -506,6 +506,7 @@ class InterruptTest(unittest.TestCase):
                                 "-keyout", key, "-out", cert, "-days", "1", "-subj", "/CN=localhost",
                                 "-addext", "subjectAltName=IP:127.0.0.1"], check=True, capture_output=True)
                 tls_context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+                tls_context.minimum_version = ssl.TLSVersion.TLSv1_2
                 tls_context.load_cert_chain(cert, key)
                 env.update(LOAD_HUB_URL=f"https://127.0.0.1:{port}", SSL_CERT_FILE=str(cert))
             if wait_for_ready:
