@@ -37,6 +37,41 @@ func (r *UserRepo) syncLegacyExtension(id int64, enabled bool, at time.Time) {
 	}
 }
 
+// SetExtensionGrant changes exactly one exact grant, preserving every other
+// grant including its original grantor. An empty level revokes the grant.
+func (r *UserRepo) SetExtensionGrant(_ context.Context, actorID, userID int64, extensionID string, level domain.ExtensionLevel, at time.Time) ([]domain.ExtensionGrant, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	actor := r.users[actorID]
+	if actor == nil || !actor.IsAdmin || !actor.Active {
+		return nil, domain.ErrUnauthorized
+	}
+	if r.users[userID] == nil {
+		return nil, ports.ErrNotFound
+	}
+	grants := r.extensions[userID]
+	prev := grants[extensionID]
+	// Re-applying the stored level keeps the original grantor and timestamp.
+	if prev.Level != level {
+		if level == "" {
+			delete(grants, extensionID)
+		} else {
+			if grants == nil {
+				grants = make(map[string]domain.ExtensionGrant)
+				r.extensions[userID] = grants
+			}
+			grants[extensionID] = domain.ExtensionGrant{ExtensionID: extensionID, Level: level, GrantedBy: actorID, GrantedAt: at}
+		}
+		slog.Info("extension grant changed", "user_id", userID, "extension_id", extensionID, "old_level", prev.Level, "new_level", level, "granted_by", actorID)
+	}
+	out := make([]domain.ExtensionGrant, 0, len(grants))
+	for _, g := range grants {
+		out = append(out, g)
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].ExtensionID < out[j].ExtensionID })
+	return out, nil
+}
+
 // ReplaceExtensionGrants verifies current authority and replaces the entire set.
 func (r *UserRepo) ReplaceExtensionGrants(_ context.Context, actorID, userID int64, next []domain.ExtensionGrant, at time.Time) error {
 	r.mu.Lock()

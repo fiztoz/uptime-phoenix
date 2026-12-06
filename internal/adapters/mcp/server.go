@@ -46,6 +46,12 @@ func NewHandler(reads *Reads) echo.HandlerFunc {
 		})
 		registerMonitors(s, reads, p)
 		registerCatalog(s, reads, p)
+		// Stateless mode builds this server per request, so a demoted admin or a
+		// reconfigured key loses the mutation tools on the next tools/list or
+		// tools/call without any cached claim being trusted.
+		if reads.canAdminister(r.Context(), p) {
+			registerAdmin(s, reads, p)
+		}
 		s.AddReceivingMiddleware(func(next sdk.MethodHandler) sdk.MethodHandler {
 			return func(ctx context.Context, method string, req sdk.Request) (sdk.Result, error) {
 				if method != "tools/call" {

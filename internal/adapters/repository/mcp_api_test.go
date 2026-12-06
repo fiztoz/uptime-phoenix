@@ -117,8 +117,10 @@ func verifyMCPReadAPI(t *testing.T, engine string) {
 		return c.Connect(ctx, &sdk.StreamableClientTransport{Endpoint: ts.URL + "/api/mcp", MaxRetries: -1, HTTPClient: &http.Client{Transport: mcpKeyTransport(credential)}}, nil)
 	}
 	want := []string{"phoenix_whoami", "phoenix_list_monitors", "phoenix_get_monitor", "phoenix_monitor_heartbeats", "phoenix_monitor_stats", "phoenix_list_alerts", "phoenix_list_incidents", "phoenix_list_maintenance", "phoenix_list_extensions"}
-	slices.Sort(want)
-	open := func(k string) *sdk.ClientSession {
+	// The C2 admin tools are registered only for an admin-owned key holding the
+	// full mcp scope; mcp:read and ordinary accounts stay read-only.
+	adminTools := []string{"phoenix_ack_alert", "phoenix_pause_monitor", "phoenix_resume_monitor", "phoenix_create_maintenance", "phoenix_set_extension_access"}
+	open := func(k string, wantAdmin bool) *sdk.ClientSession {
 		t.Helper()
 		s, err := connect(k)
 		if err != nil {
@@ -132,19 +134,35 @@ func verifyMCPReadAPI(t *testing.T, engine string) {
 		if err != nil {
 			t.Fatal(err)
 		}
+		expected := slices.Clone(want)
+		if wantAdmin {
+			expected = append(expected, adminTools...)
+		}
 		names := make([]string, 0, len(list.Tools))
 		for _, tool := range list.Tools {
 			names = append(names, tool.Name)
+			if slices.Contains(adminTools, tool.Name) {
+				if !wantAdmin {
+					t.Fatal("admin tool on read credential", tool.Name)
+				}
+				if tool.Annotations == nil || tool.Annotations.ReadOnlyHint {
+					t.Fatal("mutation advertised as read", tool.Name)
+				}
+				continue
+			}
 			if tool.Annotations == nil || !tool.Annotations.ReadOnlyHint {
 				t.Fatal("not a read tool", tool.Name)
 			}
 		}
 		slices.Sort(names)
-		if !slices.Equal(names, want) {
+		slices.Sort(expected)
+		if !slices.Equal(names, expected) {
 			t.Fatalf("tools=%v", names)
 		}
-		if _, err = s.CallTool(ctx, &sdk.CallToolParams{Name: "phoenix_pause_monitor", Arguments: map[string]any{"monitor_id": visible.ID}}); err == nil {
-			t.Fatal("unregistered mutation succeeded")
+		if !wantAdmin {
+			if _, err = s.CallTool(ctx, &sdk.CallToolParams{Name: "phoenix_pause_monitor", Arguments: map[string]any{"monitor_id": visible.ID}}); err == nil {
+				t.Fatal("unregistered mutation succeeded")
+			}
 		}
 		return s
 	}
@@ -152,9 +170,9 @@ func verifyMCPReadAPI(t *testing.T, engine string) {
 		_ = s.Close()
 		t.Fatal("read-only REST scope admitted to MCP")
 	}
-	c := open(key)
-	open(mint(admin.ID, "mcp"))
-	a := open(mint(admin.ID, "mcp:read"))
+	c := open(key, false)
+	open(mint(admin.ID, "mcp"), true)
+	a := open(mint(admin.ID, "mcp:read"), false)
 	call := func(c *sdk.ClientSession, name string, args map[string]any, wantError bool) string {
 		t.Helper()
 		res, err := c.CallTool(ctx, &sdk.CallToolParams{Name: "phoenix_" + name, Arguments: args})
