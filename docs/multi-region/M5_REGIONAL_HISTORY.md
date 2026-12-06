@@ -53,11 +53,13 @@ pending or down. Every engine-tested row is validated with
 [`regional_history.json`](../../internal/adapters/http/handlers/testdata/m5/regional_history.json)
 must satisfy the same decoder in both directions.
 
-The chart is the existing chart envelope (`buckets`, `downtime_intervals`,
-`unknown_intervals`): latency buckets come only from this probe's measured
-samples (never synthetic), arrays are never null, and both interval kinds are
-preserved. Fixture:
-[`regional_chart.json`](../../internal/adapters/http/handlers/testdata/m5/regional_chart.json).
+The regional chart aggregates every observation for the selected monitor and
+probe in the requested window. Each populated latency bucket reports the
+minimum, average and maximum positive ping. The response sets `scope` to
+`regional` and `latency_available` to `true`. It returns at most 2,000
+downtime and unknown intervals combined, keeping the newest intervals in
+chronological order. All three arrays are present even when empty.
+[Regional chart fixture](../../internal/adapters/http/handlers/testdata/m5/regional_chart.json).
 
 Query semantics mirror the unqualified list exactly: `hours` (1–720, default
 24), `limit` (default 100, cap 500) applied to the **most recent** rows before

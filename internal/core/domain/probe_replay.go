@@ -9,6 +9,13 @@ import (
 // verified durable cursor. The accompanying result never authorizes pruning.
 var ErrReplayRetry = errors.New("telemetry storage temporarily unavailable")
 
+// ReplayWriteTimeout bounds one transaction. The frame handler also allows a
+// short window to verify durable progress and answer after an ambiguous result.
+const (
+	ReplayWriteTimeout    = 10 * time.Second
+	ReplayRecoveryTimeout = 2 * time.Second
+)
+
 // Supported replay event kinds.
 const (
 	ReplayKindObservation         = "observation"

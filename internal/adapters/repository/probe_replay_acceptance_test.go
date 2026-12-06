@@ -210,6 +210,9 @@ func testReplayFences(t *testing.T, r replayFixture) {
 		if _, err := r.store.IngestReplayBatch(t.Context(), s, batch, &services.AccessService{}); err == nil {
 			t.Fatal("stale/foreign authority accepted")
 		}
+		if cursor, err := r.store.ReadSessionCursor(t.Context(), s); err == nil || cursor != 0 {
+			t.Fatalf("stale/foreign authority received retry cursor %d: %v", cursor, err)
+		}
 	}
 	if _, err := r.f.db.ExecContext(t.Context(), "UPDATE probe_streams SET retired_at = ?", r.at); err != nil {
 		t.Fatal(err)
@@ -217,15 +220,24 @@ func testReplayFences(t *testing.T, r replayFixture) {
 	if _, err := r.store.IngestReplayBatch(t.Context(), r.session, b, &services.AccessService{}); !errors.Is(err, ports.ErrConflict) {
 		t.Fatal("retired stream accepted", err)
 	}
+	if cursor, err := r.store.ReadSessionCursor(t.Context(), r.session); !errors.Is(err, ports.ErrConflict) || cursor != 0 {
+		t.Fatalf("retired stream received retry cursor %d: %v", cursor, err)
+	}
 	if _, err := r.f.db.ExecContext(t.Context(), "UPDATE probe_streams SET retired_at = NULL"); err != nil {
 		t.Fatal(err)
 	}
 	r.ingest(t, b)
+	if cursor, err := r.store.ReadSessionCursor(t.Context(), r.session); err != nil || cursor != b.LastSeq {
+		t.Fatalf("current session cursor %d: %v", cursor, err)
+	}
 	if _, err := r.f.db.ExecContext(t.Context(), "UPDATE probe_sessions SET lease_until = 0"); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := r.store.IngestReplayBatch(t.Context(), r.session, b, &services.AccessService{}); !errors.Is(err, ports.ErrConflict) {
 		t.Fatal("expired duplicate accepted", err)
+	}
+	if cursor, err := r.store.ReadSessionCursor(t.Context(), r.session); !errors.Is(err, ports.ErrConflict) || cursor != 0 {
+		t.Fatalf("expired session received retry cursor %d: %v", cursor, err)
 	}
 }
 func testReplayHistory(t *testing.T, r replayFixture) {

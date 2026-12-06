@@ -16,7 +16,7 @@ type ProbeReplayAuthorizer interface {
 // ProbeReplayRepository executes the transactional ingest of a replay batch.
 type ProbeReplayRepository interface {
 	IngestReplayBatch(ctx context.Context, session domain.ProbeReplaySession, batch domain.ProbeReplayBatch, authorizer ProbeReplayAuthorizer) (*domain.ProbeReplayResult, error)
-	GetCursor(ctx context.Context, probeID, streamID string) (int64, error)
+	ReadSessionCursor(ctx context.Context, session domain.ProbeReplaySession) (int64, error)
 }
 
 // ProbeReplayService coordinates batch ingestion with the repository and authorizer.

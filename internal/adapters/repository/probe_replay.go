@@ -66,6 +66,34 @@ func (s *ProbeReplayStore) GetCursor(ctx context.Context, probeID, streamID stri
 	return NewProbeConnectorStore(s.db).GetConnectionCursor(ctx, probeID, streamID)
 }
 
+// ReadSessionCursor verifies the current replay authority before inviting a
+// retry. A replaced owner or retired stream receives no progress information.
+func (s *ProbeReplayStore) ReadSessionCursor(ctx context.Context, session domain.ProbeReplaySession) (int64, error) {
+	if s == nil || s.db == nil || s.protector == nil || !validCommandSession(session) {
+		return 0, domain.ErrValidation
+	}
+	var cursor int64
+	err := runConfigAuthorityTx(ctx, s.db, func(ctx context.Context, tx bun.Tx) error {
+		authority, err := lockProbeSession(ctx, tx, session, s.protector.KeyHash(session.HubID))
+		if err != nil {
+			return err
+		}
+		now, err := replayDatabaseTime(ctx, tx)
+		if err != nil {
+			return err
+		}
+		if authority.lease.LeaseUntil <= now.Unix() {
+			return ports.ErrConflict
+		}
+		cursor = authority.stream.CommittedSeq
+		return nil
+	})
+	if err != nil {
+		return 0, remoteSyncError(ctx, err)
+	}
+	return cursor, nil
+}
+
 // IngestReplayBatch atomically commits accepted evidence, rejected receipts and
 // contiguous progress. Duplicate prefixes read receipts without mutating mirrors.
 func (s *ProbeReplayStore) IngestReplayBatch(ctx context.Context, session domain.ProbeReplaySession, batch domain.ProbeReplayBatch, authorizer ports.ProbeReplayAuthorizer) (*domain.ProbeReplayResult, error) {
@@ -74,12 +102,37 @@ func (s *ProbeReplayStore) IngestReplayBatch(ctx context.Context, session domain
 	}
 	var result *domain.ProbeReplayResult
 	unreconciledCursor := int64(-1)
-	err := runConfigAuthorityTx(ctx, s.db, func(ctx context.Context, tx bun.Tx) error {
+	options := configAuthorityTxOptions(s.db)
+	observationSnapshot := s.db.Dialect().Name() == dialect.MySQL && batch.Gap == nil && !slices.ContainsFunc(batch.Events, needsReplayDependencies)
+	if observationSnapshot {
+		options = &sql.TxOptions{Isolation: sql.LevelRepeatableRead}
+	}
+	err := runAuthorityTx(ctx, s.db, options, func(ctx context.Context, tx bun.Tx) error {
 		unreconciledCursor = -1
-		// SERIALIZABLE prevents stale assignment snapshots. Bounded MariaDB
-		// deadlock retries reuse the existing configuration authority policy.
 		result = &domain.ProbeReplayResult{StreamID: batch.StreamID, Rejected: []domain.ProbeReplayRejection{}}
-		authority, err := s.lockReplaySession(ctx, tx, session)
+		if err := lockReplayRegistrations(ctx, tx, session.ProbeID); err != nil {
+			return err
+		}
+		var monitors map[int64]bool
+		var err error
+		if observationSnapshot {
+			// Lock the registration and assignments before the first ordinary
+			// read establishes the snapshot. Independent probes can then read their own observation
+			// history and missing state without locking each other's insertion gaps.
+			// A duplicate prefix needs only its receipts. A current read of the
+			// stream, already protected by the probe registration, keeps those
+			// old monitor IDs out of the assignment lock set.
+			var committed int64
+			err = tx.NewRaw("SELECT committed_seq FROM probe_streams WHERE probe_id = ? AND stream_id = ? LOCK IN SHARE MODE", session.ProbeID, session.StreamID).Scan(ctx, &committed)
+			if err != nil && !errors.Is(err, sql.ErrNoRows) {
+				return err
+			}
+			monitors, err = lockObservationBatchAssignments(ctx, tx, batch.Events, committed)
+			if err != nil {
+				return err
+			}
+		}
+		authority, err := lockProbeSession(ctx, tx, session, s.protector.KeyHash(session.HubID))
 		if err != nil {
 			return err
 		}
@@ -96,9 +149,11 @@ func (s *ProbeReplayStore) IngestReplayBatch(ctx context.Context, session domain
 				return err
 			}
 		}
-		monitors, err := lockObservationBatchAssignments(ctx, tx, batch.Events, stream.CommittedSeq)
-		if err != nil {
-			return err
+		if !observationSnapshot {
+			monitors, err = lockObservationBatchAssignments(ctx, tx, batch.Events, stream.CommittedSeq)
+			if err != nil {
+				return err
+			}
 		}
 		// Observation-only batches defer current-state and dirty-bucket writes
 		// to one flush; mixed batches keep per-event writes, since a later
@@ -288,6 +343,10 @@ func (s *ProbeReplayStore) IngestReplayBatch(ctx context.Context, session domain
 	return result, nil
 }
 
+func needsReplayDependencies(event domain.ProbeReplayEvent) bool {
+	return event.Kind != domain.ReplayKindObservation || event.Observation == nil || event.Incident != nil || event.Condition != nil || event.Delivery != nil
+}
+
 // Observation-only batches have no parent dependencies. Acquire their monitor
 // authority in ID order before processing events in source sequence order. This
 // avoids a cycle with the local source reader's assignment scan when source
@@ -299,7 +358,7 @@ func lockObservationBatchAssignments(ctx context.Context, tx bun.Tx, events []do
 		if event.Seq <= committed {
 			continue
 		}
-		if event.Kind != domain.ReplayKindObservation || event.Observation == nil || event.Incident != nil || event.Condition != nil || event.Delivery != nil {
+		if needsReplayDependencies(event) {
 			return nil, nil
 		}
 		if o := event.Observation; o.MonitorID > 0 && o.ConfigRevision > 0 {
@@ -313,26 +372,28 @@ func lockObservationBatchAssignments(ctx context.Context, tx bun.Tx, events []do
 	if len(ids) == 0 {
 		return monitors, nil
 	}
-	// One read and one write lock every monitor in ascending ID order, with
-	// the same rows and SERIALIZABLE absent-monitor predicates as
-	// lockReplayAssignment takes per monitor.
+	// Assignment revisions fence evidence through commit. Concurrent probes can
+	// read the same revisions while replacement and deletion wait for them.
 	slices.Sort(ids)
 	var found []int64
-	if err := tx.NewSelect().Table("monitors").Column("id").Where("id IN (?)", bun.List(ids)).Order("id ASC").Scan(ctx, &found); err != nil {
-		return nil, err
-	}
-	if len(found) == 0 {
-		return monitors, nil
+	if tx.Dialect().Name() == dialect.MySQL {
+		var err error
+		found, err = lockMariaDBObservationMonitors(ctx, tx, ids)
+		if err != nil {
+			return nil, err
+		}
+	} else {
+		if err := tx.NewSelect().Table("monitors").Column("id").Where("id IN (?)", bun.List(ids)).Order("id ASC").Scan(ctx, &found); err != nil {
+			return nil, err
+		}
+		if len(found) > 0 {
+			if _, err := tx.ExecContext(ctx, "UPDATE monitor_probe_assignment_sets SET revision = revision WHERE monitor_id IN (?)", bun.List(found)); err != nil {
+				return nil, err
+			}
+		}
 	}
 	for _, id := range found {
 		monitors[id] = true
-	}
-	lock := "UPDATE monitor_probe_assignment_sets SET revision = revision WHERE monitor_id IN (?)"
-	if tx.Dialect().Name() == dialect.MySQL {
-		lock += " ORDER BY monitor_id"
-	}
-	if _, err := tx.ExecContext(ctx, lock, bun.List(found)); err != nil {
-		return nil, err
 	}
 	return monitors, nil
 }

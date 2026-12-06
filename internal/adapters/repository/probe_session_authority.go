@@ -17,9 +17,13 @@ type replaySessionAuthority struct {
 	now    time.Time
 }
 
-// lockReplaySession shares the exact DB-clock authority fence with current-state
-// application. Its caller holds a serializable transaction through final commit.
-//
+func (s *ProbeReplayStore) lockReplaySession(ctx context.Context, tx bun.Tx, session domain.ProbeReplaySession) (replaySessionAuthority, error) {
+	if err := lockReplayRegistrations(ctx, tx, session.ProbeID); err != nil {
+		return replaySessionAuthority{}, err
+	}
+	return lockProbeSession(ctx, tx, session, s.protector.KeyHash(session.HubID))
+}
+
 // Overall dirty buckets reference the local registration, so marking one
 // takes that row's shared lock through the FK check. Requested there, after
 // the installation, assignment and history locks, it inverts the order of
@@ -27,17 +31,17 @@ type replaySessionAuthority struct {
 // locks the local registration first, and InnoDB kills one side with 1213.
 // Take it up front instead, in probe-id order after this remote probe's row
 // (canonical UUIDs sort before "local"), as assignment replacement does.
-func (s *ProbeReplayStore) lockReplaySession(ctx context.Context, tx bun.Tx, session domain.ProbeReplaySession) (replaySessionAuthority, error) {
+func lockReplayRegistrations(ctx context.Context, tx bun.Tx, probeID string) error {
 	if tx.Dialect().Name() == dialect.MySQL {
-		if _, err := tx.ExecContext(ctx, "UPDATE probes SET id = id WHERE id = ?", session.ProbeID); err != nil {
-			return replaySessionAuthority{}, err
+		if _, err := tx.ExecContext(ctx, "UPDATE probes SET id = id WHERE id = ?", probeID); err != nil {
+			return err
 		}
 		var local string
 		if err := tx.NewRaw("SELECT id FROM probes WHERE id = ? LOCK IN SHARE MODE", domain.LocalProbeID).Scan(ctx, &local); err != nil {
-			return replaySessionAuthority{}, err
+			return err
 		}
 	}
-	return lockProbeSession(ctx, tx, session, s.protector.KeyHash(session.HubID))
+	return nil
 }
 
 // lockProbeSession is shared by replay and command writes; callers retain these

@@ -15,11 +15,25 @@ at the bottom.
 
 - Monitor details show completed metrics and chart requests while history and
   conditions are still loading. Live updates during a chart request trigger a
-  single follow-up refresh (#266).
+  single follow-up refresh (#266). Regional charts now aggregate the entire
+  selected range, including observations older than the newest 2,000.
 - The bounded load driver preserves its evidence and exit status if interrupted
-  while handling an HTTP failure (#306).
+  while handling an HTTP failure (#306). It also keeps the received HTTP status
+  when a response body is cut short and identifies the last hub snapshot when
+  the probe misses its convergence deadline (#270).
+- SQLite restores its connection settings whenever it replaces a physical
+  connection. Migration 100 completes missed assignment cascades for deleted
+  monitors so configuration refresh and scheduling can resume (#259).
 - Probe connectors retry a rolled-back MariaDB deadlock transaction up to three
   times, rechecking the lease owner and database clock on each attempt (#256).
+- During a replay drain, standby and cutover workers can find candidates while
+  assignments change. Each claim rechecks eligibility before taking a lease.
+  Local heartbeat recording avoids two MariaDB lock conflicts and briefly
+  waits between attempts when another transaction changed its state (#256).
+- Concurrent probes can replay observations for the same monitor without
+  taking exclusive assignment locks or blocking unrelated local monitor
+  leases. After a telemetry write times out, the hub verifies the current
+  session and its durable progress before asking the probe to resend (#256).
 - The vulnerability gate checks the resolved `golang.org/x/crypto` version,
   including module replacements, against the existing minimum of v0.59.0 (#307).
 

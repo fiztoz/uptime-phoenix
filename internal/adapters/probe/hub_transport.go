@@ -377,9 +377,7 @@ func (t *HubTransport) RunWithWatchdog(ctx context.Context, input domain.ProbeSe
 			if err != nil || batch.StreamID != m.StreamID {
 				return errors.New("invalid telemetry batch")
 			}
-			commitCtx, cancelCommit := context.WithTimeout(frameCtx, 10*time.Second)
-			result, err := ingest(commitCtx, batch)
-			cancelCommit()
+			result, err := ingest(frameCtx, batch)
 			if err != nil {
 				readinessMu.Lock()
 				ingestFailed = true

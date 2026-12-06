@@ -67,18 +67,7 @@ func LoadChart(
 		if err != nil {
 			return ChartData{}, fmt.Errorf("chart latency buckets: %w", err)
 		}
-		buckets = make([]ChartBucket, 0, len(rows))
-		for _, r := range rows {
-			if r.PingCount <= 0 {
-				continue
-			}
-			buckets = append(buckets, ChartBucket{
-				Time: r.Start.UTC(),
-				Min:  r.MinPing,
-				Avg:  float64(r.PingSum) / float64(r.PingCount),
-				Max:  r.MaxPing,
-			})
-		}
+		buckets = chartLatencyBuckets(rows)
 		if runs, err = reader.ListStatusRuns(ctx, monitorID, from, to, intervalLimit); err != nil {
 			return ChartData{}, fmt.Errorf("chart status runs: %w", err)
 		}
@@ -100,6 +89,26 @@ func LoadChart(
 		}
 	}
 
+	return chartWithRuns(buckets, runs), nil
+}
+
+func chartLatencyBuckets(rows []ports.LatencyBucket) []ChartBucket {
+	buckets := make([]ChartBucket, 0, len(rows))
+	for _, r := range rows {
+		if r.PingCount <= 0 {
+			continue
+		}
+		buckets = append(buckets, ChartBucket{
+			Time: r.Start.UTC(),
+			Min:  r.MinPing,
+			Avg:  float64(r.PingSum) / float64(r.PingCount),
+			Max:  r.MaxPing,
+		})
+	}
+	return buckets
+}
+
+func chartWithRuns(buckets []ChartBucket, runs []ports.StatusRun) ChartData {
 	out := ChartData{Buckets: buckets}
 	for _, run := range runs {
 		iv := DowntimeInterval{Start: run.Start, End: run.End}
@@ -110,7 +119,7 @@ func LoadChart(
 			out.UnknownIntervals = append(out.UnknownIntervals, iv)
 		}
 	}
-	return out, nil
+	return out
 }
 
 // BucketHeartbeats groups heartbeats into fixed-width time buckets with min/avg/max ping.

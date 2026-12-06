@@ -53,7 +53,7 @@ non-convergence stops the run. Nothing is retried. The evidence file is still wr
 ## Evidence (allowlisted fields only)
 
 Each request produces one record with exactly these fields: `seq`, `method`,
-`endpoint_class`, `status` (`null` for a transport error), `ts_utc`, and `rate_rps` (requests
+`endpoint_class`, `status` (`null` if no HTTP status was received), `ts_utc`, and `rate_rps` (requests
 started in the last second). Records are printed as JSON lines and kept in the evidence file.
 The record type rejects any other field, method or endpoint class, and the tests check that
 no URL, host, port, ID, credential, token, header or body text reaches stdout or the file.

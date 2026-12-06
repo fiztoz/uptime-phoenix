@@ -5,6 +5,7 @@ import (
 	"errors"
 	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/fiztoz/uptime-phoenix/internal/core/domain"
@@ -14,7 +15,7 @@ import (
 
 type mockReplayRepo struct {
 	ingestFn func(ctx context.Context, session domain.ProbeReplaySession, batch domain.ProbeReplayBatch, authorizer ports.ProbeReplayAuthorizer) (*domain.ProbeReplayResult, error)
-	cursorFn func(context.Context, string, string) (int64, error)
+	cursorFn func(context.Context, domain.ProbeReplaySession) (int64, error)
 }
 
 func (m *mockReplayRepo) IngestReplayBatch(ctx context.Context, session domain.ProbeReplaySession, batch domain.ProbeReplayBatch, authorizer ports.ProbeReplayAuthorizer) (*domain.ProbeReplayResult, error) {
@@ -24,9 +25,9 @@ func (m *mockReplayRepo) IngestReplayBatch(ctx context.Context, session domain.P
 	return &domain.ProbeReplayResult{}, nil
 }
 
-func (m *mockReplayRepo) GetCursor(ctx context.Context, probeID, streamID string) (int64, error) {
+func (m *mockReplayRepo) ReadSessionCursor(ctx context.Context, session domain.ProbeReplaySession) (int64, error) {
 	if m.cursorFn != nil {
-		return m.cursorFn(ctx, probeID, streamID)
+		return m.cursorFn(ctx, session)
 	}
 	return 0, nil
 }
@@ -51,11 +52,11 @@ func TestProbeReplayServiceRetryRequiresDurableCursor(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			repo := &mockReplayRepo{ingestFn: func(context.Context, domain.ProbeReplaySession, domain.ProbeReplayBatch, ports.ProbeReplayAuthorizer) (*domain.ProbeReplayResult, error) {
 				return nil, tc.writeErr
-			}, cursorFn: func(_ context.Context, probeID, streamID string) (int64, error) {
+			}, cursorFn: func(_ context.Context, got domain.ProbeReplaySession) (int64, error) {
 				if !errors.Is(tc.writeErr, domain.ErrInternal) {
 					t.Fatal("authority error retried")
 				}
-				if probeID != session.ProbeID || streamID != session.StreamID {
+				if got != session {
 					t.Fatal("cursor identity changed")
 				}
 				return tc.cursor, tc.readErr
@@ -74,6 +75,76 @@ func TestProbeReplayServiceRetryRequiresDurableCursor(t *testing.T) {
 			if !tc.retry && result != nil {
 				t.Fatal("failed cursor supplied progress")
 			}
+		})
+	}
+}
+
+func TestProbeReplayWriteTimeout(t *testing.T) {
+	for _, tc := range []struct {
+		name        string
+		cursor      int64
+		cancelWrite bool
+		cancelRead  bool
+		expireRead  bool
+		readErr     error
+		wantErr     error
+	}{
+		{name: "rolled back", cursor: 4, wantErr: domain.ErrReplayRetry},
+		{name: "ambiguous commit", cursor: 5, wantErr: domain.ErrReplayRetry},
+		{name: "replaced during write", readErr: ports.ErrConflict, wantErr: ports.ErrConflict},
+		{name: "parent canceled during write", cancelWrite: true, wantErr: context.Canceled},
+		{name: "parent canceled during recovery", cancelRead: true, wantErr: context.Canceled},
+		{name: "recovery budget expired", expireRead: true, wantErr: context.DeadlineExceeded},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				session := domain.ProbeReplaySession{HubID: "11111111-1111-4111-8111-111111111111", ProbeID: "22222222-2222-4222-8222-222222222222", StreamID: "33333333-3333-4333-8333-333333333333", OwnerID: "44444444-4444-4444-8444-444444444444", ConnectionGeneration: 3}
+				batch := domain.ProbeReplayBatch{ProbeID: session.ProbeID, StreamID: session.StreamID, FirstSeq: 5, LastSeq: 5, Events: []domain.ProbeReplayEvent{{Seq: 5, ObservedAt: time.Now().UTC(), Digest: strings.Repeat("a", 64)}}}
+				ctx, cancel := context.WithTimeout(t.Context(), 20*time.Second)
+				defer cancel()
+				reads := 0
+				repo := &mockReplayRepo{
+					ingestFn: func(writeCtx context.Context, _ domain.ProbeReplaySession, _ domain.ProbeReplayBatch, _ ports.ProbeReplayAuthorizer) (*domain.ProbeReplayResult, error) {
+						if tc.cancelWrite {
+							cancel()
+						}
+						<-writeCtx.Done()
+						// A failed write's putative result cannot become an ACK.
+						return &domain.ProbeReplayResult{StreamID: batch.StreamID, CommittedSeq: batch.LastSeq, AcceptedCount: 1}, writeCtx.Err()
+					},
+					cursorFn: func(readCtx context.Context, got domain.ProbeReplaySession) (int64, error) {
+						reads++
+						deadline, bounded := readCtx.Deadline()
+						if readCtx.Err() != nil || got != session || !bounded || time.Until(deadline) != domain.ReplayRecoveryTimeout {
+							t.Fatal("recovery lost its fresh, bounded session context")
+						}
+						if tc.cancelRead {
+							cancel()
+							<-readCtx.Done()
+							return 0, readCtx.Err()
+						}
+						if tc.expireRead {
+							<-readCtx.Done()
+						}
+						return tc.cursor, tc.readErr
+					},
+				}
+				svc, err := services.NewProbeReplayService(repo, &services.AccessService{})
+				if err != nil {
+					t.Fatal(err)
+				}
+				result, err := svc.ProcessBatch(ctx, session, batch)
+				if !errors.Is(err, tc.wantErr) || reads > 1 || tc.cancelWrite && reads != 0 {
+					t.Fatalf("error %v reads %d result %+v", err, reads, result)
+				}
+				if tc.wantErr == domain.ErrReplayRetry {
+					if result == nil || result.StreamID != session.StreamID || result.CommittedSeq != tc.cursor || result.AcceptedCount != 0 || result.DuplicateCount != 0 || len(result.Rejected) != 0 {
+						t.Fatalf("timeout returned an unproven receipt: %+v", result)
+					}
+				} else if result != nil {
+					t.Fatalf("closed session received progress: %+v", result)
+				}
+			})
 		})
 	}
 }
@@ -196,14 +267,14 @@ func TestProbeReplayServicePagesFolderAfterCommitOnly(t *testing.T) {
 	repo.ingestFn = func(context.Context, domain.ProbeReplaySession, domain.ProbeReplayBatch, ports.ProbeReplayAuthorizer) (*domain.ProbeReplayResult, error) {
 		return nil, domain.ErrInternal
 	}
-	repo.cursorFn = func(context.Context, string, string) (int64, error) { return 3, nil }
+	repo.cursorFn = func(context.Context, domain.ProbeReplaySession) (int64, error) { return 3, nil }
 	if _, err := svc.ProcessBatch(t.Context(), session, batch); !errors.Is(err, domain.ErrReplayRetry) {
 		t.Fatal(err)
 	}
 	if len(alerter.ids) != 3 || alerter.ids[2][0] != 7 {
 		t.Fatalf("durable ambiguous commit did not page: %+v", alerter.ids)
 	}
-	repo.cursorFn = func(context.Context, string, string) (int64, error) { return batch.FirstSeq - 1, nil }
+	repo.cursorFn = func(context.Context, domain.ProbeReplaySession) (int64, error) { return batch.FirstSeq - 1, nil }
 	if _, err := svc.ProcessBatch(t.Context(), session, batch); !errors.Is(err, domain.ErrReplayRetry) || len(alerter.ids) != 3 {
 		t.Fatal("uncommitted retry paged a folder", err)
 	}

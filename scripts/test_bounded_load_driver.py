@@ -399,12 +399,15 @@ class PacedModeTest(DriverTestCase):
 
     def test_not_converged_after_timeout(self):
         hub = self.hub(converge_after_polls=10**6)
+        env = self.env(hub, LOAD_PEER_SNAPSHOT_URL=hub.url + "/peer/snapshot")
         code, _, ev = self.run_driver(hub, "--mode", "paced", "--phase", "single-probe-1", "--monitors", "1",
-                                      "--converge-timeout", "10")
+                                      "--converge-timeout", "10", env=env)
         self.assertEqual(code, 1)
         self.assertEqual(ev["failure"]["category"], "not_converged")
         self.assertEqual(ev["failure"]["endpoint_class"], "probe.snapshot")
         self.assertEqual(ev["counts"]["probe.snapshot 200"], 1 + 6)
+        self.assertEqual(ev["counts"]["peer.snapshot 200"], 6)
+        self.assertEqual(ev["failure"]["seq"], ev["requests"][-2]["seq"])
 
     def test_convergence_counts_from_existing_assignment_baseline(self):
         hub = self.hub(converge_after_polls=2)
@@ -416,6 +419,25 @@ class PacedModeTest(DriverTestCase):
         self.assertEqual(ev["convergence"]["baseline_assignment_count"], 4)
         self.assertEqual(ev["convergence"]["expected_min_assignment_count"], 7)
         self.assertEqual(ev["convergence"]["applied_assignment_count"], 7)
+
+    def test_incomplete_body_preserves_received_http_status(self):
+        hub = self.hub()
+
+        def truncated_reply(handler, status, obj):
+            body = BODY_MARKER.encode()
+            handler.send_response(status)
+            handler.send_header("Content-Length", str(len(body) + 1))
+            handler.end_headers()
+            handler.wfile.write(body)
+
+        hub.reply = truncated_reply
+        code, out, ev = self.run_driver(hub, "--mode", "paced", "--phase", "single-probe-1", "--monitors", "1")
+        self.assertEqual(code, 1)
+        self.assertEqual(ev["failure"]["endpoint_class"], "auth.login")
+        self.assertEqual(ev["failure"]["category"], "transport_other")
+        self.assertEqual(ev["failure"]["status"], 200)
+        self.assertEqual(ev["counts"], {"auth.login 200": 1})
+        self.assert_clean(hub, out, Path(self.evidence_path).read_text())
 
     def test_transport_error_records_category_only(self):
         sock = socket.socket()

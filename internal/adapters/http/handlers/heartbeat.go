@@ -172,12 +172,16 @@ func (h *HeartbeatHandlers) GetChartData(c echo.Context) error {
 	if err != nil {
 		return mapMonitorError(c, err)
 	}
+	return c.JSON(http.StatusOK, measuredChartView(data, "local"))
+}
+
+func measuredChartView(data services.ChartData, scope string) chartDataView {
 	buckets, intervals, unknown := data.Buckets, data.DowntimeIntervals, data.UnknownIntervals
 	view := chartDataView{
 		Buckets:           make([]chartBucketView, 0, len(buckets)),
 		DowntimeIntervals: make([]downtimeIntervalView, 0, len(intervals)),
 		UnknownIntervals:  make([]downtimeIntervalView, 0, len(unknown)),
-		Scope:             "local",
+		Scope:             scope,
 		LatencyAvailable:  true,
 	}
 	for _, b := range buckets {
@@ -200,7 +204,7 @@ func (h *HeartbeatHandlers) GetChartData(c echo.Context) error {
 			End:   iv.End.Format(time.RFC3339),
 		})
 	}
-	return c.JSON(http.StatusOK, view)
+	return view
 }
 
 // ClearHistory handles DELETE /api/monitors/:id/heartbeats — removes all heartbeat

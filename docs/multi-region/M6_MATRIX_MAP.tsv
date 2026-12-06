@@ -1,10 +1,10 @@
 # T	verdict	package	top-level tests (| separated)	note
 T01	COVERED	./internal/adapters/repository	TestRegionalIncidentsAreIndependentPerProbe|TestRegionalCommitKeepsIndependentRetryCounters	separate counters and incident identity per probe
 T01	COVERED	./internal/core/services	TestRegionalRecoveryRequiresFreshOverallUp|TestProbeHistoryOverallKeepsIndependentRegions	one UP cannot recover another region
-T02	COVERED	./internal/adapters/repository	TestRepositoryContract_SQLite|TestRepositoryContract_MariaDB	includes TestMariaDBRegression_HeartbeatLatestTimestampTie (constructed same-second tie)
+T02	COVERED	./internal/adapters/repository	TestRepositoryContract_SQLite|TestRepositoryContract_MariaDB|TestM5HistoryAPI	includes TestMariaDBRegression_HeartbeatLatestTimestampTie (constructed same-second tie)
 T02	COVERED	./internal/adapters/repository/sqlite	TestHeartbeatGetLatest_BreaksTimestampTieByID|TestHeartbeatListByMonitor_BreaksTimestampTieByID	
 T02	COVERED	./internal/adapters/probe	TestStatePreservesSequencePrecisionAndSameSecondEvidence	
-T02	COVERED	./internal/adapters/http/handlers	TestMonitorRegionalHistoryTimestampTies|TestMonitorRegionalHistoryChartTimestampTieAtCap	
+T02	COVERED	./internal/adapters/http/handlers	TestMonitorRegionalHistoryTimestampTies	raw history limit and tied row ordering
 T03	PARTIAL	./internal/adapters/repository	TestHeartbeatProbeIDAndRollupUniqueKey|TestProbeHistoryLegacyRollupsPreserveManagedCoverage	unique key accepts both probe rows; populated-row preservation through the real chain: M6-B local rehearsal in #240 (open)
 T03	PARTIAL	./internal/core/services	TestRollup1m_KeepsProbesSeparate	
 T04	COVERED	./internal/adapters/repository	TestProbeIngestIsIdempotentAndRejectsGaps|TestProbeReplayAcceptance	repeated batch persists once

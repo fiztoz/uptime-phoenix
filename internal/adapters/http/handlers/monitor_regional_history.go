@@ -102,46 +102,20 @@ func (h *MonitorRegionalHandlers) GetHistoryChart(c echo.Context) error {
 	if !ok {
 		return nil
 	}
-	rows, ok := h.regionalHistory(c, userID, id)
-	if !ok {
-		return nil
-	}
-	const chartRegionalMax = 2000
-	sortRegionalObservations(rows, "desc")
-	if len(rows) > chartRegionalMax {
-		rows = rows[:chartRegionalMax]
-	}
-	sortRegionalObservations(rows, "asc")
-	samples := make([]*domain.Heartbeat, 0, len(rows))
-	for _, row := range rows {
-		samples = append(samples, &domain.Heartbeat{Status: row.Status, Ping: row.Ping, Time: row.ObservedAt})
+	probeID := c.Param("probe_id")
+	if probeID == "" {
+		return regionalError(c, http.StatusBadRequest, "invalid_probe_id", "invalid probe id")
 	}
 	hours := parseHeartbeatHours(c)
-	buckets := services.BucketHeartbeats(samples, services.BucketDurationForRange(hours))
-	view := chartDataView{
-		Buckets:           make([]chartBucketView, 0, len(buckets)),
-		DowntimeIntervals: make([]downtimeIntervalView, 0),
-		UnknownIntervals:  make([]downtimeIntervalView, 0),
+	from, to := heartbeatWindow(hours)
+	// Bound rendered intervals, rather than truncating the raw samples used
+	// for all buckets to the last 2,000 observations.
+	const maxRegionalChartRuns = 2000
+	chart, err := h.svc.RegionalChart(c.Request().Context(), userID, id, probeID, from, to, services.BucketDurationForRange(hours), maxRegionalChartRuns)
+	if err != nil {
+		return regionalHistoryError(c, err)
 	}
-	for _, b := range buckets {
-		view.Buckets = append(view.Buckets, chartBucketView{
-			Time: b.Time.Format(time.RFC3339),
-			Min:  b.Min,
-			Avg:  b.Avg,
-			Max:  b.Max,
-		})
-	}
-	for _, iv := range services.DetectDowntimeIntervals(samples) {
-		view.DowntimeIntervals = append(view.DowntimeIntervals, downtimeIntervalView{
-			Start: iv.Start.Format(time.RFC3339), End: iv.End.Format(time.RFC3339),
-		})
-	}
-	for _, iv := range services.DetectUnknownIntervals(samples) {
-		view.UnknownIntervals = append(view.UnknownIntervals, downtimeIntervalView{
-			Start: iv.Start.Format(time.RFC3339), End: iv.End.Format(time.RFC3339),
-		})
-	}
-	return c.JSON(http.StatusOK, view)
+	return c.JSON(http.StatusOK, measuredChartView(chart, "regional"))
 }
 
 // regionalHistory resolves the request window and the relationship-checked
