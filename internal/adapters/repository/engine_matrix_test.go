@@ -26,6 +26,7 @@ type repositorySet struct {
 	notifications         ports.NotificationRepository
 	monitorNotifications  ports.MonitorNotificationRepository
 	maintenance           ports.MaintenanceRepository
+	maintenanceLinks      ports.MaintenanceWindowMonitorRepository
 	statusPages           ports.StatusPageRepository
 	statusPageMonitors    ports.StatusPageMonitorRepository
 	monitorGroups         ports.MonitorGroupRepository
@@ -122,7 +123,7 @@ func sqliteRepositorySet(repo *sqlite.Repository) repositorySet {
 	return repositorySet{
 		users: repo.UserRepo, monitors: repo.MonitorRepo, heartbeats: repo.HeartbeatRepo,
 		notifications: repo.NotificationRepo, monitorNotifications: repo.MonitorNotificationRepo,
-		maintenance: repo.MaintenanceRepo, statusPages: repo.StatusPageRepo,
+		maintenance: repo.MaintenanceRepo, maintenanceLinks: repo.MaintenanceWindowMonitorRepo, statusPages: repo.StatusPageRepo,
 		statusPageMonitors: repo.StatusPageMonitorRepo, monitorGroups: repo.MonitorGroupRepo,
 		userPermissions: repo.UserPermissionRepo,
 		alerts:          repo.AlertRepo, escalationPolicies: repo.EscalationPolicyRepo,
@@ -134,7 +135,7 @@ func mariadbRepositorySet(repo *mariadb.Repository) repositorySet {
 	return repositorySet{
 		users: repo.UserRepo, monitors: repo.MonitorRepo, heartbeats: repo.HeartbeatRepo,
 		notifications: repo.NotificationRepo, monitorNotifications: repo.MonitorNotificationRepo,
-		maintenance: repo.MaintenanceRepo, statusPages: repo.StatusPageRepo,
+		maintenance: repo.MaintenanceRepo, maintenanceLinks: repo.MaintenanceWindowMonitorRepo, statusPages: repo.StatusPageRepo,
 		statusPageMonitors: repo.StatusPageMonitorRepo, monitorGroups: repo.MonitorGroupRepo,
 		userPermissions: repo.UserPermissionRepo,
 		alerts:          repo.AlertRepo, escalationPolicies: repo.EscalationPolicyRepo,
