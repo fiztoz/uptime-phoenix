@@ -2,6 +2,7 @@
  * User management wrappers (admin action — create/list/update/delete users).
  */
 import { api } from "./client";
+import type { ExtensionLevel } from "./extensions";
 
 export interface User {
   id: number;
@@ -16,6 +17,7 @@ export interface User {
   can_manage_notifications: boolean;
   can_manage_maintenance: boolean;
   can_view_extensions: boolean;
+  can_create_api_keys: boolean;
   /** Install-wide read-only visibility. Does not grant write. */
   can_view_all_monitors: boolean;
   /**
@@ -43,6 +45,7 @@ export interface CreateUserInput {
   can_manage_notifications?: boolean;
   can_manage_maintenance?: boolean;
   can_view_extensions?: boolean;
+  can_create_api_keys?: boolean;
   can_view_all_monitors?: boolean;
   can_create_monitors?: boolean;
   can_create_top_level_monitors?: boolean;
@@ -58,6 +61,7 @@ export type UpdateUserInput = Partial<{
   can_manage_notifications: boolean;
   can_manage_maintenance: boolean;
   can_view_extensions: boolean;
+  can_create_api_keys: boolean;
   can_view_all_monitors: boolean;
   can_create_monitors: boolean;
   can_create_top_level_monitors: boolean;
@@ -84,7 +88,25 @@ export interface UserPermissions {
   groups: GroupGrant[];
 }
 
+export interface ExtensionGrant {
+  extension_id: string;
+  level: ExtensionLevel;
+  granted_by?: number;
+  granted_at?: string;
+}
+
 export const usersApi = {
+  async getExtensionAccess(id: number): Promise<{ grants: ExtensionGrant[] }> {
+    return api.get(`/users/${id}/extension-access`);
+  },
+
+  async replaceExtensionAccess(
+    id: number,
+    grants: Pick<ExtensionGrant, "extension_id" | "level">[],
+  ): Promise<void> {
+    await api.put(`/users/${id}/extension-access`, { grants });
+  },
+
   async list(): Promise<User[]> {
     return api.get<User[]>("/users");
   },

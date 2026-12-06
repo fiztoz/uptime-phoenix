@@ -70,7 +70,7 @@
 			.catch(() => {
 				serverVersion = null;
 			});
-		if (auth.user?.is_admin || auth.user?.can_view_extensions) {
+		if (auth.user) {
 			extensionsApi
 				.list()
 				.then((list) => {
@@ -124,7 +124,6 @@
 	let isUserAdmin = $derived(auth.user?.is_admin ?? false);
 	let canManageNotifications = $derived(isUserAdmin || (auth.user?.can_manage_notifications ?? false));
 	let canManageMaintenance = $derived(isUserAdmin || (auth.user?.can_manage_maintenance ?? false));
-	let canViewExtensions = $derived(isUserAdmin || (auth.user?.can_view_extensions ?? false));
 
 	const navItems = $derived([
 		...allNavItems.filter((item) => {
@@ -134,14 +133,12 @@
 			if (item.gate === 'maintenance') return canManageMaintenance;
 			return true;
 		}),
-		...(canViewExtensions
-			? extensions.map((ext) => ({
+		...extensions.map((ext) => ({
 					href: `/extensions/${ext.id}`,
 					label: () => ext.title,
 					icon: Puzzle,
 					iconSrc: ext.icon,
-				}))
-			: []),
+		})),
 	]);
 
 	// Longest href prefix wins so /extensions/foo-bar does not light up /extensions/foo.

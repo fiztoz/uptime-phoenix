@@ -27,6 +27,7 @@ type UserRepo struct {
 	users  map[int64]*domain.User
 	byName map[string]int64
 	// totpLastStep mirrors users.totp_last_step (migration 090).
+	extensions   map[int64]map[string]domain.ExtensionGrant
 	totpLastStep map[int64]int64
 	nextID       atomic.Int64
 }
@@ -37,6 +38,7 @@ func NewUserRepo() *UserRepo {
 		users:        make(map[int64]*domain.User),
 		byName:       make(map[string]int64),
 		totpLastStep: make(map[int64]int64),
+		extensions:   make(map[int64]map[string]domain.ExtensionGrant),
 	}
 }
 
@@ -64,6 +66,7 @@ func (r *UserRepo) insertLocked(u *domain.User) {
 	}
 	clone.UpdatedAt = now
 	r.users[id] = &clone
+	r.syncLegacyExtension(id, clone.CanViewExtensions, now)
 	r.byName[u.Username] = id
 	u.ID = id
 	u.CreatedAt = clone.CreatedAt
@@ -108,7 +111,12 @@ func (r *UserRepo) GetByUsername(_ context.Context, username string) (*domain.Us
 // Update overwrites the user identified by u.ID with the supplied fields.
 // The username uniqueness index is updated atomically when the username
 // changes so the secondary map cannot drift.
-func (r *UserRepo) Update(_ context.Context, u *domain.User) error {
+func (r *UserRepo) Update(ctx context.Context, u *domain.User) error {
+	return r.UpdateWithAccess(ctx, u, true, true)
+}
+
+// UpdateWithAccess preserves privilege fields not set by this profile update.
+func (r *UserRepo) UpdateWithAccess(_ context.Context, u *domain.User, changeView, changeKeys bool) error {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	existing, ok := r.users[u.ID]
@@ -128,6 +136,14 @@ func (r *UserRepo) Update(_ context.Context, u *domain.User) error {
 	clone.TOTPSecret = existing.TOTPSecret
 	clone.TOTPEnabled = existing.TOTPEnabled
 	clone.TOTPGeneration = existing.TOTPGeneration
+	if changeView {
+		r.syncLegacyExtension(u.ID, u.CanViewExtensions, clone.UpdatedAt)
+	} else {
+		clone.CanViewExtensions = existing.CanViewExtensions
+	}
+	if !changeKeys {
+		clone.CanCreateAPIKeys = existing.CanCreateAPIKeys
+	}
 	r.users[u.ID] = &clone
 	return nil
 }
@@ -182,6 +198,7 @@ func (r *UserRepo) Delete(_ context.Context, id int64) error {
 	delete(r.byName, u.Username)
 	delete(r.users, id)
 	delete(r.totpLastStep, id)
+	delete(r.extensions, id)
 	return nil
 }
 
@@ -259,7 +276,7 @@ func (r *APIKeyRepo) List(_ context.Context, userID int64) ([]*domain.APIKey, er
 	defer r.mu.RUnlock()
 	out := make([]*domain.APIKey, 0)
 	for _, k := range r.keys {
-		if k.UserID == userID {
+		if userID == 0 || k.UserID == userID {
 			clone := *k
 			out = append(out, &clone)
 		}
@@ -281,11 +298,23 @@ func (r *APIKeyRepo) Update(_ context.Context, ak *domain.APIKey) error {
 }
 
 // Delete removes a key and its hash index entry.
-func (r *APIKeyRepo) Delete(_ context.Context, id int64) error {
+func (r *APIKeyRepo) Delete(ctx context.Context, id int64) error {
+	return r.deleteKey(id, 0)
+}
+
+// DeleteOwned removes a key only for the specified owner.
+func (r *APIKeyRepo) DeleteOwned(_ context.Context, userID, id int64) error {
+	if userID <= 0 {
+		return ports.ErrNotFound
+	}
+	return r.deleteKey(id, userID)
+}
+
+func (r *APIKeyRepo) deleteKey(id, userID int64) error {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	k, ok := r.keys[id]
-	if !ok {
+	if !ok || (userID != 0 && k.UserID != userID) {
 		return ports.ErrNotFound
 	}
 	delete(r.byHash, k.KeyHash)

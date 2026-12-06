@@ -12,8 +12,7 @@
 	let extensionId = $derived(page.params.id ?? '');
 	let extension = $derived(extensions.find((ext) => ext.id === extensionId) ?? null);
 	// Launch through the server-side redirect endpoint: it enforces the
-	// view_extensions capability at load time and hands over any extension
-	// launch credential without ever exposing it to the frontend.
+	// per-extension grant at load time.
 	let frameSrc = $derived(extension ? `/api/extensions/${extension.id}/frame` : '');
 
 	onMount(async () => {

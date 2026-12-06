@@ -4,7 +4,10 @@
  */
 import { api } from "./client";
 
+export type ExtensionLevel = "view" | "read" | "write";
+
 export interface Extension {
+  level?: ExtensionLevel;
   id: string;
   title: string;
   path: string;
@@ -31,7 +34,7 @@ export function extensionIconSrc(path: string, icon?: unknown): string {
   return `${path.replace(/\/+$/, "")}/icon.svg`;
 }
 
-/** Keep id/title/path/icon only. Unknown fields and invalid rows are dropped. */
+/** Keep public catalog fields only. Unknown fields and invalid rows are dropped. */
 export function normalizeExtension(raw: unknown): Extension | null {
   if (raw == null || typeof raw !== "object" || Array.isArray(raw)) {
     return null;
@@ -48,7 +51,16 @@ export function normalizeExtension(raw: unknown): Extension | null {
   ) {
     return null;
   }
-  return { id, title, path, icon: extensionIconSrc(path, rec.icon) };
+  const level = rec.level;
+  return {
+    id,
+    title,
+    path,
+    icon: extensionIconSrc(path, rec.icon),
+    ...(level === "view" || level === "read" || level === "write"
+      ? { level }
+      : {}),
+  };
 }
 
 /** Normalize a list payload; non-arrays become []. */

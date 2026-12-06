@@ -2,8 +2,9 @@ package middleware
 
 import (
 	"context"
+	"github.com/fiztoz/uptime-phoenix/internal/adapters/http/handlers"
+	"github.com/fiztoz/uptime-phoenix/internal/core/domain"
 	"net/http"
-	"slices"
 	"strings"
 	"time"
 
@@ -46,39 +47,56 @@ func SessionOrAPIKey(authSvc *services.AuthService, apiKeyRepo ports.APIKeyRepos
 			}
 
 			key := apiKeyFromRequest(c, raw)
-			if userID, ok := activeAPIKeyPrincipal(ctx, authSvc, apiKeyRepo, key, requiredScope); ok {
-				c.Set(ContextUserIDKey, userID)
-				return next(c)
-			}
-
-			return c.JSON(http.StatusUnauthorized, map[string]string{"error": "authentication required"})
+			return authenticateAPIKey(c, authSvc, apiKeyRepo, key, requiredScope, next)
 		}
 	}
 }
 
-// activeAPIKeyPrincipal resolves an API key to its current user and accepts it
-// only while both the credential and its exact owner remain valid. Reloading the
-// owner on every request makes account deactivation and deletion immediately
-// revoke API-key authentication, matching the session-token invariant.
-func activeAPIKeyPrincipal(ctx context.Context, authSvc *services.AuthService, apiKeyRepo ports.APIKeyRepository, key, requiredScope string) (int64, bool) {
-	if key == "" || authSvc == nil || apiKeyRepo == nil {
-		return 0, false
+// authenticateAPIKey reloads both the credential and its owner on each request.
+func authenticateAPIKey(c echo.Context, authSvc *services.AuthService, repo ports.APIKeyRepository, key, scope string, next echo.HandlerFunc) error {
+	ctx := c.Request().Context()
+	ak, user := activeAPIKeyPrincipal(ctx, authSvc, repo, key)
+	if ak == nil {
+		return c.JSON(http.StatusUnauthorized, map[string]string{"error": "invalid API key"})
 	}
-
-	// Fingerprint (SHA-256) of high-entropy API token — not password hashing.
-	hash := services.FingerprintAPIKey(key)
-	ak, err := apiKeyRepo.GetByHash(ctx, hash)
-	if err != nil || ak == nil || !ak.Active ||
-		services.APIKeyExpired(ak, time.Now()) ||
-		(requiredScope != "" && !slices.Contains(ak.Scopes, requiredScope)) {
-		return 0, false
+	scopes := ak.Scopes
+	if !user.IsAdmin {
+		if !user.CanCreateAPIKeys || ak.ExpiresAt == nil {
+			return c.JSON(http.StatusForbidden, map[string]string{"error": "API key access is disabled"})
+		}
+		// Re-evaluate an older key after demotion; admin-only scopes cannot
+		// survive a role change even if its owner can still create keys.
+		scopes = make([]string, 0, len(ak.Scopes))
+		for _, value := range ak.Scopes {
+			if value == "read" || value == "mcp" || value == "mcp:read" {
+				scopes = append(scopes, value)
+			} else if _, _, ok := domain.ParseExtensionScope(value); ok {
+				scopes = append(scopes, value)
+			}
+		}
 	}
+	if !domain.APIKeyHasScope(scopes, scope) {
+		return c.JSON(http.StatusUnauthorized, map[string]string{"error": "required API key scope is missing"})
+	}
+	c.SetRequest(c.Request().WithContext(services.WithLiveAccess(ctx)))
+	c.Set(ContextUserIDKey, user.ID)
+	c.Set(handlers.ContextAPIKeyKey, domain.APIKeyPrincipal{ID: ak.ID, Scopes: scopes})
+	return next(c)
+}
 
+func activeAPIKeyPrincipal(ctx context.Context, authSvc *services.AuthService, repo ports.APIKeyRepository, key string) (*domain.APIKey, *domain.User) {
+	if key == "" || authSvc == nil || repo == nil {
+		return nil, nil
+	}
+	ak, err := repo.GetByHash(ctx, services.FingerprintAPIKey(key))
+	if err != nil || ak == nil || !ak.Active || services.APIKeyExpired(ak, time.Now()) {
+		return nil, nil
+	}
 	user, err := authSvc.GetUser(ctx, ak.UserID)
 	if err != nil || user == nil || user.ID != ak.UserID || !user.Active {
-		return 0, false
+		return nil, nil
 	}
-	return user.ID, true
+	return ak, user
 }
 
 // apiKeyFromRequest extracts a plaintext API key from either the

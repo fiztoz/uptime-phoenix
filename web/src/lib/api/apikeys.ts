@@ -3,7 +3,34 @@
  */
 import { api } from "./client";
 
-export type ApiKeyScope = "read" | "write" | "metrics";
+import type { Extension } from "./extensions";
+
+export type ApiKeyScope =
+  "read" | "write" | "metrics" | "mcp" | "mcp:read" | `ext:${string}`;
+
+/** Catalog levels already include wildcard grants and admin access. */
+export function availableKeyScopes(
+  isAdmin: boolean,
+  extensions: Extension[],
+): ApiKeyScope[] {
+  const scopes: ApiKeyScope[] = ["read", "mcp", "mcp:read"];
+  if (isAdmin) scopes.push("write", "metrics", "ext:*");
+  for (const ext of extensions) {
+    if (isAdmin || ext.level === "read" || ext.level === "write") {
+      scopes.push(`ext:${ext.id}`, `ext:${ext.id}:read`);
+    }
+  }
+  return scopes;
+}
+
+export function validSelfServiceExpiry(
+  value: string,
+  maxAgeDays: number,
+  now = Date.now(),
+): boolean {
+  const expiry = new Date(value).getTime();
+  return expiry > now && expiry <= now + maxAgeDays * 86_400_000;
+}
 
 export interface ApiKey {
   id: number;
@@ -28,16 +55,21 @@ export interface CreateApiKeyResponse {
   key: string;
 }
 
-export const apiKeysApi = {
-  async list(): Promise<ApiKey[]> {
-    return api.get<ApiKey[]>("/api-keys");
-  },
+function keyManagement(path: string) {
+  return {
+    async list(): Promise<ApiKey[]> {
+      return api.get<ApiKey[]>(path);
+    },
 
-  async create(input: CreateApiKeyInput): Promise<CreateApiKeyResponse> {
-    return api.post<CreateApiKeyResponse>("/api-keys", input);
-  },
+    async create(input: CreateApiKeyInput): Promise<CreateApiKeyResponse> {
+      return api.post<CreateApiKeyResponse>(path, input);
+    },
 
-  async revoke(id: number): Promise<void> {
-    return api.del(`/api-keys/${id}`);
-  },
-};
+    async revoke(id: number): Promise<void> {
+      return api.del(`${path}/${id}`);
+    },
+  };
+}
+
+export const apiKeysApi = keyManagement("/api-keys");
+export const myApiKeysApi = keyManagement("/me/api-keys");
