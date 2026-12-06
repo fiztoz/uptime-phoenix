@@ -117,3 +117,31 @@ disk-full fixtures and inspect skips in the runner output. The 9 and
 15 November results apply to their respective selections. The probes-disabled
 Playwright journey and representative operational rehearsals have separate
 acceptance criteria.
+
+## T26 standalone probe crash after webhook acceptance, 6 December 2026
+
+Two runs used a disposable SQLite hub, a TLS-enrolled standalone probe with
+its own SQLite store, and a recording HTTP receiver on the same Linux host.
+Each run used a fresh store and unmodified binaries built from the revision
+shown. The monitor ran every five seconds with no retries or reminder pages.
+
+| Revision | Time between the two DOWN requests | Retry grant after the original lease expired | Receiver sequence |
+|---|---:|---:|---|
+| `af01c8e` | 60.71 s | 710 ms | DOWN, DOWN, UP |
+| `ee009e3` | 60.32 s | 327 ms | DOWN, DOWN, UP |
+
+The receiver wrote the first DOWN to disk, called `fsync`, and held its HTTP
+response. A read-only query showed one leased `edge_delivery_outbox` row and
+one `edge_provider_attempts` grant. The probe then received `SIGKILL` and
+restarted on the same data directory. Through the original 60-second lease,
+the receiver count stayed at one. The retry kept the same delivery ID, source
+incident ID and transition version. Its new grant succeeded. The first grant
+still read `in_flight` with `finished_at` null, preserving the unknown outcome.
+After the target recovered, a separate UP delivery succeeded on its first
+attempt for the same incident. On `ee009e3` the hub mirrored exactly two
+terminal delivery results, DOWN at attempt 2 and UP at attempt 1. All fixture
+listeners and temporary identity stores were removed after each run.
+
+This exercises the standalone probe and HTTP provider crash boundary on
+loopback. The documented external duplicate window applies to regional
+at-least-once delivery. [Operator requirements](M6_OPERATOR_REQUIREMENTS.md)
