@@ -20,6 +20,7 @@ import {
   readMonitorSnapshotCache,
   writeMonitorSnapshotCache,
 } from "#lib/monitor-snapshot-cache.js";
+import { shouldApplyHeartbeat } from "#lib/monitor-detail-state.js";
 import { isWsAuthFailure } from "#lib/ws-auth-close.js";
 import {
   applyConditionSnapshotToMap,
@@ -442,9 +443,20 @@ function createWsStore() {
       case "heartbeat": {
         const hb = normalizeHeartbeat(event.payload);
         if (!hb) break;
-        if (noteProjection(hb.monitor_id, hb.projection_version) === "stale") {
-          break;
+        const decision = noteProjection(hb.monitor_id, hb.projection_version);
+        // A late observation can change a historical bucket even though it
+        // cannot replace the current sample. Let chart subscribers reconcile.
+        if (decision !== "stale") {
+          for (const listener of listeners.get("heartbeat") ?? []) listener(hb);
         }
+        if (
+          !shouldApplyHeartbeat(
+            decision,
+            hb.time,
+            heartbeats.get(hb.monitor_id)?.time,
+          )
+        )
+          break;
         appendWsDebugEvent("heartbeat", hb.monitor_id);
         const next = new Map(heartbeats);
         next.set(hb.monitor_id, hb);

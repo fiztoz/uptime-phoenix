@@ -256,8 +256,7 @@ func (s *ProbeConnectorService) ownedConnectLoop(ctx context.Context, runtime do
 		// connection stability, not watchdog recovery. One second of operation avoids
 		// treating an immediate close as stability without requiring two 15s
 		// heartbeat periods, which amplifies short recurring network drops.
-		// Keep this threshold aligned with probe.ReconnectDelay.
-		if healthy >= time.Second {
+		if healthy >= domain.ProbeReconnectResetAfter {
 			failures = 1
 		}
 		if failures > 6 {

@@ -209,7 +209,7 @@
 				<h3 class="text-sm font-semibold tracking-tight">
 					{m.monitor_detail_chart_title()}
 				</h3>
-				{#if !(loadError && chartData.length === 0)}
+				{#if chart || (!loading && !loadError)}
 					<p class="text-xs tabular-nums text-muted-foreground">
 						{m.monitor_detail_chart_intervals({
 							count: chartData.length,
@@ -337,6 +337,8 @@
 				{m.monitor_detail_chart_insufficient()}
 			</p>
 		</div>
+	{:else if loading}
+		<div class="mx-4 my-6 h-32 animate-pulse rounded-lg bg-muted/60" aria-hidden="true"></div>
 	{:else if !loadError}
 		<p class="mt-6 py-16 text-center text-sm text-muted-foreground">
 			{m.monitor_detail_chart_no_data()}

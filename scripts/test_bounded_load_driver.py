@@ -8,8 +8,10 @@ import datetime
 import io
 import json
 import os
+import shutil
 import signal
 import socket
+import ssl
 import subprocess
 import sys
 import tempfile
@@ -18,6 +20,7 @@ import threading
 import unittest
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
+from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import bounded_load_driver as driver  # noqa: E402
@@ -483,7 +486,7 @@ class InterruptTest(unittest.TestCase):
     """SIGINT/SIGTERM mid-request still write evidence and exit 130/143."""
 
     def interrupt_mid_request(self, *sigs, wait_for_ready=True, timeout=20,
-                              extra_env=None, after_accept_delay=0, late_signal=None):
+                              extra_env=None, after_accept_delay=0, late_signal=None, https=False):
         listener = socket.socket()
         listener.bind(("127.0.0.1", 0))
         listener.listen(4)
@@ -495,18 +498,38 @@ class InterruptTest(unittest.TestCase):
             env = {"PATH": os.environ.get("PATH", ""), "LOAD_HUB_URL": f"http://127.0.0.1:{port}",
                    "BOOTSTRAP_USERNAME": USERNAME, "BOOTSTRAP_PASSWORD": PASSWORD,
                    "LOAD_PROBE_ID": PROBE_ID, "LOAD_TARGET_URL": TARGET_URL}
+            tls_context = None
+            if https:
+                cert = Path(tmp) / "cert.pem"
+                key = Path(tmp) / "key.pem"
+                subprocess.run(["openssl", "req", "-x509", "-newkey", "rsa:2048", "-nodes",
+                                "-keyout", key, "-out", cert, "-days", "1", "-subj", "/CN=localhost",
+                                "-addext", "subjectAltName=IP:127.0.0.1"], check=True, capture_output=True)
+                tls_context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+                tls_context.minimum_version = ssl.TLSVersion.TLSv1_2
+                tls_context.load_cert_chain(cert, key)
+                env.update(LOAD_HUB_URL=f"https://127.0.0.1:{port}", SSL_CERT_FILE=str(cert))
             if wait_for_ready:
                 env["LOAD_DRIVER_READY_FILE"] = ready_path
             if extra_env:
                 env.update(extra_env)
             script = str(Path(__file__).resolve().parent / "bounded_load_driver.py")
-            proc = subprocess.Popen([sys.executable, "-B", script, "--evidence", evidence_path,
+            command = [sys.executable, "-B"]
+            if late_signal is not None:
+                # A stopped CLI skips interpreter finalizers after flushing both streams.
+                command.extend(["-c", "import atexit, runpy, sys; "
+                                "atexit.register(print, 'unexpected finalizer', file=sys.stderr); "
+                                "sys.argv = sys.argv[1:]; runpy.run_path(sys.argv[0], run_name='__main__')"])
+            proc = subprocess.Popen([*command, script, "--evidence", evidence_path,
                                      "--mode", "paced", "--phase", "single-probe-1", "--monitors", "1"],
                                     env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
             try:
                 # The hub accepts the login connection and never answers.
                 conn, _ = listener.accept()
                 try:
+                    if tls_context is not None:
+                        conn.settimeout(10)
+                        conn = tls_context.wrap_socket(conn, server_side=True)
                     if wait_for_ready:
                         # Wait for the driver's ready file so SIGINT/SIGTERM
                         # is sent only after the signal wakeup fd is armed
@@ -536,8 +559,8 @@ class InterruptTest(unittest.TestCase):
                                 proc.communicate()
                                 self.fail("driver did not write evidence before the late signal")
                             time.sleep(0.01)
-                        if proc.poll() is None:
-                            proc.send_signal(late_signal)
+                        self.assertIsNone(proc.poll(), "driver exited before receiving the late signal")
+                        proc.send_signal(late_signal)
                     try:
                         out, err = proc.communicate(timeout=timeout)
                     except subprocess.TimeoutExpired:
@@ -555,17 +578,33 @@ class InterruptTest(unittest.TestCase):
             with open(evidence_path) as handle:
                 ev = json.load(handle)
             self.assertEqual(ev["monitors_assigned"], 0)
-            self.assertNotIn("Traceback", err)
+            self.assertEqual(err, "")
             leaked = out + err + Path(evidence_path).read_text()
             for needle in (PASSWORD, USERNAME, PROBE_ID, TARGET_URL, "127.0.0.1", ":" + str(port)):
                 self.assertNotIn(needle, leaked)
             return proc.returncode, ev, json.loads(out.strip().splitlines()[-1])["summary"]
+
+    def test_response_interrupted_while_opening_stream_can_still_close(self):
+        response_type = driver._SignalAwareHTTPConnection.response_class
+        response = response_type.__new__(response_type)
+        sock = mock.Mock()
+        sock.makefile.side_effect = KeyboardInterrupt()
+        with self.assertRaises(KeyboardInterrupt):
+            response.__init__(sock)
+        response.close()
 
     def test_sigint_during_request_writes_interrupted_evidence(self):
         code, ev, summary = self.interrupt_mid_request(signal.SIGINT)
         self.assertEqual(code, 130)
         self.assertEqual(ev["result"], "interrupted")
         self.assertEqual(ev["failure"]["category"], "interrupted")
+        self.assertEqual(summary["failure"], "interrupted")
+
+    @unittest.skipUnless(shutil.which("openssl"), "needs openssl to create a loopback test certificate")
+    def test_sigint_during_https_request_writes_interrupted_evidence(self):
+        code, ev, summary = self.interrupt_mid_request(signal.SIGINT, https=True, timeout=4)
+        self.assertEqual(code, 130)
+        self.assertEqual(ev["result"], "interrupted")
         self.assertEqual(summary["failure"], "interrupted")
 
     def test_sigterm_during_request_writes_terminated_evidence(self):
@@ -595,7 +634,7 @@ class InterruptTest(unittest.TestCase):
         # child in the post-finally window so this does not depend on timing.
         code, ev, summary = self.interrupt_mid_request(
             signal.SIGTERM,
-            extra_env={"LOAD_DRIVER_HOLD_AFTER_EVIDENCE": "0.3"},
+            extra_env={"LOAD_DRIVER_TEST_MODE": "1", "LOAD_DRIVER_HOLD_AFTER_EVIDENCE": "0.3"},
             late_signal=signal.SIGINT,
         )
         self.assertEqual(code, 143)
@@ -610,13 +649,89 @@ class InterruptTest(unittest.TestCase):
         # that race deterministic: without the wakeup fd the child hangs.
         code, ev, summary = self.interrupt_mid_request(
             signal.SIGINT, wait_for_ready=False, timeout=4,
-            extra_env={"LOAD_DRIVER_PRE_SELECT_PAUSE": "0.15"},
+            extra_env={"LOAD_DRIVER_TEST_MODE": "1", "LOAD_DRIVER_PRE_SELECT_PAUSE": "0.15"},
             after_accept_delay=0.05,
         )
         self.assertEqual(code, 130)
         self.assertEqual(ev["result"], "interrupted")
         self.assertEqual(ev["failure"]["category"], "interrupted")
         self.assertEqual(summary["failure"], "interrupted")
+
+
+@unittest.skipUnless(os.name == "posix", "needs POSIX signals")
+class StopDuringFailureTest(DriverTestCase):
+    def test_signal_after_cli_commits_failure_preserves_exit_status(self):
+        hub = self.hub()
+        hub.faults[("auth.login", 1)] = 500
+        command = [sys.executable, "-B", "-c",
+                   "import atexit, runpy, signal, sys; "
+                   "atexit.register(signal.raise_signal, signal.SIGTERM); "
+                   "sys.argv = sys.argv[1:]; runpy.run_path(sys.argv[0], run_name='__main__')",
+                   driver.__file__, "--mode", "paced", "--phase", "p", "--monitors", "1",
+                   "--evidence", self.evidence_path]
+        proc = subprocess.run(command, env={**os.environ, **self.env(hub)}, capture_output=True,
+                              text=True, timeout=10)
+        self.assertEqual(proc.returncode, 1)
+        self.assertEqual(proc.stderr, "")
+        self.assertEqual(json.loads(Path(self.evidence_path).read_text())["failure"]["status"], 500)
+
+    def test_sigint_during_http_failure_classification_or_evidence_write(self):
+        for name in ("failure_view", "write_evidence"):
+            with self.subTest(interrupt_during=name):
+                hub = self.hub()
+                hub.faults[("auth.login", 1)] = 500
+                original = getattr(driver, name)
+                called = False
+
+                def interrupt_once(*args):
+                    nonlocal called
+                    if not called:
+                        called = True
+                        signal.raise_signal(signal.SIGINT)
+                    return original(*args)
+
+                previous = {sig: signal.getsignal(sig) for sig in (signal.SIGINT, signal.SIGTERM)}
+                try:
+                    with mock.patch.object(driver, name, interrupt_once):
+                        try:
+                            code, out, ev = self.run_driver(hub, "--mode", "paced", "--phase", "p")
+                        except KeyboardInterrupt:
+                            self.fail("SIGINT escaped before evidence was committed")
+                    self.assertTrue(called)
+                    self.assertEqual(code, 130)
+                    self.assertEqual(ev["requests"][0]["status"], 500)
+                    self.assertEqual(ev["failure"]["category"], "interrupted")
+                    self.assertEqual(json.loads(out.splitlines()[-1])["summary"]["result"], "interrupted")
+                    for sig in previous:
+                        self.assertEqual(signal.getsignal(sig), signal.SIG_IGN)
+                finally:
+                    for sig, handler in previous.items():
+                        signal.signal(sig, handler)
+
+    def test_second_signal_during_first_handler_cleanup_keeps_first_reason(self):
+        # Deliver the later signal while the first handler is still closing its socket.
+        for first, second, first_exc, reason in (
+                (driver._raise_terminated, driver._raise_interrupted, driver.Terminated, "terminated"),
+                (driver._raise_interrupted, driver._raise_terminated, KeyboardInterrupt, "interrupted")):
+            with self.subTest(reason=reason), mock.patch.object(driver, "_stop_reason", None):
+                with mock.patch.object(driver, "_close_in_flight", side_effect=lambda: second(None, None)) as close:
+                    with self.assertRaises(first_exc):
+                        first(None, None)
+                    self.assertEqual(driver._stop_reason, reason)
+                    close.assert_called_once_with()
+
+
+class TestDelayBoundsTest(unittest.TestCase):
+    def test_delay_requires_opt_in_and_finite_bounded_value(self):
+        key = "LOAD_DRIVER_PRE_SELECT_PAUSE"
+        with mock.patch.dict(os.environ, {key: "0.25"}, clear=True):
+            self.assertEqual(driver._test_delay(key), 0)
+            os.environ["LOAD_DRIVER_TEST_MODE"] = "1"
+            self.assertEqual(driver._test_delay(key), 0.25)
+            for raw in ("-1", "junk", "nan", "inf", "2.1"):
+                with self.subTest(raw=raw):
+                    os.environ[key] = raw
+                    self.assertEqual(driver._test_delay(key), 0)
 
 
 class UnpacedControlTest(DriverTestCase):

@@ -11,6 +11,18 @@ at the bottom.
 
 ## [Unreleased]
 
+### Fixed
+
+- Monitor details show completed metrics and chart requests while history and
+  conditions are still loading. Live updates during a chart request trigger a
+  single follow-up refresh (#266).
+- The bounded load driver preserves its evidence and exit status if interrupted
+  while handling an HTTP failure (#306).
+- Probe connectors retry a rolled-back MariaDB deadlock transaction up to three
+  times, rechecking the lease owner and database clock on each attempt (#256).
+- The vulnerability gate checks the resolved `golang.org/x/crypto` version,
+  including module replacements, against the existing minimum of v0.59.0 (#307).
+
 ## [0.6.8]
 
 ### Fixed

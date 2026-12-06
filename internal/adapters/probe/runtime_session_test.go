@@ -25,6 +25,7 @@ import (
 	"github.com/fiztoz/uptime-phoenix/internal/adapters/notifier"
 	"github.com/fiztoz/uptime-phoenix/internal/adapters/repository/edge"
 	"github.com/fiztoz/uptime-phoenix/internal/core/domain"
+	"github.com/fiztoz/uptime-phoenix/internal/core/ports"
 	"github.com/fiztoz/uptime-phoenix/internal/core/services"
 )
 
@@ -120,7 +121,11 @@ func TestEdgeRuntimeFencingConfigReceiptAndShutdown(t *testing.T) {
 		if kind != websocket.MessageText {
 			t.Fatal("binary runtime frame")
 		}
-		return DecodeEnvelope(data)
+		env, err := DecodeEnvelope(data)
+		if err != nil {
+			t.Fatalf("invalid runtime frame: %v", err)
+		}
+		return env, nil
 	}
 	dial := func(generation Decimal, mutate func(*Welcome)) *websocket.Conn {
 		t.Helper()
@@ -159,30 +164,80 @@ func TestEdgeRuntimeFencingConfigReceiptAndShutdown(t *testing.T) {
 	if response, err := read(first); err != nil || response.Type != "config.rejected" {
 		t.Fatal("invalid newcomer displaced valid incumbent")
 	}
-	second := dial(2, nil)
-	if h, err := read(second); err != nil || h.Type != "health" {
-		t.Fatal("replacement not established")
-	}
-	if _, err := read(first); err == nil {
-		t.Fatal("old session remained live")
-	}
-	i, err := store.ReadIdentity(t.Context())
-	if err != nil || i.ConnectionGeneration != 2 {
-		t.Fatal("health preceded durable fence")
-	}
 	snapshot := m2Config(t)
 	snapshot.HubID, snapshot.ProbeID = hubID, id.ProbeID
 	document := configBytes(t, snapshot)
 	digest := sha256.Sum256(document)
 	hash := hex.EncodeToString(digest[:])
-	transfer := func() string {
+	commit := ConfigCommit{ConfigTransferIdentity: transferID, SHA256: hash}
+	stage := func(conn *websocket.Conn, generation Decimal) {
 		t.Helper()
 		begin := ConfigBegin{ConfigTransferIdentity: transferID, ConfigSchemaVersion: 1, TotalBytes: len(document), ChunkCount: 1, SHA256: hash, RequiredCapabilities: []string{"snapshot.v1", "checker.http.v1", "notifier.webhook.v1", "proxy.socks5.v1"}, EffectiveAt: snapshot.EffectiveAt}
-		write(second, "config.begin", 2, begin)
-		write(second, "config.chunk", 2, ConfigChunk{ConfigTransferIdentity: transferID, Index: 0, Data: document})
-		write(second, "config.commit", 2, ConfigCommit{ConfigTransferIdentity: transferID, SHA256: hash})
+		write(conn, "config.begin", generation, begin)
+		write(conn, "config.chunk", generation, ConfigChunk{ConfigTransferIdentity: transferID, Index: 0, Data: document})
+	}
+	stage(first, 1)
+	second := dial(2, nil)
+	if h, err := read(second); err != nil || h.Type != "health" {
+		t.Fatal("replacement not established")
+	}
+	requireClosed := func(conn *websocket.Conn) {
+		t.Helper()
 		for {
-			response, err := read(second)
+			response, err := read(conn)
+			if err != nil {
+				if errors.Is(err, context.DeadlineExceeded) {
+					t.Fatal("session remained open until the read timed out")
+				}
+				return
+			}
+			if response.Type != "health" {
+				t.Fatalf("received %s while waiting for session closure", response.Type)
+			}
+		}
+	}
+	requireUnapplied := func() {
+		t.Helper()
+		i, err := store.ReadIdentity(t.Context())
+		if err != nil || i.ConnectionGeneration != 2 || i.ConfigRevision != 0 {
+			t.Fatalf("unexpected durable identity after takeover: %+v, %v", i, err)
+		}
+		if _, err := store.ReadActiveConfig(t.Context()); !errors.Is(err, ports.ErrNotFound) {
+			t.Fatalf("unexpected active config after takeover: %v", err)
+		}
+	}
+	// Try to finish the old socket's staged transfer after its replacement
+	// has acquired authority. A buffered write may succeed before observing closure.
+	oldCommit, err := encodeFrame("config.commit", 1, commit)
+	if err != nil {
+		t.Fatal(err)
+	}
+	writeCtx, cancelWrite := context.WithTimeout(t.Context(), time.Second)
+	oldWriteErr := first.Write(writeCtx, websocket.MessageText, oldCommit)
+	cancelWrite()
+	if errors.Is(oldWriteErr, context.DeadlineExceeded) {
+		t.Fatal("write on replaced session timed out")
+	}
+	requireClosed(first)
+	requireUnapplied()
+
+	// Stage the same valid document on the live socket. Only the commit's
+	// generation is stale. It must close the session without publishing the document.
+	stage(second, 2)
+	write(second, "config.commit", 1, commit)
+	requireClosed(second)
+	requireUnapplied()
+
+	current := dial(3, nil)
+	if h, err := read(current); err != nil || h.Type != "health" {
+		t.Fatal("fresh session not established")
+	}
+	transfer := func() string {
+		t.Helper()
+		stage(current, 3)
+		write(current, "config.commit", 3, commit)
+		for {
+			response, err := read(current)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -195,7 +250,7 @@ func TestEdgeRuntimeFencingConfigReceiptAndShutdown(t *testing.T) {
 	if response := transfer(); response != "config.rejected" {
 		t.Fatalf("failed commit replied %s", response)
 	}
-	i, err = store.ReadIdentity(t.Context())
+	i, err := store.ReadIdentity(t.Context())
 	if err != nil || i.ConfigRevision != 0 {
 		t.Fatal("failed activation changed revision")
 	}
@@ -214,7 +269,7 @@ func TestEdgeRuntimeFencingConfigReceiptAndShutdown(t *testing.T) {
 	if err := runtime.Close(); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := read(second); err == nil {
+	if _, err := read(current); err == nil {
 		t.Fatal("runtime shutdown left session alive")
 	}
 	if err := runtime.Close(); err != nil {

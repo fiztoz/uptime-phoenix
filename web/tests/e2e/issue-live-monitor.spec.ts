@@ -473,3 +473,236 @@ test("response chart window end advances with an accepted refreshed payload (#62
   // boundaries, so a 3h shift can format to the exact same labels.)
   expect(after.xs[0]).toBeLessThan(before.xs[0] - 20);
 });
+
+function chartWithBuckets(count: number) {
+  return {
+    buckets: Array.from({ length: count }, (_, i) => ({
+      time: new Date(Date.now() - (count - i) * 60_000).toISOString(),
+      min: i + 1,
+      avg: i + 1,
+      max: i + 1,
+    })),
+    downtime_intervals: [],
+  };
+}
+
+test("metrics and one local chart render while history and conditions are pending (#266)", async ({
+  page,
+}, testInfo) => {
+  await loginViaUI(page);
+  const token = await authToken(page);
+  const monitor = await createHttpMonitorViaApi(
+    page,
+    token,
+    uniqueName("progressive"),
+  );
+
+  // No live monitor snapshot on the detail page. REST must be sufficient.
+  await page.route("**/api/auth/ws-session", (route) =>
+    route.fulfill({ status: 503 }),
+  );
+  const base = `**/api/monitors/${monitor.id}`;
+  const held = Promise.withResolvers<void>();
+  await page.route(`${base}/heartbeats?*important=true*`, async (route) => {
+    await held.promise;
+    await route.fulfill({ json: [] });
+  });
+  await page.route(
+    `**/api/monitor-conditions?monitor_id=${monitor.id}`,
+    async (route) => {
+      await held.promise;
+      await route.fulfill({ json: [] });
+    },
+  );
+  await page.route(`${base}/stats`, (route) =>
+    route.fulfill({ json: { uptime_24h: 97.31 } }),
+  );
+  let charts = 0;
+  await page.route(`${base}/heartbeats/chart?*`, (route) => {
+    charts++;
+    return route.fulfill({ json: chartWithBuckets(2) });
+  });
+  const started = Date.now();
+  try {
+    await page.goto(`${BASE_URL}/monitors/${monitor.id}`, {
+      waitUntil: "domcontentloaded",
+    });
+    await expect(page.getByText("97.31%")).toBeVisible({ timeout: 3_000 });
+    await expect(page.getByTestId("response-chart")).toBeVisible({
+      timeout: 3_000,
+    });
+    expect(charts).toBe(1);
+    await testInfo.attach("first-chart", {
+      body: JSON.stringify({
+        milliseconds: Date.now() - started,
+        chartRequests: charts,
+      }),
+      contentType: "application/json",
+    });
+  } finally {
+    held.resolve();
+  }
+});
+
+test("a late chart response cannot replace a new range or monitor (#266)", async ({
+  page,
+}) => {
+  await loginViaUI(page);
+  const token = await authToken(page);
+  const monitor = await createHttpMonitorViaApi(
+    page,
+    token,
+    uniqueName("range-race"),
+  );
+  const held = Promise.withResolvers<void>();
+  const requested = Promise.withResolvers<void>();
+  // Cloning uses SvelteKit navigation between two instances of the same route.
+  let cloned = 0;
+  await page.route("**/api/monitors/*/heartbeats/chart?*", async (route) => {
+    const url = new URL(route.request().url());
+    const id = Number(url.pathname.split("/")[3]);
+    const hours = url.searchParams.get("hours");
+    if (id === monitor.id && hours === "1") {
+      requested.resolve();
+      await held.promise;
+    }
+    if (id !== monitor.id) cloned = id;
+    const count = id !== monitor.id ? 4 : hours === "1" ? 2 : 3;
+    await route.fulfill({ json: chartWithBuckets(count) });
+  });
+  await page.goto(`${BASE_URL}/monitors/${monitor.id}`);
+  await expect(
+    page.getByText("3 intervals · 24h", { exact: true }),
+  ).toBeVisible();
+  await page.getByLabel("Chart time range").click();
+  await page.getByRole("option", { name: "1h", exact: true }).click();
+  await requested.promise;
+  try {
+    await page.getByLabel("Chart time range").click();
+    await page.getByRole("option", { name: "1w", exact: true }).click();
+    await expect(
+      page.getByText("3 intervals · 1w", { exact: true }),
+    ).toBeVisible();
+    await page.getByRole("button", { name: "Clone", exact: true }).click();
+    await expect(page.getByText(/^4 intervals ·/)).toBeVisible();
+    expect(cloned).toBeGreaterThan(0);
+  } finally {
+    const stale = page.waitForResponse(
+      (response) =>
+        response
+          .url()
+          .includes(`/monitors/${monitor.id}/heartbeats/chart?hours=1`) &&
+        new URL(response.url()).searchParams.get("hours") === "1",
+    );
+    held.resolve();
+    await (await stale).finished();
+  }
+  await page.evaluate(
+    () =>
+      new Promise<void>((resolve) =>
+        requestAnimationFrame(() => requestAnimationFrame(() => resolve())),
+      ),
+  );
+  await expect(
+    page.getByText("4 intervals · 1w", { exact: true }),
+  ).toBeVisible();
+});
+
+test("live chart updates coalesce while an aggregate snapshot is pending (#266)", async ({
+  page,
+}) => {
+  let detail: MonitorView | undefined;
+  const live = mockLiveSocket(page, () =>
+    detail ? [liveMonitorRow(detail, "down")] : [],
+  );
+  await loginViaUI(page);
+  const monitor = await createHttpMonitorViaApi(
+    page,
+    await authToken(page),
+    uniqueName("burst"),
+  );
+  detail = monitor;
+  const hold = Promise.withResolvers<void>();
+  let requests = 0;
+  await page.route(
+    `**/api/monitors/${monitor.id}/heartbeats/chart?*`,
+    async (route) => {
+      const n = ++requests;
+      if (n === 2) await hold.promise;
+      await route.fulfill({ json: chartWithBuckets(n + 1) });
+    },
+  );
+  await page.goto(`${BASE_URL}/monitors/${monitor.id}`);
+  const points = page.getByTestId("response-chart").locator("circle");
+  await expect(points).toHaveCount(2);
+  await page.clock.install();
+  const health = (revision: number) =>
+    live.send("monitor.health", {
+      monitor_id: monitor.id,
+      projection_version: String(revision),
+      as_of: new Date().toISOString(),
+      status: revision % 2 ? "up" : "down",
+    });
+  health(1);
+  await expect(page.getByTestId("monitor-status-pill")).toContainText(
+    "Operational",
+  );
+  await page.clock.fastForward(2100);
+  await expect.poll(() => requests).toBe(2);
+  try {
+    for (const revision of [2, 3, 4]) health(revision);
+    await expect(page.getByTestId("monitor-status-pill")).toContainText("Down");
+    await page.clock.fastForward(2100);
+    expect(requests).toBe(2);
+  } finally {
+    hold.resolve();
+  }
+  await expect(
+    page.getByText("4 intervals · 24h", { exact: true }),
+  ).toBeVisible();
+  expect(requests).toBe(3);
+});
+
+test("late local observations refresh aggregates without rolling back current health (#266)", async ({
+  page,
+}) => {
+  let detail: MonitorView | undefined;
+  const live = mockLiveSocket(page, () =>
+    detail ? [liveMonitorRow(detail, "up")] : [],
+  );
+  await loginViaUI(page);
+  const monitor = await createHttpMonitorViaApi(
+    page,
+    await authToken(page),
+    uniqueName("late-local"),
+  );
+  detail = monitor;
+  let charts = 0;
+  await page.route(
+    `**/api/monitors/${monitor.id}/heartbeats/chart?*`,
+    (route) => {
+      charts++;
+      return route.fulfill({ json: chartWithBuckets(2) });
+    },
+  );
+  await page.goto(`${BASE_URL}/monitors/${monitor.id}`);
+  await expect(page.getByTestId("response-chart")).toBeVisible();
+  const current = page
+    .getByText("Response (Current)", { exact: true })
+    .locator("..");
+  const at = new Date(Date.now() + 10_000).toISOString();
+  const send = (time: string, status: string, ping: number) =>
+    live.send("heartbeat", { monitor_id: monitor.id, time, status, ping });
+  send(at, "up", 10);
+  await expect(current).toContainText("10ms");
+  await expect.poll(() => charts).toBe(2);
+  send(new Date(Date.parse(at) - 60_000).toISOString(), "down", 900);
+  await expect.poll(() => charts).toBe(3);
+  await expect(page.getByTestId("monitor-status-pill")).toContainText(
+    "Operational",
+  );
+  await expect(current).toContainText("10ms");
+  send(at, "down", 42);
+  await expect(page.getByTestId("monitor-status-pill")).toContainText("Down");
+  await expect(current).toContainText("42ms");
+});
