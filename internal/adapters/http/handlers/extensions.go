@@ -6,7 +6,6 @@ import (
 	"net/http"
 	"net/netip"
 
-	"github.com/fiztoz/uptime-phoenix/internal/core/services"
 	"strings"
 
 	"github.com/fiztoz/uptime-phoenix/internal/core/domain"

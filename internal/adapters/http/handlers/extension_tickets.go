@@ -25,7 +25,6 @@ import (
 
 const ticketMode = "ticket-v1"
 
-var ticketExtensionID = regexp.MustCompile(`^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$`)
 var ticketBasePath = regexp.MustCompile(`^(/[A-Za-z0-9_-]+)+$`)
 
 func ticketPathAllowed(path string) bool {
@@ -61,7 +60,7 @@ func (h *ExtensionHandlers) ConfigureTicketLaunches(raw, publicOrigin, secretsDi
 		return false, nil
 	}
 	origin, err := url.Parse(publicOrigin)
-	if err != nil || origin.Scheme != "https" || origin.Host == "" || origin.User != nil || origin.Path != "" && origin.Path != "/" || origin.RawQuery != "" || origin.Fragment != "" || origin.ForceQuery {
+	if err != nil || origin.Scheme != "https" || origin.Hostname() == "" || origin.User != nil || origin.Path != "" && origin.Path != "/" || origin.RawQuery != "" || origin.Fragment != "" || origin.ForceQuery || (publicOrigin != "https://"+origin.Host && publicOrigin != "https://"+origin.Host+"/") {
 		return false, errors.New("ticket-v1 requires PUBLIC_URL to be an HTTPS origin")
 	}
 	originPath := "https://" + origin.Host
@@ -69,11 +68,12 @@ func (h *ExtensionHandlers) ConfigureTicketLaunches(raw, publicOrigin, secretsDi
 	var paths []string
 	launcher := services.NewExtensionLauncher(store)
 	for _, entry := range entries {
-		path := strings.TrimRight(entry.Path, "/")
-		if ids[entry.ID] {
+		path := strings.TrimRight(strings.TrimSpace(entry.Path), "/")
+		id := strings.TrimSpace(entry.ID)
+		if ids[id] {
 			return false, fmt.Errorf("duplicate extension id %q", entry.ID)
 		}
-		ids[entry.ID] = true
+		ids[id] = true
 		for _, seen := range paths {
 			if seen == path || strings.HasPrefix(seen, path+"/") || strings.HasPrefix(path, seen+"/") {
 				return false, errors.New("overlapping extension launch paths")
@@ -83,7 +83,7 @@ func (h *ExtensionHandlers) ConfigureTicketLaunches(raw, publicOrigin, secretsDi
 		if entry.LaunchMode != ticketMode {
 			continue
 		}
-		if strings.TrimSpace(entry.UIToken) != "" || !ticketExtensionID.MatchString(entry.ID) || strings.TrimSpace(entry.Title) == "" || !ticketPathAllowed(entry.Path) {
+		if strings.TrimSpace(entry.UIToken) != "" || !domain.ValidExtensionID(entry.ID) || strings.TrimSpace(entry.Title) == "" || !ticketPathAllowed(entry.Path) {
 			return false, fmt.Errorf("invalid ticket registration for %q", entry.ID)
 		}
 		keys := make([]string, 0, 2)
@@ -112,7 +112,7 @@ func (h *ExtensionHandlers) ticketTLS(r *http.Request) bool {
 		return true
 	}
 	host, _, err := net.SplitHostPort(r.RemoteAddr)
-	if err != nil || r.Header.Get("X-Forwarded-Proto") != "https" {
+	if err != nil || len(r.Header.Values("X-Forwarded-Proto")) != 1 || r.Header.Get("X-Forwarded-Proto") != "https" {
 		return false
 	}
 	addr, err := netip.ParseAddr(host)
@@ -144,7 +144,7 @@ func (h *ExtensionHandlers) IssueTicket(c echo.Context) error {
 		return c.NoContent(http.StatusUnauthorized)
 	}
 	r := c.Request()
-	if !h.ticketTLS(r) || r.Header.Get("Origin") != h.launchOrigin || r.URL.RawQuery != "" {
+	if !h.ticketTLS(r) || len(r.Header.Values("Origin")) != 1 || r.Header.Get("Origin") != h.launchOrigin || r.URL.RawQuery != "" {
 		return c.NoContent(http.StatusForbidden)
 	}
 	for _, item := range h.items {
@@ -170,12 +170,12 @@ func (h *ExtensionHandlers) RedeemTicket(c echo.Context) error {
 		return c.NoContent(http.StatusNotFound)
 	}
 	r := c.Request()
-	if !h.ticketTLS(r) || r.Header.Get("Origin") != "" || r.URL.RawQuery != "" {
+	if !h.ticketTLS(r) || len(r.Header.Values("Origin")) != 0 || r.URL.RawQuery != "" {
 		return c.NoContent(http.StatusForbidden)
 	}
 	kind, key, ok := strings.Cut(r.Header.Get("Authorization"), " ")
 	id, valid := h.launcher.Receiver(key)
-	if !ok || !strings.EqualFold(kind, "Bearer") || !valid {
+	if len(r.Header.Values("Authorization")) != 1 || !ok || !strings.EqualFold(kind, "Bearer") || !valid {
 		return c.NoContent(http.StatusUnauthorized)
 	}
 	content, _, err := mime.ParseMediaType(r.Header.Get("Content-Type"))

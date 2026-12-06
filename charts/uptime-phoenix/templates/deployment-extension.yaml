@@ -39,8 +39,12 @@ spec:
                 name: {{ .envFromSecret | quote }}
           {{- end }}
           {{- $db := .database | default dict }}
-          {{- if or $db.secretName .env }}
+          {{- $ticket := eq (.launchMode | default "ingress") "ticket-v1" }}
+          {{- if or $db.secretName .env $ticket }}
           env:
+            {{- if $ticket }}
+            {{- include "phoenix.ticketReceiverEnv" (dict "root" $ "ext" .) | nindent 12 }}
+            {{- end }}
             {{- if $db.secretName }}
             - name: DATABASE_DSN
               valueFrom:
@@ -65,9 +69,25 @@ spec:
             {{- toYaml . | nindent 12 }}
           {{- end }}
           volumeMounts:
+            {{- if $ticket }}
+            - name: extension-launch-keys
+              mountPath: /var/run/phoenix/extension-receiver
+              readOnly: true
+            {{- end }}
             - name: tmp
               mountPath: /tmp
       volumes:
+        {{- if $ticket }}
+        - name: extension-launch-keys
+          secret:
+            secretName: {{ .launchTicket.secretName | quote }}
+            defaultMode: 0440
+            items:
+              - key: {{ .launchTicket.currentKey | default "receiver" | quote }}
+                path: current
+              - key: {{ .launchTicket.sessionKey | default "session" | quote }}
+                path: session
+        {{- end }}
         - name: tmp
           emptyDir: {}
       {{- with $.Values.nodeSelector }}

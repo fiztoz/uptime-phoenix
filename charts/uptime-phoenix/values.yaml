@@ -775,9 +775,12 @@ observability:
 #       secretName: ""       # optional; if set, mounted as DATABASE_DSN
 #       secretKey: dsn
 #
-# Phoenix never hands extension credentials to the browser. Do not configure
-# the retired uiToken field; protect each direct extension path with its own
-# ingress authentication and authorization.
+# Default launchMode: ingress uses the existing Ingress authentication.
+# For an upgraded Kafka or ECS image, opt in with launchMode: ticket-v1 and
+# launchTicket: {secretName: dedicated-launch-secret}. Its receiver and session
+# keys each contain 32 independent random bytes encoded as unpadded base64url.
+# See docs/reference/extension-launch-tickets.md for PUBLIC_URL, TLS and rotation.
+# The retired uiToken field is unsupported.
 #
 # Paths must not equal or nest under reserved Phoenix routes:
 # /api /ws /dashboard /insights /monitors /alerts /notifications

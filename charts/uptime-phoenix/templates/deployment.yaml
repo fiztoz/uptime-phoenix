@@ -132,6 +132,7 @@ spec:
             {{- end }}
             - name: tmp
               mountPath: /tmp
+            {{- include "phoenix.ticketHubMount" . | nindent 12 }}
             {{- include "phoenix.probeVolumeMounts" . | nindent 12 }}
             {{- if $installer.enabled }}
             {{- include "phoenix.probeInstallerMounts" . | nindent 12 }}
@@ -148,6 +149,7 @@ spec:
         {{- end }}
         - name: tmp
           emptyDir: {}
+        {{- include "phoenix.ticketHubVolume" . | nindent 8 }}
         {{- include "phoenix.probeVolumes" . | nindent 8 }}
         {{- if $installer.enabled }}
         {{- include "phoenix.probeInstallerVolumes" . | nindent 8 }}

@@ -4,6 +4,7 @@ import {
   extensionIconSrc,
   normalizeExtension,
   normalizeExtensions,
+  validLaunchTicket,
 } from "./extensions";
 
 const extensionPageSource = readFileSync(
@@ -119,5 +120,25 @@ describe("normalizeExtensions", () => {
     expect(normalizeExtensions(undefined)).toEqual([]);
     expect(normalizeExtensions({ id: "a" })).toEqual([]);
     expect(normalizeExtensions([])).toEqual([]);
+  });
+});
+
+describe("dashboard launch tickets", () => {
+  const raw = { id: "kafka", title: "Kafka", path: "/kafka" };
+  const extension = normalizeExtension({ ...raw, launchMode: "ticket-v1" })!;
+  const ticket = "A".repeat(43);
+  test("only enables an explicit known ticket mode for a canonical base", () => {
+    expect(extension.launchMode).toEqual("ticket-v1");
+    expect(normalizeExtension({ ...raw, launchMode: "ingress" })?.launchMode).toBeUndefined();
+    expect(normalizeExtension({ ...raw, launchMode: "other" })).toBeNull();
+    expect(normalizeExtension({ ...raw, launchMode: "ticket-v1", path: "/kafka/" })).toBeNull();
+  });
+  test("requires the action registered by this extension", () => {
+    expect(validLaunchTicket({ action: "/kafka/session", ticket }, extension)).toBe(true);
+    for (const action of ["/storage/session", "https://elsewhere.example/session", "/kafka/session?x=1"]) {
+      expect(validLaunchTicket({ action, ticket }, extension)).toBe(false);
+    }
+    expect(validLaunchTicket({ action: "/kafka/session", ticket: "" }, extension)).toBe(false);
+    expect(validLaunchTicket({ action: "/kafka/session", ticket }, normalizeExtension(raw)!)).toBe(false);
   });
 });

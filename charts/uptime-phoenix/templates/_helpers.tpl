@@ -871,6 +871,7 @@ Fail the render when extensions[] is incomplete, collides, or is not DNS-1123.
 {{- if empty $ext.image }}
 {{- fail (printf "extensions[%d].image is required" $i) }}
 {{- end }}
+{{- include "phoenix.validateLaunchTicket" (dict "root" $root "ext" $ext) -}}
 {{- $uiToken := $ext.uiToken | default "" | toString | trim -}}
 {{- if ne $uiToken "" }}
 {{- fail (printf "extensions[%d].uiToken is unsupported because durable browser launch credentials are unsafe; remove uiToken and enforce authorization at the extension ingress" $i) }}
@@ -928,6 +929,7 @@ Always validates extensions[] first so a bad values file fails the render.
 {{- $icon = printf "%s/icon.svg" (trimSuffix "/" $path) -}}
 {{- end }}
 {{- $entry := dict "id" (.id | toString) "title" (.title | toString) "path" $path "icon" $icon -}}
+{{- if eq (.launchMode | default "ingress") "ticket-v1" -}}{{- $_ := set $entry "launchMode" "ticket-v1" -}}{{- end -}}
 {{- $catalog = append $catalog $entry -}}
 {{- end }}
 {{- $catalog | toJson -}}

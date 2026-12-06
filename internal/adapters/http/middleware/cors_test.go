@@ -96,3 +96,17 @@ func TestCORS_ExplicitAllowlistGrantsListedOriginOnly(t *testing.T) {
 		t.Errorf("unlisted origin grant = %q; want no header", got)
 	}
 }
+
+func TestCORS_ReceiverBackchannelHasNoBrowserGrant(t *testing.T) {
+	e := corsTestServer(DefaultCORSConfig())
+	for _, method := range []string{http.MethodOptions, http.MethodPost} {
+		r := httptest.NewRequest(method, "/api/internal/extension-launch/v1/redeem", nil)
+		r.Header.Set("Origin", "https://phoenix.example")
+		r.Header.Set("Access-Control-Request-Method", "POST")
+		w := httptest.NewRecorder()
+		e.ServeHTTP(w, r)
+		if w.Header().Get("Access-Control-Allow-Origin") != "" {
+			t.Fatal("browser CORS grant on receiver backchannel")
+		}
+	}
+}

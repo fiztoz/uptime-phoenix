@@ -46,7 +46,7 @@
 	});
 
 	onMount(async () => {
-		frameName = `phoenix-extension-${crypto.randomUUID()}`;
+		frameName = `phoenix-extension-${crypto.randomUUID?.() ?? 'dashboard'}`;
 		try {
 			extensions = await extensionsApi.list();
 		} catch {
@@ -81,6 +81,7 @@
 			<button class="underline" onclick={() => attempt++}>{m.extension_page_retry()}</button>
 		</div>
 	{/if}
+	{#key extension.id}
 	<iframe
 		bind:this={frame}
 		name={frameName}
@@ -89,4 +90,5 @@
 		sandbox="allow-scripts allow-forms allow-modals allow-popups allow-downloads"
 		class="block h-full min-h-0 w-full flex-1 border-0"
 	></iframe>
+	{/key}
 {/if}

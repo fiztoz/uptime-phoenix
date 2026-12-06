@@ -7,8 +7,6 @@ import (
 	"encoding/base64"
 	"encoding/hex"
 	"errors"
-	"fmt"
-	"io"
 
 	"github.com/fiztoz/uptime-phoenix/internal/core/ports"
 )
@@ -67,8 +65,8 @@ func (s *ExtensionLauncher) Issue(ctx context.Context, id string, userID int64) 
 		return "", ports.ErrNotFound
 	}
 	var raw [32]byte
-	if _, err := io.ReadFull(rand.Reader, raw[:]); err != nil {
-		return "", fmt.Errorf("generate extension launch ticket: %w", err)
+	if _, err := rand.Read(raw[:]); err != nil {
+		return "", err
 	}
 	value := base64.RawURLEncoding.EncodeToString(raw[:])
 	if err := s.store.IssueLaunchTicket(ctx, launchDigest(value), id, launchDigest(dest), userID); err != nil {
