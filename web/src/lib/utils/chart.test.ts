@@ -248,11 +248,12 @@ describe("ResponseTimeChart wiring", () => {
     "utf8",
   );
 
-  test("xDomain derives from the tracked window end, not an untracked clock", () => {
+  test("rolling domains follow the tracked end and absolute domains use both URL boundaries", () => {
     // Regression for GitHub #62: `chartTimeDomain(selectedHours)` froze the
     // axis end at mount because `new Date()` inside is not reactive state.
     expect(source).toContain("advanceChartWindowEnd(");
-    expect(source).toMatch(/chartTimeDomain\(selectedHours, new Date\(/);
-    expect(source).not.toMatch(/chartTimeDomain\(selectedHours\)/);
+    expect(source).toMatch(/chartTimeDomain\(hours, new Date\(windowEndMs/);
+    expect(source).toMatch(/new Date\(absolute.from\), new Date\(absolute.to\)/);
+    expect(source).not.toMatch(/chartTimeDomain\(hours\)/);
   });
 });

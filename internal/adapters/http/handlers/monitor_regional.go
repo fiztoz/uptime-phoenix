@@ -16,6 +16,7 @@ import (
 )
 
 type monitorRegionalReader interface {
+	AbsoluteRegionalChart(context.Context, int64, int64, string, time.Time, time.Time, time.Duration, int) (services.ChartData, error)
 	Assignments(context.Context, int64, int64, time.Time) (*services.MonitorRegionalAssignments, error)
 	Health(context.Context, int64, int64, int, time.Time) (*services.MonitorRegionalHealth, error)
 	RegionalChart(context.Context, int64, int64, string, time.Time, time.Time, time.Duration, int) (services.ChartData, error)

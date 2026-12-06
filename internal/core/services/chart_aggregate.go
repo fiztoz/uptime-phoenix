@@ -38,8 +38,15 @@ func BucketDurationForRange(hours int) time.Duration {
 	}
 }
 
+// ChartCoverage identifies the first and last retained evidence in the requested window.
+type ChartCoverage struct {
+	FirstAt, LastAt *time.Time
+	RunsTruncated   bool
+}
+
 // ChartData is the aggregated response-time chart for one monitor window.
 type ChartData struct {
+	Coverage          *ChartCoverage
 	Buckets           []ChartBucket
 	DowntimeIntervals []DowntimeInterval
 	UnknownIntervals  []DowntimeInterval

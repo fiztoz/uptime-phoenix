@@ -15,13 +15,12 @@
 
   interface Props {
     point: TooltipPoint | null;
+    formatDateTime?: (date: Date) => string;
   }
 
   const k = getLayerCakeContext();
 
-  let { point }: Props = $props();
-
-  const formatDateTime = timeFormat("%Y-%m-%d %H:%M:%S");
+  let { point, formatDateTime = timeFormat("%Y-%m-%d %H:%M:%S") }: Props = $props();
 
   const left = $derived(point ? (k.xGet(point) as number) : 0);
   const top = $derived(point ? (k.yGet(point) as number) : 0);

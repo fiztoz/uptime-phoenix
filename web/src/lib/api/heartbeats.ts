@@ -1,3 +1,4 @@
+import type { ChartCoverage, ChartRange } from "#lib/chart-range.js";
 import { api } from "./client";
 import type { Heartbeat } from "#lib/monitor-types.js";
 
@@ -41,12 +42,13 @@ export const heartbeatsApi = {
   /** Server-side chart buckets + downtime intervals (Go chart_aggregate). */
   async chart(
     monitorId: number,
-    hours = 24,
+    range: ChartRange | number = 24,
   ): Promise<{
     buckets: Array<{ time: string; min: number; avg: number; max: number }>;
     downtime_intervals: Array<{ start: string; end: string }>;
     unknown_intervals?: Array<{ start: string; end: string }>;
+    coverage?: ChartCoverage;
   }> {
-    return api.get(`/monitors/${monitorId}/heartbeats/chart`, { hours });
+    return api.get(`/monitors/${monitorId}/heartbeats/chart`, typeof range === "number" ? { hours: range } : range);
   },
 };
