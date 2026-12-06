@@ -372,13 +372,18 @@ func TestHubTransport_ReplayGap_CommittedEmitsZeroCountACK(t *testing.T) {
 func TestHubTransport_ReplayRetry_PeerReceivesRetryAndRecoversOnSameSession(t *testing.T) {
 	s := setupControlledHubPeer(t)
 
-	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+	ctx, cancel := context.WithTimeout(t.Context(), 20*time.Second)
 	defer cancel()
 
 	var attempt atomic.Int32
-	ingest := func(_ context.Context, batch domain.ProbeReplayBatch) (*domain.ProbeReplayResult, error) {
+	ingest := func(frameCtx context.Context, batch domain.ProbeReplayBatch) (*domain.ProbeReplayResult, error) {
 		n := attempt.Add(1)
 		if n == 1 {
+			deadline, bounded := frameCtx.Deadline()
+			remaining := time.Until(deadline)
+			if !bounded || remaining <= domain.ReplayWriteTimeout || remaining > domain.ReplayWriteTimeout+domain.ReplayRecoveryTimeout {
+				return nil, errors.New("frame deadline leaves no time for cursor recovery")
+			}
 			// First attempt returns ErrReplayRetry with durable bounded cursor (FirstSeq - 1).
 			return &domain.ProbeReplayResult{
 				StreamID:     batch.StreamID,

@@ -66,6 +66,34 @@ func (s *ProbeReplayStore) GetCursor(ctx context.Context, probeID, streamID stri
 	return NewProbeConnectorStore(s.db).GetConnectionCursor(ctx, probeID, streamID)
 }
 
+// ReadSessionCursor verifies the current replay authority before inviting a
+// retry. A replaced owner or retired stream receives no progress information.
+func (s *ProbeReplayStore) ReadSessionCursor(ctx context.Context, session domain.ProbeReplaySession) (int64, error) {
+	if s == nil || s.db == nil || s.protector == nil || !validCommandSession(session) {
+		return 0, domain.ErrValidation
+	}
+	var cursor int64
+	err := runConfigAuthorityTx(ctx, s.db, func(ctx context.Context, tx bun.Tx) error {
+		authority, err := lockProbeSession(ctx, tx, session, s.protector.KeyHash(session.HubID))
+		if err != nil {
+			return err
+		}
+		now, err := replayDatabaseTime(ctx, tx)
+		if err != nil {
+			return err
+		}
+		if authority.lease.LeaseUntil <= now.Unix() {
+			return ports.ErrConflict
+		}
+		cursor = authority.stream.CommittedSeq
+		return nil
+	})
+	if err != nil {
+		return 0, remoteSyncError(ctx, err)
+	}
+	return cursor, nil
+}
+
 // IngestReplayBatch atomically commits accepted evidence, rejected receipts and
 // contiguous progress. Duplicate prefixes read receipts without mutating mirrors.
 func (s *ProbeReplayStore) IngestReplayBatch(ctx context.Context, session domain.ProbeReplaySession, batch domain.ProbeReplayBatch, authorizer ports.ProbeReplayAuthorizer) (*domain.ProbeReplayResult, error) {

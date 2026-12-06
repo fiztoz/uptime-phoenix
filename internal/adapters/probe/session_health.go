@@ -7,6 +7,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/fiztoz/uptime-phoenix/internal/core/domain"
 	"github.com/fiztoz/uptime-phoenix/internal/core/ports"
 )
 
@@ -70,7 +71,7 @@ func (s *Session) RunWithHealthAdmission(ctx context.Context, handle func(contex
 		case <-ctx.Done():
 			return ctx.Err()
 		case frame := <-frames:
-			return s.callIncoming(ctx, func(ctx context.Context) error { return handle(ctx, frame) })
+			return s.callIncoming(ctx, frame.Type, func(ctx context.Context) error { return handle(ctx, frame) })
 		}
 	})
 	start(func(ctx context.Context) error {
@@ -78,7 +79,7 @@ func (s *Session) RunWithHealthAdmission(ctx context.Context, handle func(contex
 		case <-ctx.Done():
 			return ctx.Err()
 		case sample := <-samples:
-			return s.callIncoming(ctx, func(ctx context.Context) error { return health(ctx, sample) })
+			return s.callIncoming(ctx, "health", func(ctx context.Context) error { return health(ctx, sample) })
 		}
 	})
 	err := s.runAdmission(runCtx, func(ctx context.Context, e Envelope, receivedAt time.Time, validated *Health) error {
@@ -115,13 +116,16 @@ func (s *Session) RunWithHealthAdmission(ctx context.Context, handle func(contex
 	}
 }
 
-func (s *Session) callIncoming(ctx context.Context, call func(context.Context) error) error {
+func (s *Session) callIncoming(ctx context.Context, kind string, call func(context.Context) error) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
 	timeout := s.handlerTimeout
 	if timeout <= 0 {
 		timeout = 10 * time.Second
+	}
+	if s.cfg.PeerRole == "probe" && (kind == "telemetry.batch" || kind == "telemetry.gap") {
+		timeout = domain.ReplayWriteTimeout + domain.ReplayRecoveryTimeout
 	}
 	opCtx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
