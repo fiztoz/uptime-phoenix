@@ -25,6 +25,8 @@ type User struct {
 	// extension pages through Phoenix. Admins always may, regardless of this flag.
 	// The extension's direct Ingress path must enforce its own authorization.
 	CanViewExtensions bool
+	// CanCreateAPIKeys permits self-service API keys for the current owner.
+	CanCreateAPIKeys bool
 	// CanViewAllMonitors is the read-only variant of admin visibility: the user
 	// sees every monitor and group in the install, including ones created after
 	// the flag was set. It never implies write — CanEditMonitor / CanEditGroup
