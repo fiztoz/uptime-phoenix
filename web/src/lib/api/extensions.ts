@@ -53,11 +53,15 @@ export function normalizeExtension(raw: unknown): Extension | null {
     return null;
   }
   const mode = rec.launchMode;
-  if (mode !== undefined && mode !== "ingress" && mode !== "ticket-v1") return null;
+  if (mode !== undefined && mode !== "ingress" && mode !== "ticket-v1")
+    return null;
   if (mode === "ticket-v1" && !/^([/][A-Za-z0-9_-]+)+$/.test(path)) return null;
   const level = rec.level;
   return {
-    id, title, path, icon: extensionIconSrc(path, rec.icon),
+    id,
+    title,
+    path,
+    icon: extensionIconSrc(path, rec.icon),
     ...(mode === "ticket-v1" ? { launchMode: mode } : {}),
     ...(level === "view" || level === "read" || level === "write"
       ? { level }
@@ -76,22 +80,39 @@ export function normalizeExtensions(raw: unknown): Extension[] {
   return out;
 }
 
-export interface LaunchTicket { action: string; ticket: string }
+export interface LaunchTicket {
+  action: string;
+  ticket: string;
+}
 
-export function validLaunchTicket(data: unknown, extension: Extension): data is LaunchTicket {
-  if (!data || typeof data !== "object" || extension.launchMode !== "ticket-v1") return false;
+export function validLaunchTicket(
+  data: unknown,
+  extension: Extension,
+): data is LaunchTicket {
+  if (!data || typeof data !== "object" || extension.launchMode !== "ticket-v1")
+    return false;
   const { action, ticket } = data as Partial<LaunchTicket>;
-  return /^([/][A-Za-z0-9_-]+)+$/.test(extension.path) &&
+  return (
+    /^([/][A-Za-z0-9_-]+)+$/.test(extension.path) &&
     action === extension.path + "/session" &&
-    typeof ticket === "string" && /^[A-Za-z0-9_-]{43}$/.test(ticket);
+    typeof ticket === "string" &&
+    /^[A-Za-z0-9_-]{43}$/.test(ticket)
+  );
 }
 
 export const extensionsApi = {
-  async issueTicket(extension: Extension, signal: AbortSignal): Promise<LaunchTicket> {
+  async issueTicket(
+    extension: Extension,
+    signal: AbortSignal,
+  ): Promise<LaunchTicket> {
     const data = await api.post<unknown>(
-      `/extensions/${encodeURIComponent(extension.id)}/launch-ticket`, undefined, undefined, signal
+      `/extensions/${encodeURIComponent(extension.id)}/launch-ticket`,
+      undefined,
+      undefined,
+      signal,
     );
-    if (!validLaunchTicket(data, extension)) throw new Error("Invalid launch response");
+    if (!validLaunchTicket(data, extension))
+      throw new Error("Invalid launch response");
     return data;
   },
   async list(): Promise<Extension[]> {
