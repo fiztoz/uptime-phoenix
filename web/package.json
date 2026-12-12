@@ -40,7 +40,7 @@
     "vite": "^8.4.0"
   },
   "dependencies": {
-    "@inlang/paraglide-js": "^2.29.3",
+    "@inlang/paraglide-js": "^3.2.2",
     "@lucide/svelte": "^1.84.0",
     "bits-ui": "^2.22.0",
     "d3-scale": "^4.0.3",
