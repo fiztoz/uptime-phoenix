@@ -14,37 +14,62 @@ import (
 	"github.com/fiztoz/uptime-phoenix/internal/core/services"
 )
 
+func monitorWindow(c echo.Context) (int64, int64, string, string, error) {
+	userID, ok := userIDFromContext(c)
+	if !ok {
+		return 0, 0, "", "", unauthenticated(c)
+	}
+	id, err := strconv.ParseInt(c.Param("id"), 10, 64)
+	if err != nil || id < 1 {
+		return 0, 0, "", "", badRequest(c, "invalid_argument")
+	}
+	q, err := url.ParseQuery(c.Request().URL.RawQuery)
+	if err != nil {
+		return 0, 0, "", "", badRequest(c, "invalid_argument")
+	}
+	for name, values := range q {
+		if (name != "from" && name != "to") || len(values) != 1 || values[0] == "" {
+			return 0, 0, "", "", badRequest(c, "invalid_argument")
+		}
+	}
+	return userID, id, q.Get("from"), q.Get("to"), nil
+}
+
+// MonitorTimeline serves bounded lifecycle events for one visible monitor.
+func MonitorTimeline(svc *services.InvestigationService) echo.HandlerFunc {
+	return func(c echo.Context) error {
+		c.Response().Header().Set("Cache-Control", "no-store")
+		userID, id, from, to, err := monitorWindow(c)
+		if err != nil {
+			return err
+		}
+		out, err := svc.Timeline(c.Request().Context(), userID, id, from, to, time.Now())
+		return investigationResult(c, out, err)
+	}
+}
+
 // InvestigateMonitor serves a single authenticated, read-only evidence window.
 func InvestigateMonitor(svc *services.InvestigationService) echo.HandlerFunc {
 	return func(c echo.Context) error {
 		c.Response().Header().Set("Cache-Control", "no-store")
-		userID, ok := userIDFromContext(c)
-		if !ok {
-			return unauthenticated(c)
-		}
-		id, err := strconv.ParseInt(c.Param("id"), 10, 64)
-		if err != nil || id < 1 {
-			return badRequest(c, "invalid_argument")
-		}
-		q, err := url.ParseQuery(c.Request().URL.RawQuery)
+		userID, id, from, to, err := monitorWindow(c)
 		if err != nil {
-			return badRequest(c, "invalid_argument")
+			return err
 		}
-		for name, values := range q {
-			if (name != "from" && name != "to") || len(values) != 1 || values[0] == "" {
-				return badRequest(c, "invalid_argument")
-			}
-		}
-		result, err := svc.Investigate(c.Request().Context(), userID, id, q.Get("from"), q.Get("to"), time.Now())
-		switch {
-		case errors.Is(err, domain.ErrValidation):
-			return badRequest(c, "invalid_argument")
-		case errors.Is(err, ports.ErrNotFound):
-			return c.JSON(http.StatusNotFound, errorBody("not_found"))
-		case err != nil:
-			return c.JSON(http.StatusServiceUnavailable, errorBody("source_unavailable"))
-		default:
-			return c.JSON(http.StatusOK, result)
-		}
+		result, err := svc.Investigate(c.Request().Context(), userID, id, from, to, time.Now())
+		return investigationResult(c, result, err)
+	}
+}
+
+func investigationResult(c echo.Context, result any, err error) error {
+	switch {
+	case errors.Is(err, domain.ErrValidation):
+		return badRequest(c, "invalid_argument")
+	case errors.Is(err, ports.ErrNotFound):
+		return c.JSON(http.StatusNotFound, errorBody("not_found"))
+	case err != nil:
+		return c.JSON(http.StatusServiceUnavailable, errorBody("source_unavailable"))
+	default:
+		return c.JSON(http.StatusOK, result)
 	}
 }
