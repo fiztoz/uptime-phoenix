@@ -185,7 +185,7 @@ jobs:
       # Warm caches so start-e2e-server.sh can finish inside Playwright's wait.
       - name: Prebuild frontend + Go modules for e2e
         env:
-          GOTOOLCHAIN: go1.27.4
+          GOTOOLCHAIN: go1.27.5
         run: |
           go mod download
           (cd web && bun run build)
@@ -199,7 +199,7 @@ jobs:
         working-directory: web
         env:
           CI: true
-          GOTOOLCHAIN: go1.27.4
+          GOTOOLCHAIN: go1.27.5
         # start-e2e-server.sh builds web + Go binary and serves on :3100
         run: bun run test:e2e
 
@@ -209,7 +209,7 @@ jobs:
         working-directory: web
         env:
           CI: true
-          GOTOOLCHAIN: go1.27.4
+          GOTOOLCHAIN: go1.27.5
         run: bun run test:e2e:legacy
 
   repository-race:
