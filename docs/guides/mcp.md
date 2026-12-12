@@ -26,6 +26,7 @@ your personal configuration and revoke it in Phoenix when you remove access.
 | `phoenix_get_monitor` | Settings, redacted configuration and standard monitor statistics |
 | `phoenix_monitor_heartbeats` | Up to 500 newest checks since an RFC3339 instant within 30 days. The default window is 24 hours. Multi-probe monitors return retained policy intervals. |
 | `phoenix_monitor_stats` | Current latency, mean positive ping over 24 hours, uptime over 24 hours and 30 days, and available TLS expiry |
+| `phoenix_get_health_changes` | Visible monitors with evidence since an RFC3339 instant. Hidden monitors are omitted. |
 | `phoenix_get_health_summary` | Counts of visible monitors by current health. Paused is separate from recorded status, and unknown is not up. |
 | `phoenix_investigate_monitor` | Up to 100 recent observations for one visible monitor, with live pause, maintenance and alert context. [REST equivalent](#investigate-one-monitor). |
 | `phoenix_list_alerts` | Open, firing, acknowledged or resolved alerts for visible monitors |
@@ -35,6 +36,10 @@ your personal configuration and revoke it in Phoenix when you remove access.
 
 Use `phoenix_whoami` to check the grants attached to a connection. Extension
 gateway access also needs an appropriate `ext:` scope on an API key.
+
+## Read health changes
+
+`phoenix_get_health_changes` requires `since` as an RFC3339 instant no more than 30 days ago. REST callers use `GET /api/automation/v1/health/changes?since=2026-12-12T11:00:00Z`. The response contains only delegated visible monitors and marks truncation at 100 monitors. It does not treat missing evidence as healthy. Unrestricted administrator visibility is rejected until a bounded storage query exists; delegated access remains available.
 
 ## Summarize visible health
 

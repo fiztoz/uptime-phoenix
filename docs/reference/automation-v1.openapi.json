@@ -2,6 +2,20 @@
   "openapi": "3.1.0",
   "info": {"title": "Phoenix automation reads", "version": "1.0.0"},
   "paths": {
+    "/api/automation/v1/health/changes": {
+      "get": {
+        "operationId": "healthChanges",
+        "summary": "List visible monitor evidence since an instant",
+        "security": [{"session": []}, {"readKey": []}],
+        "parameters": [{"in": "query", "name": "since", "required": true, "schema": {"type": "string", "format": "date-time"}}],
+        "responses": {
+          "200": {"description": "Delegated visible changes", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/HealthChanges"}}}},
+          "400": {"description": "Invalid or unrestricted request"},
+          "401": {"description": "Missing or invalid credential"},
+          "503": {"description": "Required source unavailable"}
+        }
+      }
+    },
     "/api/automation/v1/health/summary": {
       "get": {
         "operationId": "healthSummary",
@@ -43,6 +57,16 @@
       "readKey": {"type": "apiKey", "in": "header", "name": "X-API-Key", "description": "Phoenix API key with read scope"}
     },
     "schemas": {
+      "HealthChanges": {
+        "type": "object", "additionalProperties": false,
+        "required": ["as_of", "since", "changes", "truncated"],
+        "properties": {
+          "as_of": {"type": "string", "format": "date-time"},
+          "since": {"type": "string", "format": "date-time"},
+          "truncated": {"type": "boolean"},
+          "changes": {"type": "array", "maxItems": 100, "items": {"type": "object", "additionalProperties": false, "required": ["monitor_id", "scope", "paused", "observations", "coverage_complete", "truncated"], "properties": {"monitor_id": {"type": "integer", "minimum": 1}, "scope": {"type": "string"}, "paused": {"type": "boolean"}, "observations": {"type": "integer", "minimum": 0}, "coverage_complete": {"type": "boolean"}, "truncated": {"type": "boolean"}}}}
+        }
+      },
       "HealthSummary": {
         "type": "object", "additionalProperties": false,
         "required": ["as_of", "total", "paused", "up", "down", "pending", "maintenance", "unknown"],
