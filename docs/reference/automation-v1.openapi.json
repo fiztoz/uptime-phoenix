@@ -2,6 +2,19 @@
   "openapi": "3.1.0",
   "info": {"title": "Phoenix automation reads", "version": "1.0.0"},
   "paths": {
+    "/api/automation/v1/health/summary": {
+      "get": {
+        "operationId": "healthSummary",
+        "summary": "Count visible monitors by current health",
+        "security": [{"session": []}, {"readKey": []}],
+        "responses": {
+          "200": {"description": "Current visible fleet", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/HealthSummary"}}}},
+          "401": {"description": "Missing or invalid credential"},
+          "403": {"description": "API key access disabled"},
+          "503": {"description": "Storage unavailable"}
+        }
+      }
+    },
     "/api/automation/v1/monitors/{id}/timeline": {
       "get": {
         "operationId": "monitorTimeline",
@@ -49,6 +62,20 @@
       "readKey": {"type": "apiKey", "in": "header", "name": "X-API-Key", "description": "Phoenix API key with read scope"}
     },
     "schemas": {
+      "HealthSummary": {
+        "type": "object", "additionalProperties": false,
+        "required": ["as_of", "total", "paused", "up", "down", "pending", "maintenance", "unknown"],
+        "properties": {
+          "as_of": {"type": "string", "format": "date-time"},
+          "total": {"type": "integer", "minimum": 0},
+          "paused": {"type": "integer", "minimum": 0},
+          "up": {"type": "integer", "minimum": 0},
+          "down": {"type": "integer", "minimum": 0},
+          "pending": {"type": "integer", "minimum": 0},
+          "maintenance": {"type": "integer", "minimum": 0},
+          "unknown": {"type": "integer", "minimum": 0}
+        }
+      },
       "MonitorTimeline": {
         "type": "object", "additionalProperties": false,
         "required": ["monitor_id", "as_of", "window", "scope", "events", "coverage", "truncated"],

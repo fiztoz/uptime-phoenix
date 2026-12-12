@@ -35,6 +35,25 @@ func monitorWindow(c echo.Context) (int64, int64, string, string, error) {
 	return userID, id, q.Get("from"), q.Get("to"), nil
 }
 
+// HealthSummary serves the caller's current visible fleet counts.
+func HealthSummary(svc *services.HealthSummaryService) echo.HandlerFunc {
+	return func(c echo.Context) error {
+		c.Response().Header().Set("Cache-Control", "no-store")
+		userID, ok := userIDFromContext(c)
+		if !ok {
+			return unauthenticated(c)
+		}
+		if c.Request().URL.RawQuery != "" {
+			return badRequest(c, "invalid_argument")
+		}
+		out, err := svc.Summarize(c.Request().Context(), userID, time.Now())
+		if err != nil {
+			return c.JSON(http.StatusServiceUnavailable, errorBody("source_unavailable"))
+		}
+		return c.JSON(http.StatusOK, out)
+	}
+}
+
 // MonitorTimeline serves bounded lifecycle events for one visible monitor.
 func MonitorTimeline(svc *services.InvestigationService) echo.HandlerFunc {
 	return func(c echo.Context) error {

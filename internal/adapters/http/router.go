@@ -31,6 +31,7 @@ const (
 type RouterOptions struct {
 	MCP           echo.HandlerFunc
 	Investigation *services.InvestigationService
+	HealthSummary *services.HealthSummaryService
 	// RegionalMonitors is the M5 read surface. A nil handler keeps the routes
 	// registered but unavailable, so staged builds never serve SPA HTML as data.
 	RegionalMonitors *handlers.MonitorRegionalHandlers
@@ -219,6 +220,9 @@ func NewRouter(
 	if opts.Investigation != nil && authSvc != nil {
 		e.GET("/api/automation/v1/monitors/:id/investigation", handlers.InvestigateMonitor(opts.Investigation), readAuth)
 		e.GET("/api/automation/v1/monitors/:id/timeline", handlers.MonitorTimeline(opts.Investigation), readAuth)
+	}
+	if opts.HealthSummary != nil && authSvc != nil {
+		e.GET("/api/automation/v1/health/summary", handlers.HealthSummary(opts.HealthSummary), readAuth)
 	}
 	if opts.MCP != nil && authSvc != nil {
 		e.POST("/api/mcp", opts.MCP, middleware.SessionOrAPIKey(authSvc, apiKeyRepo, "mcp"))
