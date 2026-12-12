@@ -1227,5 +1227,13 @@
   "access_key_expiry": "Expiry",
   "access_unknown_owner": "Unknown",
   "access_no_expiry": "No expiry",
-  "access_initial_wildcard": "View all extensions"
+  "access_initial_wildcard": "View all extensions",
+  "webmcp_pilot_title": "Browser assistant access",
+  "webmcp_pilot_opt_in_label": "Allow a browser assistant to read this monitor's investigation summary",
+  "webmcp_pilot_summary": "When enabled, an AI assistant in this browser can call one read-only tool for this monitor and receive its investigation summary: current state, observation times and coverage gaps. Results leave this page and are shared with that assistant. Only this monitor is exposed, no password or session data is included, and access ends when you disable it, leave this page or sign out.",
+  "webmcp_pilot_status_pending": "Waiting for the browser to register the read-only tool…",
+  "webmcp_pilot_status_idle": "Off. Nothing is shared with a browser assistant.",
+  "webmcp_pilot_status_active": "On. One read-only investigation tool is registered for this monitor only.",
+  "webmcp_pilot_status_failed": "Could not register the tool. Browser assistant access stays off.",
+  "webmcp_tool_description": "Read-only investigation summary for the monitor currently open in this Phoenix tab. Returns current state, observations and coverage gaps. Takes no arguments."
 }

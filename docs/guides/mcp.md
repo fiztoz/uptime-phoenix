@@ -26,7 +26,7 @@ your personal configuration and revoke it in Phoenix when you remove access.
 | `phoenix_get_monitor` | Settings, redacted configuration and standard monitor statistics |
 | `phoenix_monitor_heartbeats` | Up to 500 newest checks since an RFC3339 instant within 30 days. The default window is 24 hours. Multi-probe monitors return retained policy intervals. |
 | `phoenix_monitor_stats` | Current latency, mean positive ping over 24 hours, uptime over 24 hours and 30 days, and available TLS expiry |
-| `phoenix_investigate_monitor` | Up to 100 recent observations for one visible monitor, with live pause, maintenance and alert context. [REST equivalent](#investigate-one-monitor). |
+| `phoenix_investigate_monitor` | Up to 100 recent observations for one visible monitor, with live pause, maintenance and alert context. [REST and browser equivalents](#investigate-one-monitor). |
 | `phoenix_list_alerts` | Open, firing, acknowledged or resolved alerts for visible monitors |
 | `phoenix_list_incidents` | Installation-wide status page incidents, available to administrators |
 | `phoenix_list_maintenance` | Visible schedules, optionally active now or upcoming within 168 hours |
@@ -65,6 +65,26 @@ checker message, credentials, probe ID or maintenance title is returned.
   optional lookup yields `null` and a gap. `complete` means no such gaps were
   detected, not that every expected sample arrived. `truncated` is independent.
   Failure of the required history read returns an error instead of an empty success.
+
+### Optional browser assistant pilot
+
+Build the frontend with `VITE_WEBMCP_ENABLED=true bun run build` from `web/`
+**before** embedding it in the Go binary. The default build omits this tool.
+This is a build-time flag, not a server environment toggle. The pilot targets the
+[evolving WebMCP document API](https://webmachinelearning.github.io/webmcp/);
+no browser extension, agent or external model is installed by Phoenix.
+
+On a secure, top-level, authenticated monitor detail page with a same-origin API
+and browser support, enable **Browser assistant access** to register
+`phoenix_investigate_current_monitor`. It takes no arguments. The browser assistant
+can receive the current monitor ID, default evidence window, statuses, timings
+and coverage gaps. Enable it only if you intend to share those details. It uses
+normal session authorization, not an API key. Disable it, navigate away or sign
+out to withdraw access. Withdrawal cannot recall data already shared. Other
+browsers keep the normal dashboard without an opt-in control.
+
+This pilot has no write or confirmation tool. The following existing admin
+operations belong to the remote MCP endpoint, not the browser pilot.
 
 ## Change Phoenix from MCP
 
