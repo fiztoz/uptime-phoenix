@@ -26,6 +26,7 @@ type principalKey struct{}
 // Reads contains the application services used by read tools.
 type Reads struct {
 	Investigation *services.InvestigationService
+	HealthSummary *services.HealthSummaryService
 	Access        *services.AccessService
 	Monitors      *services.MonitorService
 	Heartbeats    *services.HeartbeatService

@@ -17,6 +17,9 @@ type MonitorSummary struct {
 }
 type MonitorSummaryReader interface {
 	ListSummaries(context.Context, MonitorFilter, *domain.Status) ([]MonitorSummary, error)
+	// CountSummaries uses the same visibility, policy status and filters as
+	// ListSummaries, but ignores Limit and returns every matching row.
+	CountSummaries(context.Context, MonitorFilter, *domain.Status) (int64, error)
 }
 type HeartbeatCounts struct {
 	Total, Up, Maintenance, PingCount, PingSum int64

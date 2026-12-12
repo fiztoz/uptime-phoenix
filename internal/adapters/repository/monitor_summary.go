@@ -10,18 +10,12 @@ import (
 	"github.com/fiztoz/uptime-phoenix/internal/core/ports"
 )
 
-// ListMonitorSummaries applies all filters before the result limit. A
-// multi-probe monitor uses its policy projection. Only a local monitor
-// falls back to its newest local check.
-func ListMonitorSummaries(ctx context.Context, db *bun.DB, f ports.MonitorFilter, status *domain.Status) ([]ports.MonitorSummary, error) {
+func monitorSummaryQuery(db *bun.DB, f ports.MonitorFilter) *bun.SelectQuery {
 	q := db.NewSelect().TableExpr("monitors AS m").Column("m.id", "m.name", "m.type", "m.group_id", "m.active").
 		ColumnExpr(`CASE WHEN EXISTS(SELECT 1 FROM monitor_probe_assignments a WHERE a.monitor_id=m.id AND a.active AND a.probe_id<>?)
             THEN COALESCE((SELECT h.status FROM monitor_health_state h WHERE h.monitor_id=m.id), ?)
             ELSE COALESCE((SELECT b.status FROM heartbeats b WHERE b.monitor_id=m.id ORDER BY b.time DESC,b.id DESC LIMIT 1), ?) END AS status`, domain.LocalProbeID, domain.StatusUnknown, domain.StatusUnknown)
 	if f.RestrictToIDs {
-		if len(f.MonitorIDs) == 0 {
-			return []ports.MonitorSummary{}, nil
-		}
 		q = q.Where("m.id IN (?)", bun.List(f.MonitorIDs))
 	}
 	if f.Search != "" {
@@ -39,13 +33,35 @@ func ListMonitorSummaries(ctx context.Context, db *bun.DB, f ports.MonitorFilter
 	if f.Active != nil {
 		q = q.Where("m.active = ?", *f.Active)
 	}
-	out := db.NewSelect().TableExpr("(?) AS summary", q)
+	return q
+}
+
+func filteredMonitorSummaries(db *bun.DB, f ports.MonitorFilter, status *domain.Status) *bun.SelectQuery {
+	out := db.NewSelect().TableExpr("(?) AS summary", monitorSummaryQuery(db, f))
 	if status != nil {
 		out = out.Where("active AND status=?", *status)
 	}
+	return out
+}
+
+// ListMonitorSummaries applies all filters before the result limit. A
+// multi-probe monitor uses its policy projection. Only a local monitor
+// falls back to its newest local check.
+func ListMonitorSummaries(ctx context.Context, db *bun.DB, f ports.MonitorFilter, status *domain.Status) ([]ports.MonitorSummary, error) {
+	if f.RestrictToIDs && len(f.MonitorIDs) == 0 {
+		return []ports.MonitorSummary{}, nil
+	}
 	var rows []ports.MonitorSummary
-	err := out.Order("name ASC", "id ASC").Limit(int64(f.Limit)).Scan(ctx, &rows)
+	err := filteredMonitorSummaries(db, f, status).Order("name ASC", "id ASC").Limit(int64(f.Limit)).Scan(ctx, &rows)
 	return rows, err
+}
+
+// CountMonitorSummaries applies the same filters without the page limit.
+func CountMonitorSummaries(ctx context.Context, db *bun.DB, f ports.MonitorFilter, status *domain.Status) (int64, error) {
+	if f.RestrictToIDs && len(f.MonitorIDs) == 0 {
+		return 0, nil
+	}
+	return filteredMonitorSummaries(db, f, status).Count(ctx)
 }
 
 // CountHeartbeats supplies the same counts as the service's raw fallback,
