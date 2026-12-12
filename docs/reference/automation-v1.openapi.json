@@ -1,0 +1,77 @@
+{
+  "openapi": "3.1.0",
+  "info": {"title": "Phoenix automation reads", "version": "1.0.0"},
+  "paths": {
+    "/api/automation/v1/monitors/{id}/investigation": {
+      "get": {
+        "operationId": "investigateMonitor",
+        "summary": "Read recent evidence and current context for one visible monitor",
+        "description": "Uses session or REST read scope. The observation window is [from,to), maximum 30 days. No active check is run.",
+        "security": [{"session": []}, {"readKey": []}],
+        "parameters": [
+          {"in": "path", "name": "id", "required": true, "schema": {"type": "integer", "format": "int64", "minimum": 1}},
+          {"in": "query", "name": "from", "description": "Inclusive. Defaults to 24 hours before to.", "schema": {"type": "string", "format": "date-time"}},
+          {"in": "query", "name": "to", "description": "Exclusive. Defaults to now. No future end.", "schema": {"type": "string", "format": "date-time"}}
+        ],
+        "responses": {
+          "200": {"description": "Newest evidence first. Current context is sampled at request time.", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/Investigation"}}}},
+          "400": {"description": "Invalid ID, query or window"},
+          "401": {"description": "Missing or invalid credential or REST read scope"},
+          "403": {"description": "API key access disabled"},
+          "404": {"description": "Missing or invisible monitor"},
+          "503": {"description": "Required evidence unavailable"}
+        }
+      }
+    }
+  },
+  "components": {
+    "securitySchemes": {
+      "session": {"type": "http", "scheme": "bearer"},
+      "readKey": {"type": "apiKey", "in": "header", "name": "X-API-Key", "description": "Phoenix API key with read scope"}
+    },
+    "schemas": {
+      "Investigation": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["monitor_id", "as_of", "window", "scope", "current", "observations", "coverage", "truncated"],
+        "properties": {
+          "monitor_id": {"type": "integer", "format": "int64", "minimum": 1},
+          "as_of": {"type": "string", "format": "date-time"},
+          "window": {
+            "type": "object", "additionalProperties": false, "required": ["from", "to"],
+            "properties": {"from": {"type": "string", "format": "date-time"}, "to": {"type": "string", "format": "date-time"}}
+          },
+          "scope": {"type": "string", "enum": ["local", "overall"]},
+          "current": {
+            "type": "object", "additionalProperties": false, "required": ["paused", "maintenance_active", "open_alert"],
+            "properties": {
+              "paused": {"type": "boolean"},
+              "maintenance_active": {"type": ["boolean", "null"]},
+              "open_alert": {"type": ["boolean", "null"], "description": "Current local alert; null for overall scope or unavailable data."}
+            }
+          },
+          "observations": {
+            "type": "array", "maxItems": 100,
+            "items": {
+              "type": "object", "additionalProperties": false, "required": ["time", "status"],
+              "properties": {
+                "time": {"type": "string", "format": "date-time"},
+                "end": {"type": "string", "format": "date-time", "description": "Exclusive interval end for overall scope only."},
+                "status": {"type": "string", "enum": ["up", "down", "pending", "maintenance", "unknown"]},
+                "ping_ms": {"type": "integer", "minimum": 1, "description": "Measured local latency only."}
+              }
+            }
+          },
+          "coverage": {
+            "type": "object", "additionalProperties": false, "required": ["complete", "gaps"],
+            "properties": {
+              "complete": {"type": "boolean"},
+              "gaps": {"type": "array", "items": {"type": "string", "enum": ["no_local_observations", "policy_history_incomplete", "alerts_unavailable", "overall_alerts_unavailable", "maintenance_unavailable"]}}
+            }
+          },
+          "truncated": {"type": "boolean"}
+        }
+      }
+    }
+  }
+}

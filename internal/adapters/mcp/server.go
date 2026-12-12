@@ -25,12 +25,13 @@ type principalKey struct{}
 
 // Reads contains the application services used by read tools.
 type Reads struct {
-	Access     *services.AccessService
-	Monitors   *services.MonitorService
-	Heartbeats *services.HeartbeatService
-	Stats      *services.MonitorStatsService
-	Regional   *services.MonitorRegionalService
-	Alerts     *services.AlertService
+	Investigation *services.InvestigationService
+	Access        *services.AccessService
+	Monitors      *services.MonitorService
+	Heartbeats    *services.HeartbeatService
+	Stats         *services.MonitorStatsService
+	Regional      *services.MonitorRegionalService
+	Alerts        *services.AlertService
 	CatalogReads
 }
 
@@ -99,21 +100,22 @@ var errDenied = errors.New("permission denied")
 var errHidden = errors.New("resource not found")
 
 // readTool keeps domain objects, raw storage errors and implementation details off the wire.
-func readTool[T any](s *sdk.Server, name, description string, run func(context.Context, T) (any, error)) {
+func readTool[T, Out any](s *sdk.Server, name, description string, run func(context.Context, T) (Out, error)) {
 	sdk.AddTool(s, &sdk.Tool{Name: name, Description: description, Annotations: &sdk.ToolAnnotations{ReadOnlyHint: true, DestructiveHint: new(false), OpenWorldHint: new(false)}},
-		func(ctx context.Context, _ *sdk.CallToolRequest, args T) (*sdk.CallToolResult, any, error) {
+		func(ctx context.Context, _ *sdk.CallToolRequest, args T) (*sdk.CallToolResult, Out, error) {
+			var zero Out
 			value, err := run(services.WithLiveAccess(ctx), args)
 			switch {
 			case err == nil:
 				return nil, value, nil
 			case errors.Is(err, errDenied):
-				return nil, nil, errDenied
+				return nil, zero, errDenied
 			case errors.Is(err, errInvalid), errors.Is(err, domain.ErrValidation):
-				return nil, nil, errInvalid
+				return nil, zero, errInvalid
 			case errors.Is(err, errHidden), errors.Is(err, ports.ErrNotFound):
-				return nil, nil, errHidden
+				return nil, zero, errHidden
 			default:
-				return nil, nil, errors.New("read unavailable")
+				return nil, zero, errors.New("read unavailable")
 			}
 		})
 }

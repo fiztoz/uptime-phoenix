@@ -34,11 +34,17 @@ func (s *MonitorRegionalService) RecentOverallIntervals(ctx context.Context, use
 	if err != nil {
 		return nil, false, err
 	}
+	return s.health.recentPolicyIntervals(ctx, id, set, from.UTC(), to.UTC(), limit)
+}
+
+// recentPolicyIntervals selects the evidence stream using the same assignment
+// snapshot as the caller. Missing policy evidence never falls back to local rows.
+func (s *MonitorHealthService) recentPolicyIntervals(ctx context.Context, id int64, set *domain.MonitorProbeAssignments, from, to time.Time, limit int) ([]domain.MonitorHealthInterval, bool, error) {
 	for _, member := range set.Assignments {
 		if member.ProbeID == domain.LocalProbeID {
 			continue
 		}
-		reader, ok := s.health.projections.(ports.RecentPolicyHistoryReader)
+		reader, ok := s.projections.(ports.RecentPolicyHistoryReader)
 		if !ok {
 			return nil, false, domain.ErrInternal
 		}

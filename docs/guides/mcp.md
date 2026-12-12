@@ -26,6 +26,7 @@ your personal configuration and revoke it in Phoenix when you remove access.
 | `phoenix_get_monitor` | Settings, redacted configuration and standard monitor statistics |
 | `phoenix_monitor_heartbeats` | Up to 500 newest checks since an RFC3339 instant within 30 days. The default window is 24 hours. Multi-probe monitors return retained policy intervals. |
 | `phoenix_monitor_stats` | Current latency, mean positive ping over 24 hours, uptime over 24 hours and 30 days, and available TLS expiry |
+| `phoenix_investigate_monitor` | Up to 100 recent observations for one visible monitor, with live pause, maintenance and alert context. [REST equivalent](#investigate-one-monitor). |
 | `phoenix_list_alerts` | Open, firing, acknowledged or resolved alerts for visible monitors |
 | `phoenix_list_incidents` | Installation-wide status page incidents, available to administrators |
 | `phoenix_list_maintenance` | Visible schedules, optionally active now or upcoming within 168 hours |
@@ -33,6 +34,37 @@ your personal configuration and revoke it in Phoenix when you remove access.
 
 Use `phoenix_whoami` to check the grants attached to a connection. Extension
 gateway access also needs an appropriate `ext:` scope on an API key.
+
+## Investigate one monitor
+
+Call `phoenix_investigate_monitor` with `{"monitor_id":42}` or specify RFC3339
+`from` and `to` instants. For example, to inspect just one hour:
+
+```json
+{"monitor_id":42,"from":"2026-12-10T02:00:00Z","to":"2026-12-10T03:00:00Z"}
+```
+
+The equivalent [REST operation](../reference/automation-v1.openapi.json) is
+`GET /api/automation/v1/monitors/42/investigation?from=2026-12-10T02:00:00Z&to=2026-12-10T03:00:00Z`.
+Use a session or a `read` key for REST, not an MCP-only key. Hidden and missing
+monitors both return `404`. Neither surface runs a new check. No raw target,
+checker message, credentials, probe ID or maintenance title is returned.
+
+- `window` includes `from` and excludes `to`. The end defaults to now and cannot
+  be in the future. The start defaults to 24 hours before the end; maximum span
+  is 30 days. Output times are UTC. Shorten the window if `truncated` is true.
+- `observations` are newest first. `scope: local` reports recorded checks and
+  positive measured `ping_ms` where present. `scope: overall` reports retained
+  policy intervals with exclusive `end` and no latency. Never interpret an
+  empty array, `unknown`, or a gap as either healthy or down.
+- `current` describes **now**, not the historical window. `paused` means checks
+  are stopped; `maintenance_active` means alert suppression is active. `open_alert`
+  covers a firing or acknowledged local alert. Overall alert aggregation is not
+  available here: multi-probe results return `null`, not `false`, for that field.
+- `coverage.gaps` names known missing evidence or unavailable context. A failed
+  optional lookup yields `null` and a gap. `complete` means no such gaps were
+  detected, not that every expected sample arrived. `truncated` is independent.
+  Failure of the required history read returns an error instead of an empty success.
 
 ## Change Phoenix from MCP
 
