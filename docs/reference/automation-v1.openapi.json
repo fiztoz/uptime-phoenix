@@ -2,6 +2,21 @@
   "openapi": "3.1.0",
   "info": {"title": "Phoenix automation reads", "version": "1.0.0"},
   "paths": {
+    "/api/automation/v1/monitors/compare": {
+      "post": {
+        "operationId": "compareMonitors",
+        "summary": "Compare two or three explicitly selected visible monitors",
+        "security": [{"session": []}, {"readKey": []}],
+        "requestBody": {"required": true, "content": {"application/json": {"schema": {"type": "object", "additionalProperties": false, "required": ["monitor_ids"], "properties": {"monitor_ids": {"type": "array", "minItems": 2, "maxItems": 3, "items": {"type": "integer", "minimum": 1}}, "from": {"type": "string", "format": "date-time"}, "to": {"type": "string", "format": "date-time"}}}}}},
+        "responses": {
+          "200": {"description": "Safe comparison", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/MonitorComparison"}}}},
+          "400": {"description": "Invalid selection or window"},
+          "401": {"description": "Missing or invalid credential"},
+          "404": {"description": "Any requested monitor is missing or hidden"},
+          "503": {"description": "Required source unavailable"}
+        }
+      }
+    },
     "/api/automation/v1/monitors/{id}/investigation": {
       "get": {
         "operationId": "investigateMonitor",
@@ -30,6 +45,15 @@
       "readKey": {"type": "apiKey", "in": "header", "name": "X-API-Key", "description": "Phoenix API key with read scope"}
     },
     "schemas": {
+      "MonitorComparison": {
+        "type": "object", "additionalProperties": false,
+        "required": ["as_of", "window", "monitors"],
+        "properties": {
+          "as_of": {"type": "string", "format": "date-time"},
+          "window": {"type": "object", "additionalProperties": false, "required": ["from", "to"], "properties": {"from": {"type": "string", "format": "date-time"}, "to": {"type": "string", "format": "date-time"}}},
+          "monitors": {"type": "array", "minItems": 2, "maxItems": 3, "items": {"type": "object", "additionalProperties": false, "required": ["monitor_id", "scope", "paused", "maintenance_active", "open_alert", "observations", "coverage_complete", "truncated"], "properties": {"monitor_id": {"type": "integer", "minimum": 1}, "scope": {"type": "string", "enum": ["local", "overall"]}, "paused": {"type": "boolean"}, "maintenance_active": {"type": ["boolean", "null"]}, "open_alert": {"type": ["boolean", "null"]}, "observations": {"type": "integer", "minimum": 0}, "coverage_complete": {"type": "boolean"}, "truncated": {"type": "boolean"}}}}
+        }
+      },
       "Investigation": {
         "type": "object",
         "additionalProperties": false,

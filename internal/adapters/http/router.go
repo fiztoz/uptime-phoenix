@@ -218,6 +218,7 @@ func NewRouter(
 	readAuth := middleware.SessionOrAPIKey(authSvc, apiKeyRepo, "read")
 	if opts.Investigation != nil && authSvc != nil {
 		e.GET("/api/automation/v1/monitors/:id/investigation", handlers.InvestigateMonitor(opts.Investigation), readAuth)
+		e.POST("/api/automation/v1/monitors/compare", handlers.CompareMonitors(opts.Investigation), readAuth)
 	}
 	if opts.MCP != nil && authSvc != nil {
 		e.POST("/api/mcp", opts.MCP, middleware.SessionOrAPIKey(authSvc, apiKeyRepo, "mcp"))
