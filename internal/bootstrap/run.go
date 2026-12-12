@@ -864,10 +864,19 @@ func Run(cfg Config) error {
 		defer func() { _ = installOperations.Close(context.Background()) }()
 	}
 	investigation := services.NewInvestigationService(healthSvc, heartbeatSvc, repos.alert, maintenanceSvc)
+	var summaries ports.MonitorSummaryReader
+	switch cfg.DBEngine {
+	case "mariadb":
+		summaries = mariadbrepo.NewMonitorRepo(db)
+	default:
+		summaries = sqliterepo.NewMonitorRepo(db)
+	}
+	healthSummary := services.NewHealthSummaryService(accessSvc, summaries)
 	httpOpts := httppkg.RouterOptions{
 		Investigation: investigation,
+		HealthSummary: healthSummary,
 		MCP: phoenixmcp.NewHandler(&phoenixmcp.Reads{
-			Investigation: investigation, Access: accessSvc, Monitors: monitorSvc,
+			Investigation: investigation, HealthSummary: healthSummary, Access: accessSvc, Monitors: monitorSvc,
 			Heartbeats: heartbeatSvc, Stats: monitorStatsSvc, Regional: regionalSvc, Alerts: alertSvc,
 			CatalogReads: phoenixmcp.CatalogReads{
 				Auth: authSvc, Incidents: statusPageSvc, Maintenance: maintenanceSvc, Extensions: extensionHandlers,

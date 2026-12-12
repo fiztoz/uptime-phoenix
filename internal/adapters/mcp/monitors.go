@@ -90,9 +90,17 @@ func (r *Reads) checkMonitor(ctx context.Context, userID, id int64) error {
 	return err
 }
 func registerMonitors(s *sdk.Server, r *Reads, p principal) {
+	if r.HealthSummary != nil {
+		readTool(s, "phoenix_get_health_summary", "Count visible monitors by current health. Paused is separate from recorded status, and unknown is not up. This is not a page of monitor names.", func(ctx context.Context, _ struct{}) (*services.HealthSummary, error) {
+			return r.HealthSummary.Summarize(ctx, p.UserID, time.Now())
+		})
+	}
 	if r.Investigation != nil {
 		readTool(s, "phoenix_investigate_monitor", "Read current pause, maintenance and alert context alongside up to 100 recent local samples or overall policy intervals, newest first. Missing evidence is not downtime.", func(ctx context.Context, a investigationArgs) (*services.Investigation, error) {
 			return r.Investigation.Investigate(ctx, p.UserID, a.MonitorID, a.From, a.To, time.Now())
+		})
+		readTool(s, "phoenix_get_incident_timeline", "Read up to 100 recent observation, alert, and maintenance boundaries for one visible monitor. Titles and messages are omitted.", func(ctx context.Context, a investigationArgs) (*services.MonitorTimeline, error) {
+			return r.Investigation.Timeline(ctx, p.UserID, a.MonitorID, a.From, a.To, time.Now())
 		})
 		readTool(s, "phoenix_compare_monitors", "Compare two or three explicitly selected visible monitors. A hidden monitor fails the entire comparison.", func(ctx context.Context, a comparisonArgs) (*services.MonitorComparison, error) {
 			return r.Investigation.Compare(ctx, p.UserID, a.MonitorIDs, a.From, a.To, time.Now())

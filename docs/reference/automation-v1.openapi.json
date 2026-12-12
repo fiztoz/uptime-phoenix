@@ -17,6 +17,38 @@
         }
       }
     },
+    "/api/automation/v1/health/summary": {
+      "get": {
+        "operationId": "healthSummary",
+        "summary": "Count visible monitors by current health",
+        "security": [{"session": []}, {"readKey": []}],
+        "responses": {
+          "200": {"description": "Current visible fleet", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/HealthSummary"}}}},
+          "401": {"description": "Missing or invalid credential"},
+          "403": {"description": "API key access disabled"},
+          "503": {"description": "Storage unavailable"}
+        }
+      }
+    },
+    "/api/automation/v1/monitors/{id}/timeline": {
+      "get": {
+        "operationId": "monitorTimeline",
+        "summary": "Read bounded lifecycle events for one visible monitor",
+        "security": [{"session": []}, {"readKey": []}],
+        "parameters": [
+          {"in": "path", "name": "id", "required": true, "schema": {"type": "integer", "format": "int64", "minimum": 1}},
+          {"in": "query", "name": "from", "schema": {"type": "string", "format": "date-time"}},
+          {"in": "query", "name": "to", "schema": {"type": "string", "format": "date-time"}}
+        ],
+        "responses": {
+          "200": {"description": "Bounded timeline", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/MonitorTimeline"}}}},
+          "400": {"description": "Invalid window"},
+          "401": {"description": "Missing or invalid credential"},
+          "404": {"description": "Missing or invisible monitor"},
+          "503": {"description": "Required source unavailable"}
+        }
+      }
+    },
     "/api/automation/v1/monitors/{id}/investigation": {
       "get": {
         "operationId": "investigateMonitor",
@@ -52,6 +84,33 @@
           "as_of": {"type": "string", "format": "date-time"},
           "window": {"type": "object", "additionalProperties": false, "required": ["from", "to"], "properties": {"from": {"type": "string", "format": "date-time"}, "to": {"type": "string", "format": "date-time"}}},
           "monitors": {"type": "array", "minItems": 2, "maxItems": 3, "items": {"type": "object", "additionalProperties": false, "required": ["monitor_id", "scope", "paused", "maintenance_active", "open_alert", "observations", "coverage_complete", "truncated"], "properties": {"monitor_id": {"type": "integer", "minimum": 1}, "scope": {"type": "string", "enum": ["local", "overall"]}, "paused": {"type": "boolean"}, "maintenance_active": {"type": ["boolean", "null"]}, "open_alert": {"type": ["boolean", "null"]}, "observations": {"type": "integer", "minimum": 0}, "coverage_complete": {"type": "boolean"}, "truncated": {"type": "boolean"}}}}
+        }
+      },
+      "HealthSummary": {
+        "type": "object", "additionalProperties": false,
+        "required": ["as_of", "total", "paused", "up", "down", "pending", "maintenance", "unknown"],
+        "properties": {
+          "as_of": {"type": "string", "format": "date-time"},
+          "total": {"type": "integer", "minimum": 0},
+          "paused": {"type": "integer", "minimum": 0},
+          "up": {"type": "integer", "minimum": 0},
+          "down": {"type": "integer", "minimum": 0},
+          "pending": {"type": "integer", "minimum": 0},
+          "maintenance": {"type": "integer", "minimum": 0},
+          "unknown": {"type": "integer", "minimum": 0}
+        }
+      },
+      "MonitorTimeline": {
+        "type": "object", "additionalProperties": false,
+        "required": ["monitor_id", "as_of", "window", "scope", "events", "coverage", "truncated"],
+        "properties": {
+          "monitor_id": {"type": "integer", "format": "int64", "minimum": 1},
+          "as_of": {"type": "string", "format": "date-time"},
+          "window": {"type": "object", "additionalProperties": false, "required": ["from", "to"], "properties": {"from": {"type": "string", "format": "date-time"}, "to": {"type": "string", "format": "date-time"}}},
+          "scope": {"type": "string", "enum": ["local", "overall"]},
+          "events": {"type": "array", "maxItems": 100, "items": {"type": "object", "additionalProperties": false, "required": ["time", "kind"], "properties": {"time": {"type": "string", "format": "date-time"}, "kind": {"type": "string"}, "alert_id": {"type": "integer", "minimum": 1}, "maintenance_id": {"type": "integer", "minimum": 1}}}},
+          "coverage": {"type": "object", "additionalProperties": false, "required": ["complete", "gaps"], "properties": {"complete": {"type": "boolean"}, "gaps": {"type": "array", "items": {"type": "string"}}}},
+          "truncated": {"type": "boolean"}
         }
       },
       "Investigation": {
