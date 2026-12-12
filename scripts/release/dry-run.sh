@@ -343,7 +343,7 @@ if want_stage images && [[ "${SKIP_DOCKER:-0}" != "1" ]]; then
     mv "$lock_tmp" "$base_lock"
     node_base="$(locked_base "$base_lock" NODE_BASE_IMAGE node:22-alpine)"
     alpine_base="$(locked_base "$base_lock" ALPINE_BASE_IMAGE alpine:3.24)"
-    go_base="$(locked_base "$base_lock" GO_BASE_IMAGE golang:1.27.4-alpine)"
+    go_base="$(locked_base "$base_lock" GO_BASE_IMAGE golang:1.27.5-alpine)"
     distroless_base="$(locked_base "$base_lock" DISTROLESS_BASE_IMAGE gcr.io/distroless/static-debian12:nonroot)"
     nginx_base="$(locked_base "$base_lock" NGINX_BASE_IMAGE nginxinc/nginx-unprivileged:1.31-alpine)"
     common_base_args=(

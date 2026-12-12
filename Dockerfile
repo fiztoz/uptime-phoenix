@@ -5,7 +5,7 @@
 ARG USE_PREBUILT_WEB=0
 ARG NODE_BASE_IMAGE=node:22-alpine
 ARG ALPINE_BASE_IMAGE=alpine:3.24
-ARG GO_BASE_IMAGE=golang:1.27.4-alpine
+ARG GO_BASE_IMAGE=golang:1.27.5-alpine
 ARG DISTROLESS_BASE_IMAGE=gcr.io/distroless/static-debian12:nonroot
 
 FROM ${NODE_BASE_IMAGE} AS web-from-source
