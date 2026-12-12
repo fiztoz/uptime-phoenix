@@ -29,7 +29,8 @@ const (
 
 // RouterOptions configures global HTTP middleware (Phase 3 hardening).
 type RouterOptions struct {
-	MCP echo.HandlerFunc
+	MCP           echo.HandlerFunc
+	Investigation *services.InvestigationService
 	// RegionalMonitors is the M5 read surface. A nil handler keeps the routes
 	// registered but unavailable, so staged builds never serve SPA HTML as data.
 	RegionalMonitors *handlers.MonitorRegionalHandlers
@@ -215,6 +216,9 @@ func NewRouter(
 	requireNotifications := middleware.RequireCapability(accessSvc, middleware.CapManageNotifications)
 	requireMaintenance := middleware.RequireCapability(accessSvc, middleware.CapManageMaintenance)
 	readAuth := middleware.SessionOrAPIKey(authSvc, apiKeyRepo, "read")
+	if opts.Investigation != nil && authSvc != nil {
+		e.GET("/api/automation/v1/monitors/:id/investigation", handlers.InvestigateMonitor(opts.Investigation), readAuth)
+	}
 	if opts.MCP != nil && authSvc != nil {
 		e.POST("/api/mcp", opts.MCP, middleware.SessionOrAPIKey(authSvc, apiKeyRepo, "mcp"))
 		// The GET wildcard serves the SPA. Keep unsupported MCP methods on

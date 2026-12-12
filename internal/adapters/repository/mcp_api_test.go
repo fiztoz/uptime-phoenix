@@ -3,8 +3,10 @@ package repository_test
 import (
 	"embed"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -91,9 +93,10 @@ func verifyMCPReadAPI(t *testing.T, engine string) {
 	health := services.NewMonitorHealthService(repos.monitors, f.assignments, f.commits, access)
 	health.SetProjections(f.projections)
 	reads := &phoenixmcp.Reads{Access: access, Monitors: services.NewMonitorService(repos.monitors, nil), Heartbeats: services.NewHeartbeatService(repos.heartbeats, nil), Regional: services.NewMonitorRegionalService(health, f.registry), Stats: services.NewMonitorStatsService(repos.heartbeats, repos.monitors, nil, services.NewAggregateService(repos.heartbeats, repos.monitors, nil)), Alerts: services.NewAlertService(repos.alerts),
-		CatalogReads: phoenixmcp.CatalogReads{Auth: authSvc, Incidents: services.NewStatusPageService(repos.statusPages, incidents, nil, repos.statusPageMonitors, repos.monitors, repos.heartbeats, nil), Maintenance: services.NewMaintenanceService(repos.maintenance, nil, scheduler.NewCronEvaluator()), Extensions: ext}}
+		CatalogReads: phoenixmcp.CatalogReads{Auth: authSvc, Incidents: services.NewStatusPageService(repos.statusPages, incidents, nil, repos.statusPageMonitors, repos.monitors, repos.heartbeats, nil), Maintenance: services.NewMaintenanceService(repos.maintenance, repos.maintenanceLinks, scheduler.NewCronEvaluator()), Extensions: ext}}
+	reads.Investigation = services.NewInvestigationService(health, reads.Heartbeats, repos.alerts, reads.Maintenance)
 	router := httppkg.NewRouter(handlers.NewHealthHandlers(func() bool { return true }), handlers.NewAuthHandlers(authSvc), nil, nil, nil,
-		nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, ext, authSvc, access, keys, nil, embed.FS{}, httppkg.RouterOptions{MCP: phoenixmcp.NewHandler(reads)}, nil, "")
+		nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, ext, authSvc, access, keys, nil, embed.FS{}, httppkg.RouterOptions{MCP: phoenixmcp.NewHandler(reads), Investigation: reads.Investigation}, nil, "")
 	ts := httptest.NewServer(router)
 	defer ts.Close()
 	mint := func(id int64, scope string) string {
@@ -116,7 +119,7 @@ func verifyMCPReadAPI(t *testing.T, engine string) {
 		c := sdk.NewClient(&sdk.Implementation{Name: "mcp-integration", Version: "1"}, nil)
 		return c.Connect(ctx, &sdk.StreamableClientTransport{Endpoint: ts.URL + "/api/mcp", MaxRetries: -1, HTTPClient: &http.Client{Transport: mcpKeyTransport(credential)}}, nil)
 	}
-	want := []string{"phoenix_whoami", "phoenix_list_monitors", "phoenix_get_monitor", "phoenix_monitor_heartbeats", "phoenix_monitor_stats", "phoenix_list_alerts", "phoenix_list_incidents", "phoenix_list_maintenance", "phoenix_list_extensions"}
+	want := []string{"phoenix_investigate_monitor", "phoenix_whoami", "phoenix_list_monitors", "phoenix_get_monitor", "phoenix_monitor_heartbeats", "phoenix_monitor_stats", "phoenix_list_alerts", "phoenix_list_incidents", "phoenix_list_maintenance", "phoenix_list_extensions"}
 	// The C2 admin tools are registered only for an admin-owned key holding the
 	// full mcp scope; mcp:read and ordinary accounts stay read-only.
 	adminTools := []string{"phoenix_ack_alert", "phoenix_pause_monitor", "phoenix_resume_monitor", "phoenix_create_maintenance", "phoenix_set_extension_access"}
@@ -141,6 +144,9 @@ func verifyMCPReadAPI(t *testing.T, engine string) {
 		names := make([]string, 0, len(list.Tools))
 		for _, tool := range list.Tools {
 			names = append(names, tool.Name)
+			if tool.Name == "phoenix_investigate_monitor" {
+				verifyInvestigationContract(t, tool.InputSchema, tool.OutputSchema)
+			}
 			if slices.Contains(adminTools, tool.Name) {
 				if !wantAdmin {
 					t.Fatal("admin tool on read credential", tool.Name)
@@ -187,6 +193,59 @@ func verifyMCPReadAPI(t *testing.T, engine string) {
 			t.Fatal(err)
 		}
 		return string(data)
+	}
+	verifyAutomationAccess(t, router, authSvc, admin.ID, user.ID, fmt.Sprintf("/api/automation/v1/monitors/%d/investigation", visible.ID))
+	readKey := mint(user.ID, "read")
+	investigate := func(credential string, id int64, query string, code int) string {
+		t.Helper()
+		req := httptest.NewRequest(http.MethodGet, fmt.Sprintf("/api/automation/v1/monitors/%d/investigation%s", id, query), nil)
+		req.Header.Set("Authorization", credential)
+		w := httptest.NewRecorder()
+		router.ServeHTTP(w, req)
+		if w.Code != code || (code == 200 && w.Header().Get("Cache-Control") != "no-store") {
+			t.Fatalf("investigation: status=%d cache=%q", w.Code, w.Header().Get("Cache-Control"))
+		}
+		return w.Body.String()
+	}
+	session, err := authSvc.Login(ctx, admin.Username, "SafePassword1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	open("Bearer "+session, false)
+	investigate("Bearer "+session, visible.ID, "", 200)
+	investigate(key, visible.ID, "", 401)
+	investigate(readKey, visible.ID, "?from=invalid", 400)
+	investigate(readKey, visible.ID, "?to=&to=invalid", 400)
+	if investigate(readKey, hidden.ID, "", 404) != investigate(readKey, hidden.ID+9999, "", 404) {
+		t.Fatal("hidden monitor disclosed")
+	}
+	call(c, "investigate_monitor", map[string]any{"monitor_id": hidden.ID}, true)
+	call(c, "investigate_monitor", map[string]any{"monitor_id": visible.ID, "from": "invalid"}, true)
+	from, to := at.Format(time.RFC3339), at.Add(2*time.Second).Format(time.RFC3339)
+	compare := func() services.Investigation {
+		t.Helper()
+		viaREST := investigate(readKey, visible.ID, "?from="+from+"&to="+to, 200)
+		viaMCP := call(c, "investigate_monitor", map[string]any{"monitor_id": visible.ID, "from": from, "to": to}, false)
+		var a, b services.Investigation
+		for _, pair := range []struct {
+			raw string
+			out *services.Investigation
+		}{{viaREST, &a}, {viaMCP, &b}} {
+			decoder := json.NewDecoder(strings.NewReader(pair.raw))
+			decoder.DisallowUnknownFields()
+			if err := decoder.Decode(pair.out); err != nil || pair.out.AsOf.IsZero() || pair.out.MonitorID != visible.ID {
+				t.Fatalf("invalid investigation view: %v", err)
+			}
+		}
+		a.AsOf = b.AsOf // requests have distinct clocks
+		if !reflect.DeepEqual(a, b) {
+			t.Fatalf("REST and MCP evidence differ: %+v vs %+v", a, b)
+		}
+		return a
+	}
+	local := compare()
+	if local.Scope != "local" || local.Current.Paused || local.Current.OpenAlert == nil || !*local.Current.OpenAlert || !local.Coverage.Complete || len(local.Observations) != 2 || local.Observations[0].Status != "maintenance" || local.Observations[1].Status != "up" {
+		t.Fatalf("expected local checks on [from,to) and an open alert: %+v", local)
 	}
 	call(c, "whoami", map[string]any{}, false)
 	call(c, "list_extensions", map[string]any{}, false)
@@ -281,6 +340,10 @@ func verifyMCPReadAPI(t *testing.T, engine string) {
 	if err := f.projections.ReplaceHealthHistory(ctx, visible.ID, start, end, []domain.MonitorHealthInterval{{From: start, To: end, Status: domain.StatusUnknown, Policy: domain.HealthPolicyAnyDown, PolicyRevision: 1, Reason: "No remote evidence"}}); err != nil {
 		t.Fatal(err)
 	}
+	policy := compare()
+	if policy.Scope != "overall" || policy.Current.OpenAlert != nil || policy.Coverage.Complete || len(policy.Observations) != 1 || policy.Observations[0].Status != "unknown" || policy.Observations[0].Ping != nil || policy.Observations[0].End == nil || !policy.Observations[0].End.Equal(at.Add(2*time.Second)) {
+		t.Fatalf("expected clipped policy evidence without local data: %+v", policy)
+	}
 	out = call(c, "monitor_heartbeats", args, false)
 	if !strings.Contains(out, `"scope":"overall"`) || !strings.Contains(out, `"status":"unknown"`) || strings.Contains(out, "ping_ms") {
 		t.Fatal("policy stream confused with local checks", out)
@@ -289,4 +352,6 @@ func verifyMCPReadAPI(t *testing.T, engine string) {
 		t.Fatal(err)
 	}
 	call(c, "get_monitor", args, true)
+	call(c, "investigate_monitor", args, true)
+	investigate(readKey, visible.ID, "", 404)
 }

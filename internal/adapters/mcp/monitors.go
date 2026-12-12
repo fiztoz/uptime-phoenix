@@ -23,6 +23,12 @@ type listMonitorsArgs struct {
 type monitorArgs struct {
 	MonitorID int64 `json:"monitor_id"`
 }
+type investigationArgs struct {
+	MonitorID int64  `json:"monitor_id"`
+	From      string `json:"from,omitempty" jsonschema:"Inclusive RFC3339 start; defaults to 24 hours before to. Maximum span 30 days."`
+	To        string `json:"to,omitempty" jsonschema:"Exclusive RFC3339 end; defaults to now. Cannot be in the future."`
+}
+
 type heartbeatArgs struct {
 	MonitorID int64  `json:"monitor_id"`
 	Since     string `json:"since,omitempty" jsonschema:"RFC3339 timestamp up to 30 days ago, default 24 hours ago"`
@@ -78,6 +84,11 @@ func (r *Reads) checkMonitor(ctx context.Context, userID, id int64) error {
 	return err
 }
 func registerMonitors(s *sdk.Server, r *Reads, p principal) {
+	if r.Investigation != nil {
+		readTool(s, "phoenix_investigate_monitor", "Read current pause, maintenance and alert context alongside up to 100 recent local samples or overall policy intervals, newest first. Missing evidence is not downtime.", func(ctx context.Context, a investigationArgs) (*services.Investigation, error) {
+			return r.Investigation.Investigate(ctx, p.UserID, a.MonitorID, a.From, a.To, time.Now())
+		})
+	}
 	readTool(s, "phoenix_list_monitors", "List visible monitors and last recorded health. Filters apply before the limit.", func(ctx context.Context, a listMonitorsArgs) (any, error) {
 		limit, err := limitPage(a.Limit, 100)
 		if err != nil || len(a.Query) > 256 || len(a.Tag) > 255 || len(a.Type) > 64 || a.GroupID != nil && *a.GroupID <= 0 {

@@ -63,11 +63,11 @@ Administrators manage keys for the installation in **Settings → API Keys**. To
 
 | Scope | Access |
 |---|---|
-| `read` | Reads monitors, groups, heartbeat history, stats, alerts, maintenance, insights and extension discovery within the owner's permissions. The installation-wide incident list retains its admin gate. |
+| `read` | Reads monitors, groups, heartbeat history, stats, [investigations](mcp.md#investigate-one-monitor), alerts, maintenance, insights and extension discovery within the owner's permissions. The installation-wide incident list retains its admin gate. |
 | `write` | Existing admin automation endpoints for user management, config-as-code and probe operations. |
 | `metrics` | Authenticates an administrative key to the Prometheus `/metrics` endpoint. |
 | `ext:<id>`, `ext:<id>:read`, `ext:*` | Call registered extension APIs through Phoenix. The read suffix caps the key's grant. The wildcard is administrative. |
-| `mcp`, `mcp:read` | Scopes reserved for Phoenix MCP. |
+| `mcp`, `mcp:read` | [Phoenix MCP](mcp.md) only. Prefer `mcp:read` for read-only clients; full `mcp` on an administrator account also exposes five mutation tools. |
 
 Keys default to `read` when no scopes are specified. A delegated user can request `read`, the MCP scopes and concrete scopes for deployed extensions on which they hold at least `read`. Removing their key capability disables their keys on the next request. Changing an extension grant changes its effective access immediately. Existing Prometheus users should ensure their key includes `metrics` before upgrading.
 

@@ -1,0 +1,50 @@
+package handlers
+
+import (
+	"errors"
+	"net/http"
+	"net/url"
+	"strconv"
+	"time"
+
+	"github.com/labstack/echo/v4"
+
+	"github.com/fiztoz/uptime-phoenix/internal/core/domain"
+	"github.com/fiztoz/uptime-phoenix/internal/core/ports"
+	"github.com/fiztoz/uptime-phoenix/internal/core/services"
+)
+
+// InvestigateMonitor serves a single authenticated, read-only evidence window.
+func InvestigateMonitor(svc *services.InvestigationService) echo.HandlerFunc {
+	return func(c echo.Context) error {
+		c.Response().Header().Set("Cache-Control", "no-store")
+		userID, ok := userIDFromContext(c)
+		if !ok {
+			return unauthenticated(c)
+		}
+		id, err := strconv.ParseInt(c.Param("id"), 10, 64)
+		if err != nil || id < 1 {
+			return badRequest(c, "invalid_argument")
+		}
+		q, err := url.ParseQuery(c.Request().URL.RawQuery)
+		if err != nil {
+			return badRequest(c, "invalid_argument")
+		}
+		for name, values := range q {
+			if (name != "from" && name != "to") || len(values) != 1 || values[0] == "" {
+				return badRequest(c, "invalid_argument")
+			}
+		}
+		result, err := svc.Investigate(c.Request().Context(), userID, id, q.Get("from"), q.Get("to"), time.Now())
+		switch {
+		case errors.Is(err, domain.ErrValidation):
+			return badRequest(c, "invalid_argument")
+		case errors.Is(err, ports.ErrNotFound):
+			return c.JSON(http.StatusNotFound, errorBody("not_found"))
+		case err != nil:
+			return c.JSON(http.StatusServiceUnavailable, errorBody("source_unavailable"))
+		default:
+			return c.JSON(http.StatusOK, result)
+		}
+	}
+}

@@ -1,0 +1,172 @@
+package services
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"strings"
+	"time"
+
+	"github.com/fiztoz/uptime-phoenix/internal/core/domain"
+	"github.com/fiztoz/uptime-phoenix/internal/core/ports"
+)
+
+const investigationLimit = 100
+
+// Investigation is a safe projection for automation clients. Current describes
+// the live monitor, not the end of a historical observation window.
+type Investigation struct {
+	MonitorID int64     `json:"monitor_id"`
+	AsOf      time.Time `json:"as_of"`
+	Window    struct {
+		From time.Time `json:"from"`
+		To   time.Time `json:"to"`
+	} `json:"window"`
+	Scope   string `json:"scope"`
+	Current struct {
+		Paused            bool  `json:"paused"`
+		MaintenanceActive *bool `json:"maintenance_active"`
+		OpenAlert         *bool `json:"open_alert"`
+	} `json:"current"`
+	Observations []InvestigationObservation `json:"observations"`
+	Coverage     struct {
+		Complete bool     `json:"complete"`
+		Gaps     []string `json:"gaps"`
+	} `json:"coverage"`
+	Truncated bool `json:"truncated"`
+}
+
+// InvestigationObservation is either a local sample or a policy interval.
+// Never include message text, check configuration or regional identifiers.
+type InvestigationObservation struct {
+	Time   time.Time  `json:"time"`
+	Status string     `json:"status"`
+	End    *time.Time `json:"end,omitempty"`
+	Ping   *int       `json:"ping_ms,omitempty"`
+}
+
+// InvestigationService combines existing monitor reads without executing checks.
+type InvestigationService struct {
+	health      *MonitorHealthService
+	heartbeats  ports.HeartbeatRecentReader
+	alerts      ports.AlertRepository
+	maintenance maintenanceChecker
+}
+
+// NewInvestigationService shares the policy selection and access rules used by monitor health.
+func NewInvestigationService(health *MonitorHealthService, heartbeats ports.HeartbeatRecentReader, alerts ports.AlertRepository, maintenance maintenanceChecker) *InvestigationService {
+	return &InvestigationService{health: health, heartbeats: heartbeats, alerts: alerts, maintenance: maintenance}
+}
+
+// Investigate returns at most 100 observations newest first on [from,to).
+// The explicit clock anchors defaults and prevents transport-dependent windows.
+func (s *InvestigationService) Investigate(ctx context.Context, userID, id int64, from, to string, now time.Time) (*Investigation, error) {
+	now = now.UTC()
+	start, end, err := investigationWindow(from, to, now)
+	if err != nil || id < 1 {
+		return nil, domain.ErrValidation
+	}
+	ctx = WithLiveAccess(ctx)
+	if err := s.health.denyIfHidden(ctx, userID, id); err != nil {
+		return nil, err
+	}
+	monitor, set, err := s.health.loadMonitorAssignments(ctx, id)
+	if err != nil {
+		return nil, err
+	}
+	out := &Investigation{MonitorID: id, AsOf: now, Observations: []InvestigationObservation{}}
+	out.Window.From, out.Window.To = start, end
+	out.Current.Paused = !monitor.Active
+	out.Coverage.Gaps = []string{}
+	intervals, overall, err := s.health.recentPolicyIntervals(ctx, id, set, start, end, investigationLimit+1)
+	if err != nil {
+		return nil, fmt.Errorf("reading policy observations: %w", err)
+	}
+	if overall {
+		out.Scope = "overall"
+		out.addIntervals(intervals)
+		// The unbound alert store only describes the local assignment. A false
+		// result would wrongly imply there are no remote or aggregate alerts.
+		out.Coverage.Gaps = append(out.Coverage.Gaps, "overall_alerts_unavailable")
+	} else {
+		out.Scope = "local"
+		// The existing recent-reader port has an inclusive upper bound.
+		rows, err := s.heartbeats.ListRecentByMonitor(ctx, id, start, end.Add(-time.Nanosecond), investigationLimit+1)
+		if err != nil {
+			return nil, fmt.Errorf("reading local observations: %w", err)
+		}
+		for _, row := range rows {
+			if row.Time.Before(start) || !row.Time.Before(end) {
+				continue
+			}
+			if len(out.Observations) == investigationLimit {
+				out.Truncated = true
+				break
+			}
+			obs := InvestigationObservation{Time: row.Time.UTC(), Status: strings.ToLower(row.Status.String())}
+			if row.Ping > 0 {
+				obs.Ping = new(row.Ping)
+			}
+			out.Observations = append(out.Observations, obs)
+		}
+		if len(out.Observations) == 0 {
+			out.Coverage.Gaps = append(out.Coverage.Gaps, "no_local_observations")
+		}
+		_, err = s.alerts.GetOpenByMonitorID(ctx, id)
+		if err == nil || errors.Is(err, ports.ErrNotFound) {
+			out.Current.OpenAlert = new(err == nil)
+		} else {
+			out.Coverage.Gaps = append(out.Coverage.Gaps, "alerts_unavailable")
+		}
+	}
+	if active, err := s.maintenance.IsActive(ctx, id); err == nil {
+		out.Current.MaintenanceActive = &active
+	} else {
+		out.Coverage.Gaps = append(out.Coverage.Gaps, "maintenance_unavailable")
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	out.Coverage.Complete = len(out.Coverage.Gaps) == 0
+	return out, nil
+}
+
+func (out *Investigation) addIntervals(intervals []domain.MonitorHealthInterval) {
+	out.Truncated = len(intervals) > investigationLimit
+	if out.Truncated {
+		intervals = intervals[:investigationLimit]
+	}
+	cursor := out.Window.To
+	missing := false
+	for _, iv := range intervals {
+		if iv.To.Before(cursor) || iv.Status == domain.StatusUnknown {
+			missing = true
+		}
+		cursor = iv.From
+		out.Observations = append(out.Observations, InvestigationObservation{
+			Time: iv.From.UTC(), End: new(iv.To.UTC()), Status: strings.ToLower(iv.Status.String()),
+		})
+	}
+	if missing || (!out.Truncated && cursor.After(out.Window.From)) {
+		out.Coverage.Gaps = append(out.Coverage.Gaps, "policy_history_incomplete")
+	}
+}
+
+func investigationWindow(from, to string, now time.Time) (time.Time, time.Time, error) {
+	end := now
+	var err error
+	if to != "" {
+		end, err = time.Parse(time.RFC3339Nano, to)
+		if err != nil || end.After(now) {
+			return time.Time{}, time.Time{}, domain.ErrValidation
+		}
+	}
+	start := end.Add(-24 * time.Hour)
+	if from != "" {
+		start, err = time.Parse(time.RFC3339Nano, from)
+	}
+	if err != nil || !start.Before(end) || end.Sub(start) > 30*24*time.Hour || start.UTC().Year() < 1 {
+		return time.Time{}, time.Time{}, domain.ErrValidation
+	}
+	return start.UTC(), end.UTC(), nil
+}

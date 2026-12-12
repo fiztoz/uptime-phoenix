@@ -863,8 +863,16 @@ func Run(cfg Config) error {
 		// journal writes before the database is closed.
 		defer func() { _ = installOperations.Close(context.Background()) }()
 	}
+	investigation := services.NewInvestigationService(healthSvc, heartbeatSvc, repos.alert, maintenanceSvc)
 	httpOpts := httppkg.RouterOptions{
-		MCP:                 phoenixmcp.NewHandler(&phoenixmcp.Reads{Access: accessSvc, Monitors: monitorSvc, Heartbeats: heartbeatSvc, Stats: monitorStatsSvc, Regional: regionalSvc, Alerts: alertSvc, CatalogReads: phoenixmcp.CatalogReads{Auth: authSvc, Incidents: statusPageSvc, Maintenance: maintenanceSvc, Extensions: extensionHandlers}}),
+		Investigation: investigation,
+		MCP: phoenixmcp.NewHandler(&phoenixmcp.Reads{
+			Investigation: investigation, Access: accessSvc, Monitors: monitorSvc,
+			Heartbeats: heartbeatSvc, Stats: monitorStatsSvc, Regional: regionalSvc, Alerts: alertSvc,
+			CatalogReads: phoenixmcp.CatalogReads{
+				Auth: authSvc, Incidents: statusPageSvc, Maintenance: maintenanceSvc, Extensions: extensionHandlers,
+			},
+		}),
 		RegionalMonitors:    regionalHandlers,
 		ProbeFleet:          handlers.NewProbeFleetHandlers(fleetSvc, cfg.ProbesEnabled),
 		ProbeAdmin:          handlers.NewProbeAdminHandlers(adminSvc, fleetSvc, cfg.ProbesEnabled),
