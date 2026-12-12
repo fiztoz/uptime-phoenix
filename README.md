@@ -71,7 +71,7 @@ docker compose -f docker-compose.yml -f docker-compose.dev.yml up
 > deployment, use strong unique values for `JWT_SECRET` and the database passwords,
 > and do not publish MariaDB (`3306`) beyond localhost.
 
-Without Docker (Go 1.27.4, as in `go.mod`, and Bun required — SQLite, embedded UI, zero external
+Without Docker (Go 1.27.5, as in `go.mod`, and Bun required — SQLite, embedded UI, zero external
 dependencies):
 
 ```bash
@@ -81,7 +81,7 @@ make run
 
 ## Development
 
-Prerequisites: Go 1.27.4 (per `go.mod`) and Bun 1.0+. Bun is the only supported frontend
+Prerequisites: Go 1.27.5 (per `go.mod`) and Bun 1.0+. Bun is the only supported frontend
 toolchain — never npm.
 
 ```bash

@@ -28,6 +28,6 @@ print(value)
 
 resolve NODE_BASE_IMAGE node:22-alpine
 resolve ALPINE_BASE_IMAGE alpine:3.24
-resolve GO_BASE_IMAGE golang:1.27.4-alpine
+resolve GO_BASE_IMAGE golang:1.27.5-alpine
 resolve DISTROLESS_BASE_IMAGE gcr.io/distroless/static-debian12:nonroot
 resolve NGINX_BASE_IMAGE nginxinc/nginx-unprivileged:1.31-alpine

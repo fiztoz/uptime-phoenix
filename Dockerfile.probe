@@ -1,7 +1,7 @@
 # Build the independently deployable remote probe image.
 # Download modules and compile on the native builder to avoid emulated Go
 # runtime failures; the resulting probe remains cross-compiled for the target.
-ARG GO_BASE_IMAGE=golang:1.27.4-alpine
+ARG GO_BASE_IMAGE=golang:1.27.5-alpine
 ARG DISTROLESS_BASE_IMAGE=gcr.io/distroless/static-debian12:nonroot
 FROM --platform=$BUILDPLATFORM ${GO_BASE_IMAGE} AS go-builder
 # Inherit BuildKit's automatic target values; defaults here override --platform.
