@@ -126,7 +126,7 @@ func verifyMCPReadAPI(t *testing.T, engine string) {
 		c := sdk.NewClient(&sdk.Implementation{Name: "mcp-integration", Version: "1"}, nil)
 		return c.Connect(ctx, &sdk.StreamableClientTransport{Endpoint: ts.URL + "/api/mcp", MaxRetries: -1, HTTPClient: &http.Client{Transport: mcpKeyTransport(credential)}}, nil)
 	}
-	want := []string{"phoenix_get_health_summary", "phoenix_investigate_monitor", "phoenix_whoami", "phoenix_list_monitors", "phoenix_get_monitor", "phoenix_monitor_heartbeats", "phoenix_monitor_stats", "phoenix_list_alerts", "phoenix_list_incidents", "phoenix_list_maintenance", "phoenix_list_extensions"}
+	want := []string{"phoenix_get_health_summary", "phoenix_get_incident_timeline", "phoenix_investigate_monitor", "phoenix_whoami", "phoenix_list_monitors", "phoenix_get_monitor", "phoenix_monitor_heartbeats", "phoenix_monitor_stats", "phoenix_list_alerts", "phoenix_list_incidents", "phoenix_list_maintenance", "phoenix_list_extensions"}
 	// The C2 admin tools are registered only for an admin-owned key holding the
 	// full mcp scope; mcp:read and ordinary accounts stay read-only.
 	adminTools := []string{"phoenix_ack_alert", "phoenix_pause_monitor", "phoenix_resume_monitor", "phoenix_create_maintenance", "phoenix_set_extension_access"}

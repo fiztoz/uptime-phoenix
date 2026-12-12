@@ -45,17 +45,23 @@ type InvestigationObservation struct {
 	Ping   *int       `json:"ping_ms,omitempty"`
 }
 
+type maintenanceWindows interface {
+	ListForMonitors(context.Context, []int64) ([]*domain.MaintenanceWindow, error)
+}
+
 // InvestigationService combines existing monitor reads without executing checks.
 type InvestigationService struct {
 	health      *MonitorHealthService
 	heartbeats  ports.HeartbeatRecentReader
 	alerts      ports.AlertRepository
 	maintenance maintenanceChecker
+	windows     maintenanceWindows
 }
 
 // NewInvestigationService shares the policy selection and access rules used by monitor health.
 func NewInvestigationService(health *MonitorHealthService, heartbeats ports.HeartbeatRecentReader, alerts ports.AlertRepository, maintenance maintenanceChecker) *InvestigationService {
-	return &InvestigationService{health: health, heartbeats: heartbeats, alerts: alerts, maintenance: maintenance}
+	windows, _ := maintenance.(maintenanceWindows)
+	return &InvestigationService{health: health, heartbeats: heartbeats, alerts: alerts, maintenance: maintenance, windows: windows}
 }
 
 // Investigate returns at most 100 observations newest first on [from,to).
