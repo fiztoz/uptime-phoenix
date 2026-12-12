@@ -40,6 +40,25 @@ func investigationResult(c echo.Context, result any, err error) error {
 	}
 }
 
+// HealthSummary serves the caller's current visible fleet counts.
+func HealthSummary(svc *services.HealthSummaryService) echo.HandlerFunc {
+	return func(c echo.Context) error {
+		c.Response().Header().Set("Cache-Control", "no-store")
+		userID, ok := userIDFromContext(c)
+		if !ok {
+			return unauthenticated(c)
+		}
+		if c.Request().URL.RawQuery != "" {
+			return badRequest(c, "invalid_argument")
+		}
+		out, err := svc.Summarize(c.Request().Context(), userID, time.Now())
+		if err != nil {
+			return c.JSON(http.StatusServiceUnavailable, errorBody("source_unavailable"))
+		}
+		return c.JSON(http.StatusOK, out)
+	}
+}
+
 // InvestigateMonitor serves a single authenticated, read-only evidence window.
 func InvestigateMonitor(svc *services.InvestigationService) echo.HandlerFunc {
 	return func(c echo.Context) error {

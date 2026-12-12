@@ -84,6 +84,11 @@ func (r *Reads) checkMonitor(ctx context.Context, userID, id int64) error {
 	return err
 }
 func registerMonitors(s *sdk.Server, r *Reads, p principal) {
+	if r.HealthSummary != nil {
+		readTool(s, "phoenix_get_health_summary", "Count visible monitors by current health. Paused is separate from recorded status, and unknown is not up. This is not a page of monitor names.", func(ctx context.Context, _ struct{}) (*services.HealthSummary, error) {
+			return r.HealthSummary.Summarize(ctx, p.UserID, time.Now())
+		})
+	}
 	if r.Investigation != nil {
 		readTool(s, "phoenix_get_health_changes", "List visible monitors with evidence since an RFC3339 instant. Hidden monitors are omitted. Unrestricted visibility is rejected until a bounded storage query exists.", func(ctx context.Context, a struct {
 			Since string `json:"since"`

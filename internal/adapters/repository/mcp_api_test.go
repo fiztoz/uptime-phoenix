@@ -95,8 +95,15 @@ func verifyMCPReadAPI(t *testing.T, engine string) {
 	reads := &phoenixmcp.Reads{Access: access, Monitors: services.NewMonitorService(repos.monitors, nil), Heartbeats: services.NewHeartbeatService(repos.heartbeats, nil), Regional: services.NewMonitorRegionalService(health, f.registry), Stats: services.NewMonitorStatsService(repos.heartbeats, repos.monitors, nil, services.NewAggregateService(repos.heartbeats, repos.monitors, nil)), Alerts: services.NewAlertService(repos.alerts),
 		CatalogReads: phoenixmcp.CatalogReads{Auth: authSvc, Incidents: services.NewStatusPageService(repos.statusPages, incidents, nil, repos.statusPageMonitors, repos.monitors, repos.heartbeats, nil), Maintenance: services.NewMaintenanceService(repos.maintenance, repos.maintenanceLinks, scheduler.NewCronEvaluator()), Extensions: ext}}
 	reads.Investigation = services.NewInvestigationService(health, reads.Heartbeats, repos.alerts, reads.Maintenance)
+	var summaries ports.MonitorSummaryReader
+	if engine == "sqlite" {
+		summaries = sqlite.NewMonitorRepo(f.db)
+	} else {
+		summaries = mariadb.NewMonitorRepo(f.db)
+	}
+	reads.HealthSummary = services.NewHealthSummaryService(access, summaries)
 	router := httppkg.NewRouter(handlers.NewHealthHandlers(func() bool { return true }), handlers.NewAuthHandlers(authSvc), nil, nil, nil,
-		nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, ext, authSvc, access, keys, nil, embed.FS{}, httppkg.RouterOptions{MCP: phoenixmcp.NewHandler(reads), Investigation: reads.Investigation}, nil, "")
+		nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, ext, authSvc, access, keys, nil, embed.FS{}, httppkg.RouterOptions{MCP: phoenixmcp.NewHandler(reads), Investigation: reads.Investigation, HealthSummary: reads.HealthSummary}, nil, "")
 	ts := httptest.NewServer(router)
 	defer ts.Close()
 	mint := func(id int64, scope string) string {
@@ -119,7 +126,7 @@ func verifyMCPReadAPI(t *testing.T, engine string) {
 		c := sdk.NewClient(&sdk.Implementation{Name: "mcp-integration", Version: "1"}, nil)
 		return c.Connect(ctx, &sdk.StreamableClientTransport{Endpoint: ts.URL + "/api/mcp", MaxRetries: -1, HTTPClient: &http.Client{Transport: mcpKeyTransport(credential)}}, nil)
 	}
-	want := []string{"phoenix_get_health_changes", "phoenix_investigate_monitor", "phoenix_whoami", "phoenix_list_monitors", "phoenix_get_monitor", "phoenix_monitor_heartbeats", "phoenix_monitor_stats", "phoenix_list_alerts", "phoenix_list_incidents", "phoenix_list_maintenance", "phoenix_list_extensions"}
+	want := []string{"phoenix_get_health_changes", "phoenix_get_health_summary", "phoenix_investigate_monitor", "phoenix_whoami", "phoenix_list_monitors", "phoenix_get_monitor", "phoenix_monitor_heartbeats", "phoenix_monitor_stats", "phoenix_list_alerts", "phoenix_list_incidents", "phoenix_list_maintenance", "phoenix_list_extensions"}
 	// The C2 admin tools are registered only for an admin-owned key holding the
 	// full mcp scope; mcp:read and ordinary accounts stay read-only.
 	adminTools := []string{"phoenix_ack_alert", "phoenix_pause_monitor", "phoenix_resume_monitor", "phoenix_create_maintenance", "phoenix_set_extension_access"}
@@ -194,8 +201,41 @@ func verifyMCPReadAPI(t *testing.T, engine string) {
 		}
 		return string(data)
 	}
-	verifyAutomationAccess(t, router, authSvc, admin.ID, user.ID, fmt.Sprintf("/api/automation/v1/monitors/%d/investigation", visible.ID))
+	verifyAutomationAccess(t, router, authSvc, admin.ID, user.ID, "/api/automation/v1/health/summary")
+	for i := 0; i < 101; i++ {
+		createMonitor(t, ctx, repos, admin.ID, fmt.Sprintf("page-check-%03d", i))
+	}
+	hidden, err = repos.monitors.GetByID(ctx, hidden.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	hidden.Active = false
+	if err := repos.monitors.Update(ctx, hidden); err != nil {
+		t.Fatal(err)
+	}
 	readKey := mint(user.ID, "read")
+	compareSummary := func() {
+		t.Helper()
+		req := httptest.NewRequest(http.MethodGet, "/api/automation/v1/health/summary", nil)
+		req.Header.Set("Authorization", readKey)
+		w := httptest.NewRecorder()
+		router.ServeHTTP(w, req)
+		if w.Code != 200 {
+			t.Fatal(w.Code, w.Body.String())
+		}
+		var rest, mcp services.HealthSummary
+		if err := json.Unmarshal(w.Body.Bytes(), &rest); err != nil {
+			t.Fatal(err)
+		}
+		if err := json.Unmarshal([]byte(call(c, "get_health_summary", map[string]any{}, false)), &mcp); err != nil {
+			t.Fatal(err)
+		}
+		rest.AsOf, mcp.AsOf = time.Time{}, time.Time{}
+		if !reflect.DeepEqual(rest, mcp) || rest.Total != 1 || rest.Paused != 0 || rest.Down != 1 || rest.Unknown != 0 || rest.Up != 0 {
+			t.Fatalf("summary leaked hidden monitors or disagreed: %+v %+v", rest, mcp)
+		}
+	}
+	compareSummary()
 	investigate := func(credential string, id int64, query string, code int) string {
 		t.Helper()
 		req := httptest.NewRequest(http.MethodGet, fmt.Sprintf("/api/automation/v1/monitors/%d/investigation%s", id, query), nil)
