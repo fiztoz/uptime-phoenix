@@ -14,6 +14,32 @@ import (
 	"github.com/fiztoz/uptime-phoenix/internal/core/services"
 )
 
+// HealthChanges serves visible monitor changes since a required UTC instant.
+func HealthChanges(access *services.AccessService, svc *services.InvestigationService) echo.HandlerFunc {
+	return func(c echo.Context) error {
+		c.Response().Header().Set("Cache-Control", "no-store")
+		userID, ok := userIDFromContext(c)
+		if !ok {
+			return unauthenticated(c)
+		}
+		out, err := svc.Changes(c.Request().Context(), access, userID, c.QueryParam("since"), time.Now())
+		return investigationResult(c, out, err)
+	}
+}
+
+func investigationResult(c echo.Context, result any, err error) error {
+	switch {
+	case errors.Is(err, domain.ErrValidation):
+		return badRequest(c, "invalid_argument")
+	case errors.Is(err, ports.ErrNotFound):
+		return c.JSON(http.StatusNotFound, errorBody("not_found"))
+	case err != nil:
+		return c.JSON(http.StatusServiceUnavailable, errorBody("source_unavailable"))
+	default:
+		return c.JSON(http.StatusOK, result)
+	}
+}
+
 // InvestigateMonitor serves a single authenticated, read-only evidence window.
 func InvestigateMonitor(svc *services.InvestigationService) echo.HandlerFunc {
 	return func(c echo.Context) error {
