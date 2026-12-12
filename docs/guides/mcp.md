@@ -26,6 +26,7 @@ your personal configuration and revoke it in Phoenix when you remove access.
 | `phoenix_get_monitor` | Settings, redacted configuration and standard monitor statistics |
 | `phoenix_monitor_heartbeats` | Up to 500 newest checks since an RFC3339 instant within 30 days. The default window is 24 hours. Multi-probe monitors return retained policy intervals. |
 | `phoenix_monitor_stats` | Current latency, mean positive ping over 24 hours, uptime over 24 hours and 30 days, and available TLS expiry |
+| `phoenix_compare_monitors` | Safe summaries for two or three explicitly selected visible monitors. One hidden monitor fails the entire comparison. |
 | `phoenix_investigate_monitor` | Up to 100 recent observations for one visible monitor, with live pause, maintenance and alert context. [REST equivalent](#investigate-one-monitor). |
 | `phoenix_list_alerts` | Open, firing, acknowledged or resolved alerts for visible monitors |
 | `phoenix_list_incidents` | Installation-wide status page incidents, available to administrators |
@@ -34,6 +35,10 @@ your personal configuration and revoke it in Phoenix when you remove access.
 
 Use `phoenix_whoami` to check the grants attached to a connection. Extension
 gateway access also needs an appropriate `ext:` scope on an API key.
+
+## Compare selected monitors
+
+`phoenix_compare_monitors` accepts `monitor_ids` with two or three distinct IDs and the same optional `from` and `to` window. REST callers send that JSON body to `POST /api/automation/v1/monitors/compare`. The result preserves request order and includes only monitor ID, scope, pause, maintenance and alert context, observation count, coverage, and truncation. It does not return monitor names or raw observations. If any requested monitor is missing or hidden, the whole comparison returns not found.
 
 ## Investigate one monitor
 

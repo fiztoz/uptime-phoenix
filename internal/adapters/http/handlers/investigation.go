@@ -14,6 +14,40 @@ import (
 	"github.com/fiztoz/uptime-phoenix/internal/core/services"
 )
 
+func investigationResult(c echo.Context, result any, err error) error {
+	switch {
+	case errors.Is(err, domain.ErrValidation):
+		return badRequest(c, "invalid_argument")
+	case errors.Is(err, ports.ErrNotFound):
+		return c.JSON(http.StatusNotFound, errorBody("not_found"))
+	case err != nil:
+		return c.JSON(http.StatusServiceUnavailable, errorBody("source_unavailable"))
+	default:
+		return c.JSON(http.StatusOK, result)
+	}
+}
+
+// CompareMonitors compares two or three explicitly selected visible monitors.
+func CompareMonitors(svc *services.InvestigationService) echo.HandlerFunc {
+	return func(c echo.Context) error {
+		c.Response().Header().Set("Cache-Control", "no-store")
+		userID, ok := userIDFromContext(c)
+		if !ok {
+			return unauthenticated(c)
+		}
+		var req struct {
+			MonitorIDs []int64 `json:"monitor_ids"`
+			From       string  `json:"from"`
+			To         string  `json:"to"`
+		}
+		if err := c.Bind(&req); err != nil {
+			return badRequest(c, "invalid_argument")
+		}
+		out, err := svc.Compare(c.Request().Context(), userID, req.MonitorIDs, req.From, req.To, time.Now())
+		return investigationResult(c, out, err)
+	}
+}
+
 // InvestigateMonitor serves a single authenticated, read-only evidence window.
 func InvestigateMonitor(svc *services.InvestigationService) echo.HandlerFunc {
 	return func(c echo.Context) error {

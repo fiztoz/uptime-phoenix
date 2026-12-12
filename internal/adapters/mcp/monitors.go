@@ -23,6 +23,12 @@ type listMonitorsArgs struct {
 type monitorArgs struct {
 	MonitorID int64 `json:"monitor_id"`
 }
+type comparisonArgs struct {
+	MonitorIDs []int64 `json:"monitor_ids"`
+	From       string  `json:"from,omitempty"`
+	To         string  `json:"to,omitempty"`
+}
+
 type investigationArgs struct {
 	MonitorID int64  `json:"monitor_id"`
 	From      string `json:"from,omitempty" jsonschema:"Inclusive RFC3339 start; defaults to 24 hours before to. Maximum span 30 days."`
@@ -87,6 +93,9 @@ func registerMonitors(s *sdk.Server, r *Reads, p principal) {
 	if r.Investigation != nil {
 		readTool(s, "phoenix_investigate_monitor", "Read current pause, maintenance and alert context alongside up to 100 recent local samples or overall policy intervals, newest first. Missing evidence is not downtime.", func(ctx context.Context, a investigationArgs) (*services.Investigation, error) {
 			return r.Investigation.Investigate(ctx, p.UserID, a.MonitorID, a.From, a.To, time.Now())
+		})
+		readTool(s, "phoenix_compare_monitors", "Compare two or three explicitly selected visible monitors. A hidden monitor fails the entire comparison.", func(ctx context.Context, a comparisonArgs) (*services.MonitorComparison, error) {
+			return r.Investigation.Compare(ctx, p.UserID, a.MonitorIDs, a.From, a.To, time.Now())
 		})
 	}
 	readTool(s, "phoenix_list_monitors", "List visible monitors and last recorded health. Filters apply before the limit.", func(ctx context.Context, a listMonitorsArgs) (any, error) {
