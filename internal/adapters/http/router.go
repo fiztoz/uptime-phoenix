@@ -219,6 +219,7 @@ func NewRouter(
 	readAuth := middleware.SessionOrAPIKey(authSvc, apiKeyRepo, "read")
 	if opts.Investigation != nil && authSvc != nil {
 		e.GET("/api/automation/v1/monitors/:id/investigation", handlers.InvestigateMonitor(opts.Investigation), readAuth)
+		e.GET("/api/automation/v1/monitors/:id/timeline", handlers.MonitorTimeline(opts.Investigation), readAuth)
 	}
 	if opts.Investigation != nil && accessSvc != nil && authSvc != nil {
 		e.GET("/api/automation/v1/health/changes", handlers.HealthChanges(accessSvc, opts.Investigation), readAuth)
