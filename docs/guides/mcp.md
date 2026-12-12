@@ -27,6 +27,7 @@ your personal configuration and revoke it in Phoenix when you remove access.
 | `phoenix_monitor_heartbeats` | Up to 500 newest checks since an RFC3339 instant within 30 days. The default window is 24 hours. Multi-probe monitors return retained policy intervals. |
 | `phoenix_monitor_stats` | Current latency, mean positive ping over 24 hours, uptime over 24 hours and 30 days, and available TLS expiry |
 | `phoenix_get_health_summary` | Counts of visible monitors by current health. Paused is separate from recorded status, and unknown is not up. |
+| `phoenix_get_incident_timeline` | Up to 100 observation, alert, and maintenance boundaries for one visible monitor. Messages and titles are omitted. |
 | `phoenix_investigate_monitor` | Up to 100 recent observations for one visible monitor, with live pause, maintenance and alert context. [REST equivalent](#investigate-one-monitor). |
 | `phoenix_list_alerts` | Open, firing, acknowledged or resolved alerts for visible monitors |
 | `phoenix_list_incidents` | Installation-wide status page incidents, available to administrators |
@@ -45,6 +46,10 @@ paused monitor is counted as paused rather than by its last check. Missing
 policy evidence remains `unknown` and is never counted as up or down. No monitor
 names or hidden counts are returned. A storage failure returns an error, not a
 healthy empty fleet.
+
+## Read one monitor timeline
+
+`phoenix_get_incident_timeline` uses the same `monitor_id`, `from`, and `to` arguments as investigation. REST callers use `GET /api/automation/v1/monitors/{id}/timeline`. Events are newest first and include only timestamps, event kinds, and numeric IDs. Alert history is available for local monitors; overall monitors report `overall_alerts_unavailable` rather than substituting local alerts. Only active single maintenance windows contribute boundaries. Cron or inactive windows add `unsupported_maintenance` instead of being silently omitted. A hidden monitor is not found.
 
 ## Investigate one monitor
 

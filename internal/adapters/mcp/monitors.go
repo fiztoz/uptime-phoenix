@@ -93,6 +93,9 @@ func registerMonitors(s *sdk.Server, r *Reads, p principal) {
 		readTool(s, "phoenix_investigate_monitor", "Read current pause, maintenance and alert context alongside up to 100 recent local samples or overall policy intervals, newest first. Missing evidence is not downtime.", func(ctx context.Context, a investigationArgs) (*services.Investigation, error) {
 			return r.Investigation.Investigate(ctx, p.UserID, a.MonitorID, a.From, a.To, time.Now())
 		})
+		readTool(s, "phoenix_get_incident_timeline", "Read up to 100 recent observation, alert, and maintenance boundaries for one visible monitor. Titles and messages are omitted.", func(ctx context.Context, a investigationArgs) (*services.MonitorTimeline, error) {
+			return r.Investigation.Timeline(ctx, p.UserID, a.MonitorID, a.From, a.To, time.Now())
+		})
 	}
 	readTool(s, "phoenix_list_monitors", "List visible monitors and last recorded health. Filters apply before the limit.", func(ctx context.Context, a listMonitorsArgs) (any, error) {
 		limit, err := limitPage(a.Limit, 100)
