@@ -67,6 +67,26 @@ func NewExtensionHandlers(raw string, access *services.AccessService) *Extension
 	return h
 }
 
+// MCPGateway returns the fixed Service gateway of a unique deployed MCP entry.
+// Federation still has to authorize the caller independently of this lookup.
+func (h *ExtensionHandlers) MCPGateway(id string) *extensiongateway.Proxy {
+	var match *extensionEntry
+	for i := range h.items {
+		item := &h.items[i]
+		if item.ID != id {
+			continue
+		}
+		if match != nil {
+			return nil
+		}
+		match = item
+	}
+	if match == nil || match.gateway == nil || match.gateway.MCPPath() == "" {
+		return nil
+	}
+	return match.gateway
+}
+
 func parseExtensionEntries(raw string) []extensionEntry {
 	raw = strings.TrimSpace(raw)
 	if raw == "" {
