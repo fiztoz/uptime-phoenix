@@ -1618,7 +1618,8 @@ one Phoenix `/api/mcp` endpoint to list and call both summaries. It checks the
 registered Service target before mapping it to an IPv4 loopback listener, then
 exercises schema/identity compatibility, redaction, the Kafka read ceiling,
 one-source timeout, a revoked grant with a cached tool name, and federation
-disabled. The gate rejects missing or skipped cases and preserves logs in its
+disabled. It also runs the combined tool with a SQLite-backed monitor and
+verifies that an ECS timeout preserves the monitor and Kafka evidence. The gate rejects missing or skipped cases and preserves logs in its
 temporary directory on failure. Normal `go test ./...` skips the opt-in case.
 
 This gate does **not** test cluster DNS, Kubernetes Service routing,

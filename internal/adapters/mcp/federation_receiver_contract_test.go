@@ -21,7 +21,6 @@ import (
 	"github.com/fiztoz/uptime-phoenix/internal/adapters/auth"
 	"github.com/fiztoz/uptime-phoenix/internal/adapters/extensiongateway"
 	"github.com/fiztoz/uptime-phoenix/internal/adapters/http/middleware"
-	"github.com/fiztoz/uptime-phoenix/internal/adapters/repository/memory"
 	"github.com/fiztoz/uptime-phoenix/internal/core/domain"
 	"github.com/fiztoz/uptime-phoenix/internal/core/services"
 )
@@ -81,8 +80,8 @@ func TestFederationRealReceivers(t *testing.T) {
 	if federation == nil || federation.ecs == nil || federation.kafka == nil {
 		t.Fatal("expected both registered receivers")
 	}
-	users, keys := memory.NewUserRepo(), memory.NewAPIKeyRepo()
-	access := services.NewAccessService(users, memory.NewUserPermissionRepo(), nil, nil)
+	repos, access := newFederationTestRepository(t)
+	users, keys := repos.UserRepo, repos.APIKeyRepo
 	access.SetExtensionCatalog([]string{ecsID, kafkaID})
 	authSvc := services.NewAuthService(users, keys, auth.NewJWTAuthenticator(strings.Repeat("j", 32), 24, users), auth.NewTOTPProvider("Phoenix"))
 	createUser := func(name string, admin bool) *domain.User {
@@ -94,6 +93,7 @@ func TestFederationRealReceivers(t *testing.T) {
 		return u
 	}
 	admin, member := createUser("fixture-admin", true), createUser("fixture-member", false)
+	investigation, monitorID, _ := seedFederationInvestigation(t, repos, access, admin.ID, member.ID)
 	grant := func(ids ...string) {
 		t.Helper()
 		entries := make([]domain.ExtensionGrant, 0, len(ids))
@@ -112,7 +112,7 @@ func TestFederationRealReceivers(t *testing.T) {
 	connect := func(f *Federation) *sdk.ClientSession {
 		t.Helper()
 		e := echo.New()
-		e.POST("/api/mcp", NewHandler(&Reads{Access: access, Federation: f, CatalogReads: CatalogReads{Auth: authSvc}}), middleware.SessionOrAPIKey(authSvc, keys, "mcp"))
+		e.POST("/api/mcp", NewHandler(&Reads{Access: access, Federation: f, Investigation: investigation, CatalogReads: CatalogReads{Auth: authSvc}}), middleware.SessionOrAPIKey(authSvc, keys, "mcp"))
 		server := httptest.NewServer(e)
 		t.Cleanup(server.Close)
 		client := sdk.NewClient(&sdk.Implementation{Name: "phoenix-receiver-fixture", Version: "1"}, nil)
@@ -147,9 +147,9 @@ func TestFederationRealReceivers(t *testing.T) {
 			t.Fatal("discovery did not respect the active receiver set")
 		}
 	}
-	call := func(session *sdk.ClientSession, name string, out any) {
+	call := func(session *sdk.ClientSession, name string, args, out any) {
 		t.Helper()
-		res, err := session.CallTool(ctx, &sdk.CallToolParams{Name: name, Arguments: struct{}{}})
+		res, err := session.CallTool(ctx, &sdk.CallToolParams{Name: name, Arguments: args})
 		if err != nil || res.IsError {
 			t.Fatalf("approved tool %s failed: %v", name, err)
 		}
@@ -180,10 +180,16 @@ func TestFederationRealReceivers(t *testing.T) {
 	wantTools(client, true, true)
 	var es ecsSummary
 	var ks kafkaSummary
-	call(client, federation.ecs.name, &es)
-	call(client, federation.kafka.name, &ks)
+	call(client, federation.ecs.name, struct{}{}, &es)
+	call(client, federation.kafka.name, struct{}{}, &ks)
 	if es.Source != ecsID || es.TraceID == "" || es.UsedBytes == nil || *es.UsedBytes != 4096 || ks.Source != kafkaID || ks.TraceID == "" || !ks.Complete || ks.TotalBytes == nil || *ks.TotalBytes != 70 {
 		t.Fatal("real receiver evidence was missing or changed")
+	}
+	args := map[string]any{"monitor_id": monitorID, "extension_ids": []string{ecsID, kafkaID}}
+	var combined investigationContextView
+	call(client, investigationContextTool, args, &combined)
+	if combined.Monitor == nil || combined.Monitor.MonitorID != monitorID || len(combined.Monitor.Observations) != 1 || len(combined.Extensions) != 2 || combined.Extensions[0].ECS == nil || combined.Extensions[1].Kafka == nil {
+		t.Fatal("combined read lost monitor evidence or a receiver")
 	}
 	for _, name := range []string{"kafka_set_threshold", "kafka_delete_threshold"} {
 		deny(client, fmt.Sprintf("ext__%s__%s", kafkaID, name))
@@ -206,12 +212,16 @@ func TestFederationRealReceivers(t *testing.T) {
 	outage.Store(true)
 	wantTools(client, false, true)
 	deny(client, federation.ecs.name)
-	call(client, federation.kafka.name, &ks)
+	var partial investigationContextView
+	call(client, investigationContextTool, args, &partial)
+	if partial.Monitor == nil || len(partial.Monitor.Observations) != 1 || len(partial.Extensions) != 2 || partial.Extensions[0].Status != "timed_out" || partial.Extensions[0].ECS != nil || partial.Extensions[1].Status != "available" || partial.Extensions[1].Kafka == nil {
+		t.Fatal("ECS timeout swallowed other evidence or populated stale data")
+	}
 	outage.Store(false)
 	grant(ecsID)
 	wantTools(client, true, false)
 	deny(client, federation.kafka.name)
-	call(client, federation.ecs.name, &es)
+	call(client, federation.ecs.name, struct{}{}, &es)
 	disabled := connect(nil)
 	wantTools(disabled, false, false)
 	deny(disabled, federation.ecs.name)

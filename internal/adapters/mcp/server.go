@@ -79,7 +79,7 @@ func NewHandler(reads *Reads) echo.HandlerFunc {
 				return result, err
 			}
 		})
-		reads.registerFederation(s, p)
+		reads.registerFederation(r.Context(), s, p)
 		return s
 	}, &sdk.StreamableHTTPOptions{Stateless: true, JSONResponse: true, MaxRequestBodyBytes: 1 << 20})
 	protected := http.NewCrossOriginProtection().Handler(handler)

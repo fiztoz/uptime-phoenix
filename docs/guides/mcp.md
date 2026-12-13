@@ -158,6 +158,30 @@ source egress/destination ingress policies with a read-scoped test key. Remove
 the corresponding environment variable and roll the Phoenix API pods to disable it;
 existing direct extension access is unaffected.
 
+### Read one monitor with selected extension evidence
+
+`phoenix_investigate_monitor_with_extensions` combines the existing monitor
+investigation with one or two explicitly selected, authorized catalog IDs.
+For example, if both definitions above are enabled and the caller has both
+grants:
+
+```json
+{"monitor_id": 42, "extension_ids": ["storage", "queue"]}
+```
+
+Optional `from` and `to` apply only to **monitor** observations; extensions return
+their current retained summaries and own poll or metering timestamps. This
+tool does not discover dependencies or infer a cause. A hidden monitor or a
+denied, disabled, or missing source rejects the entire request before
+contacting either receiver.
+
+The response contains the usual `monitor` investigation and an `extensions`
+array in request order. Each entry has its own `status`: `available` with its
+ECS or Kafka summary (whose own `complete` flag still applies), `timed_out`, or
+`unavailable` with no summary. An unavailable source does not erase the
+monitor or the other source. The calls share the existing two-request budget,
+with up to three seconds per receiver and eight seconds for the whole tool.
+
 ## Change Phoenix from MCP
 
 An administrator can also run five bounded mutations. They are registered only
