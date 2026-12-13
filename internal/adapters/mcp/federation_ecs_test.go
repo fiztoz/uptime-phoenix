@@ -19,7 +19,6 @@ import (
 	"github.com/fiztoz/uptime-phoenix/internal/adapters/auth"
 	"github.com/fiztoz/uptime-phoenix/internal/adapters/extensiongateway"
 	"github.com/fiztoz/uptime-phoenix/internal/adapters/http/middleware"
-	"github.com/fiztoz/uptime-phoenix/internal/adapters/repository/memory"
 	"github.com/fiztoz/uptime-phoenix/internal/core/domain"
 	"github.com/fiztoz/uptime-phoenix/internal/core/services"
 )
@@ -49,8 +48,8 @@ func TestECSFederationProjectionMissingEvidence(t *testing.T) {
 
 func TestExtensionFederationMCP(t *testing.T) {
 	ctx := t.Context()
-	users, keys := memory.NewUserRepo(), memory.NewAPIKeyRepo()
-	access := services.NewAccessService(users, memory.NewUserPermissionRepo(), nil, nil)
+	repos, access := newFederationTestRepository(t)
+	users, keys := repos.UserRepo, repos.APIKeyRepo
 	access.SetExtensionCatalog([]string{"storage", "queue"})
 	fixtureKey := strings.Repeat("f", 32)
 	authSvc := services.NewAuthService(users, keys, auth.NewJWTAuthenticator(fixtureKey, 24, users), auth.NewTOTPProvider("Phoenix"))
@@ -62,6 +61,7 @@ func TestExtensionFederationMCP(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	investigation, visible, hidden := seedFederationInvestigation(t, repos, access, admin.ID, member.ID)
 	grant := func(grants ...domain.ExtensionGrant) {
 		t.Helper()
 		if err := access.ReplaceExtensionAccess(ctx, admin.ID, member.ID, grants); err != nil {
@@ -81,16 +81,18 @@ func TestExtensionFederationMCP(t *testing.T) {
 	both, _ := mint("mcp:read", "ext:storage", "ext:queue")
 	unscoped, _ := mint("mcp:read")
 	var mode atomic.Int32
-	var calls, kafkaCalls atomic.Int32
+	var calls, kafkaCalls, requests atomic.Int32
 	const (
 		safe int32 = iota
 		drift
 		unavailable
 		oversized
 		revokeWhileListing
+		revokeWhileCallingKafka
 	)
 	observed := time.Now().UTC().Add(-time.Second).Format(time.RFC3339)
 	transport := ecsRoundTrip(func(req *http.Request) (*http.Response, error) {
+		requests.Add(1)
 		id, tool, shape, unreviewed := "storage", ecsSummaryTool, ecsOutputFixture, "ecs_unreviewed_tool"
 		isKafka := req.URL.Host == "queue.fixture.svc:8080"
 		if isKafka {
@@ -153,6 +155,11 @@ func TestExtensionFederationMCP(t *testing.T) {
 			var data map[string]any
 			if isKafka {
 				kafkaCalls.Add(1)
+				if mode.Load() == revokeWhileCallingKafka {
+					if err := access.ReplaceExtensionAccess(req.Context(), admin.ID, member.ID, []domain.ExtensionGrant{{ExtensionID: "storage", Level: domain.ExtensionRead}}); err != nil {
+						t.Error(err)
+					}
+				}
 				data = map[string]any{"stale_after_seconds": 60, "clusters": []map[string]any{{
 					"cluster": "private kafka inventory", "cluster_id": "private identifier", "last_error": "untrusted error string",
 					"poll_ok": true, "size_incomplete": false, "metadata_unavailable": false, "polled_at": observed, "total_bytes": int64(9007199254740993), "topics": 6,
@@ -192,7 +199,7 @@ func TestExtensionFederationMCP(t *testing.T) {
 	federated := NewFederation(ecs, kafka)
 	route := func(f *Federation) *httptest.Server {
 		e := echo.New()
-		e.POST("/api/mcp", NewHandler(&Reads{Access: access, Federation: f, CatalogReads: CatalogReads{Auth: authSvc}}), middleware.SessionOrAPIKey(authSvc, keys, "mcp"))
+		e.POST("/api/mcp", NewHandler(&Reads{Access: access, Federation: f, Investigation: investigation, CatalogReads: CatalogReads{Auth: authSvc}}), middleware.SessionOrAPIKey(authSvc, keys, "mcp"))
 		srv := httptest.NewServer(e)
 		t.Cleanup(srv.Close)
 		return srv
@@ -290,4 +297,47 @@ func TestExtensionFederationMCP(t *testing.T) {
 	wantTools(bothCaller, true, true)
 	mode.Store(revokeWhileListing)
 	denyCached()
+	mode.Store(safe)
+
+	checkContext := func(id int64, extensionIDs []string, wantError bool) *sdk.CallToolResult {
+		t.Helper()
+		res, err := bothCaller.CallTool(ctx, &sdk.CallToolParams{Name: investigationContextTool,
+			Arguments: map[string]any{"monitor_id": id, "extension_ids": extensionIDs}})
+		if err != nil || res.IsError != wantError {
+			t.Fatalf("unexpected combined investigation result: %v", err)
+		}
+		return res
+	}
+	initial := requests.Load()
+	checkContext(hidden, []string{"storage", "queue"}, true)
+	checkContext(visible, []string{"storage", "storage"}, true)
+	checkContext(visible, []string{"storage", "unregistered"}, true)
+	grant(domain.ExtensionGrant{ExtensionID: "storage", Level: domain.ExtensionRead})
+	checkContext(visible, []string{"storage", "queue"}, true)
+	if requests.Load() != initial {
+		t.Fatal("unavailable or unauthorized selection dispatched a receiver request")
+	}
+	grant(domain.ExtensionGrant{ExtensionID: "*", Level: domain.ExtensionRead})
+	mode.Store(unavailable)
+	res = checkContext(visible, []string{"queue", "storage"}, false)
+	data, err = json.Marshal(res.StructuredContent)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var combined investigationContextView
+	if err := json.Unmarshal(data, &combined); err != nil {
+		t.Fatal(err)
+	}
+	if combined.Monitor == nil || combined.Monitor.MonitorID != visible || len(combined.Monitor.Observations) != 1 || len(combined.Extensions) != 2 {
+		t.Fatal("combined read lost monitor evidence or a source")
+	}
+	if a, b := combined.Extensions[0], combined.Extensions[1]; a.ExtensionID != "queue" || a.Status != "available" || a.Kafka == nil || b.ExtensionID != "storage" || b.Status != "unavailable" || b.ECS != nil {
+		t.Fatal("combined read reordered sources or fabricated unavailable evidence")
+	}
+	mode.Store(revokeWhileCallingKafka)
+	beforeRevocation := kafkaCalls.Load()
+	checkContext(visible, []string{"queue"}, true)
+	if kafkaCalls.Load() != beforeRevocation+1 {
+		t.Fatal("expected revocation after dispatch but before returning evidence")
+	}
 }

@@ -21,7 +21,10 @@ import (
 
 const noArgsFingerprint = "cd1a463c46d6264134447db17a8c3c7abe5b9a2488c6d759fea66da1f96b133e"
 
-var errExtensionUnavailable = errors.New("extension summary unavailable")
+var (
+	errExtensionUnavailable = errors.New("extension summary unavailable")
+	errExtensionTimeout     = errors.New("extension summary timed out")
+)
 
 // FederationTarget is an operator-selected catalog entry, not a caller route.
 type FederationTarget struct {
@@ -66,12 +69,13 @@ func NewFederation(ecs, kafka FederationTarget) *Federation {
 	return f
 }
 
-func (r *Reads) registerFederation(s *sdk.Server, p principal) {
+func (r *Reads) registerFederation(ctx context.Context, s *sdk.Server, p principal) {
 	if r.Federation == nil || r.Access == nil || p.Key == nil || !domain.APIKeyHasScope(p.Key.Scopes, "mcp") {
 		return
 	}
 	registerFederatedSummary(s, r.Access, p, r.Federation.ecs, "Read the configured ECS namespace's storage usage, quota, freshness, and bucket counts. No bucket names or errors are included.", projectECSSummary)
 	registerFederatedSummary(s, r.Access, p, r.Federation.kafka, "Read storage totals and poll coverage for the configured Kafka extension. Cluster identities, errors and thresholds are not included.", projectKafkaSummary)
+	r.registerInvestigationContext(services.WithLiveAccess(ctx), s, p)
 }
 
 func registerFederatedSummary[Out any](s *sdk.Server, access *services.AccessService, p principal, f *federatedRead, description string, project func([]byte, string, string, time.Time) (Out, error)) {
@@ -111,6 +115,11 @@ func (f *federatedRead) authorized(ctx context.Context, access *services.AccessS
 func readFederatedSummary[Out any](ctx context.Context, f *federatedRead, access *services.AccessService, p principal, project func([]byte, string, string, time.Time) (Out, error)) (view Out, err error) {
 	ctx, cancel := context.WithTimeout(ctx, 3*time.Second)
 	defer cancel()
+	defer func() {
+		if errors.Is(err, errExtensionUnavailable) && errors.Is(ctx.Err(), context.DeadlineExceeded) {
+			err = errExtensionTimeout
+		}
+	}()
 	select {
 	case f.slots <- struct{}{}:
 		defer func() { <-f.slots }()
