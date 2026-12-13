@@ -14,6 +14,27 @@ import (
 	"github.com/fiztoz/uptime-phoenix/internal/core/services"
 )
 
+// CompareMonitors compares two or three explicitly selected visible monitors.
+func CompareMonitors(svc *services.InvestigationService) echo.HandlerFunc {
+	return func(c echo.Context) error {
+		c.Response().Header().Set("Cache-Control", "no-store")
+		userID, ok := userIDFromContext(c)
+		if !ok {
+			return unauthenticated(c)
+		}
+		var req struct {
+			MonitorIDs []int64 `json:"monitor_ids"`
+			From       string  `json:"from"`
+			To         string  `json:"to"`
+		}
+		if err := c.Bind(&req); err != nil {
+			return badRequest(c, "invalid_argument")
+		}
+		out, err := svc.Compare(c.Request().Context(), userID, req.MonitorIDs, req.From, req.To, time.Now())
+		return investigationResult(c, out, err)
+	}
+}
+
 func monitorWindow(c echo.Context) (int64, int64, string, string, error) {
 	userID, ok := userIDFromContext(c)
 	if !ok {
