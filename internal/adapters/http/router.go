@@ -220,6 +220,8 @@ func NewRouter(
 	if opts.Investigation != nil && authSvc != nil {
 		e.GET("/api/automation/v1/monitors/:id/investigation", handlers.InvestigateMonitor(opts.Investigation), readAuth)
 		e.GET("/api/automation/v1/monitors/:id/availability", handlers.Availability(opts.Investigation), readAuth)
+		e.GET("/api/automation/v1/monitors/:id/related-failures", handlers.RelatedFailures(accessSvc, opts.Investigation), readAuth)
+		e.GET("/api/automation/v1/monitors/:id/related-failures", handlers.RelatedFailures(accessSvc, opts.Investigation), readAuth)
 		e.POST("/api/automation/v1/monitors/compare", handlers.CompareMonitors(opts.Investigation), readAuth)
 		e.GET("/api/automation/v1/monitors/:id/timeline", handlers.MonitorTimeline(opts.Investigation), readAuth)
 	}
