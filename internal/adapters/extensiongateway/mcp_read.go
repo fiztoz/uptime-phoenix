@@ -64,7 +64,7 @@ func (t mcpReadTransport) RoundTrip(r *http.Request) (*http.Response, error) {
 	if err != nil {
 		return nil, errors.New("extension MCP unavailable")
 	}
-	defer res.Body.Close()
+	defer func(body io.ReadCloser) { _ = body.Close() }(res.Body)
 	if res.Header.Get("Mcp-Session-Id") != "" || res.StatusCode < 200 || res.StatusCode > 299 || res.ContentLength > maxMCPResponse {
 		return nil, errors.New("unexpected extension MCP response")
 	}

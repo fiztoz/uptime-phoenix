@@ -101,7 +101,7 @@ func TestECSFederationMCP(t *testing.T) {
 			t.Error("missing signed read-only owner identity")
 			return nil, errors.New("identity rejected")
 		}
-		defer req.Body.Close()
+		defer func() { _ = req.Body.Close() }()
 		if mode.Load() == unavailable {
 			return nil, errors.New("unavailable fixture")
 		}

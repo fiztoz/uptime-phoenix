@@ -126,7 +126,7 @@ func (f *ECSFederation) read(ctx context.Context, access *services.AccessService
 	if err != nil {
 		return view, errECSUnavailable
 	}
-	defer cs.Close()
+	defer func() { _ = cs.Close() }()
 	if !matchesECSSummary(ctx, cs) {
 		return view, errECSUnavailable
 	}
