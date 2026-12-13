@@ -106,7 +106,7 @@
           {"in": "path", "name": "id", "required": true, "schema": {"type": "integer", "format": "int64", "minimum": 1}},
           {"in": "query", "name": "from", "description": "Inclusive. Defaults to 24 hours before to.", "schema": {"type": "string", "format": "date-time"}},
           {"in": "query", "name": "to", "description": "Exclusive. Defaults to now. No future end.", "schema": {"type": "string", "format": "date-time"}},
-          {"in": "query", "name": "before_time", "description": "Local cursor time. Must be paired with before_id.", "schema": {"type": "string", "format": "date-time"}},
+          {"in": "query", "name": "before_time", "description": "Local cursor time. Provide before_id and the from/to values from the previous response's window.", "schema": {"type": "string", "format": "date-time"}},
           {"in": "query", "name": "before_id", "description": "Local cursor ID. Must be paired with before_time.", "schema": {"type": "integer", "minimum": 1}}
         ],
         "responses": {
@@ -225,8 +225,7 @@
                 "time": {"type": "string", "format": "date-time"},
                 "end": {"type": "string", "format": "date-time", "description": "Exclusive interval end for overall scope only."},
                 "status": {"type": "string", "enum": ["up", "down", "pending", "maintenance", "unknown"]},
-                "ping_ms": {"type": "integer", "minimum": 1, "description": "Measured local latency only."},
-                "id": {"type": "integer", "minimum": 1, "description": "Local heartbeat ID used with the continuation cursor."}
+                "ping_ms": {"type": "integer", "minimum": 1, "description": "Measured local latency only."}
               }
             }
           },

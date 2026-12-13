@@ -29,10 +29,14 @@ type comparisonArgs struct {
 	To         string  `json:"to,omitempty"`
 }
 
+type monitorWindowArgs struct {
+	MonitorID int64  `json:"monitor_id"`
+	From      string `json:"from,omitempty" jsonschema:"Inclusive RFC3339 start; defaults to 24 hours before to. Maximum span 30 days."`
+	To        string `json:"to,omitempty" jsonschema:"Exclusive RFC3339 end; defaults to now. Cannot be in the future."`
+}
+
 type investigationArgs struct {
-	MonitorID  int64  `json:"monitor_id"`
-	From       string `json:"from,omitempty" jsonschema:"Inclusive RFC3339 start; defaults to 24 hours before to. Maximum span 30 days."`
-	To         string `json:"to,omitempty" jsonschema:"Exclusive RFC3339 end; defaults to now. Cannot be in the future."`
+	monitorWindowArgs
 	BeforeTime string `json:"before_time,omitempty" jsonschema:"Exclusive RFC3339 cursor time returned by the previous local page."`
 	BeforeID   int64  `json:"before_id,omitempty" jsonschema:"Exclusive cursor ID returned with before_time."`
 }
@@ -117,7 +121,7 @@ func registerMonitors(s *sdk.Server, r *Reads, p principal) {
 		readTool(s, "phoenix_find_related_failures", "List visible monitors whose down evidence overlaps one monitor. This is time overlap, not a diagnosed cause.", func(ctx context.Context, a investigationArgs) (*services.RelatedFailures, error) {
 			return r.Investigation.Related(ctx, r.Access, p.UserID, a.MonitorID, a.From, a.To, time.Now())
 		})
-		readTool(s, "phoenix_get_incident_timeline", "Read up to 100 recent observation, alert, and maintenance boundaries for one visible monitor. Titles and messages are omitted.", func(ctx context.Context, a investigationArgs) (*services.MonitorTimeline, error) {
+		readTool(s, "phoenix_get_incident_timeline", "Read up to 100 recent observation, alert, and maintenance boundaries for one visible monitor. Titles and messages are omitted.", func(ctx context.Context, a monitorWindowArgs) (*services.MonitorTimeline, error) {
 			return r.Investigation.Timeline(ctx, p.UserID, a.MonitorID, a.From, a.To, time.Now())
 		})
 		readTool(s, "phoenix_compare_monitors", "Compare two or three explicitly selected visible monitors. A hidden monitor fails the entire comparison.", func(ctx context.Context, a comparisonArgs) (*services.MonitorComparison, error) {

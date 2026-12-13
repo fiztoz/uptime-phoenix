@@ -35,7 +35,7 @@ func CompareMonitors(svc *services.InvestigationService) echo.HandlerFunc {
 	}
 }
 
-func monitorWindow(c echo.Context) (int64, int64, string, string, error) {
+func monitorWindow(c echo.Context, allowCursor bool) (int64, int64, string, string, error) {
 	userID, ok := userIDFromContext(c)
 	if !ok {
 		return 0, 0, "", "", unauthenticated(c)
@@ -49,7 +49,8 @@ func monitorWindow(c echo.Context) (int64, int64, string, string, error) {
 		return 0, 0, "", "", badRequest(c, "invalid_argument")
 	}
 	for name, values := range q {
-		if (name != "from" && name != "to" && name != "before_time" && name != "before_id") || len(values) != 1 || values[0] == "" {
+		isCursor := allowCursor && (name == "before_time" || name == "before_id")
+		if (name != "from" && name != "to" && !isCursor) || len(values) != 1 || values[0] == "" {
 			return 0, 0, "", "", badRequest(c, "invalid_argument")
 		}
 	}
@@ -121,7 +122,7 @@ func HealthSummary(svc *services.HealthSummaryService) echo.HandlerFunc {
 func MonitorTimeline(svc *services.InvestigationService) echo.HandlerFunc {
 	return func(c echo.Context) error {
 		c.Response().Header().Set("Cache-Control", "no-store")
-		userID, id, from, to, err := monitorWindow(c)
+		userID, id, from, to, err := monitorWindow(c, false)
 		if err != nil {
 			return err
 		}
@@ -151,7 +152,7 @@ func Availability(svc *services.InvestigationService) echo.HandlerFunc {
 func RelatedFailures(access *services.AccessService, svc *services.InvestigationService) echo.HandlerFunc {
 	return func(c echo.Context) error {
 		c.Response().Header().Set("Cache-Control", "no-store")
-		userID, id, from, to, err := monitorWindow(c)
+		userID, id, from, to, err := monitorWindow(c, false)
 		if err != nil {
 			return err
 		}
@@ -164,7 +165,7 @@ func RelatedFailures(access *services.AccessService, svc *services.Investigation
 func InvestigateMonitor(svc *services.InvestigationService) echo.HandlerFunc {
 	return func(c echo.Context) error {
 		c.Response().Header().Set("Cache-Control", "no-store")
-		userID, id, from, to, err := monitorWindow(c)
+		userID, id, from, to, err := monitorWindow(c, true)
 		if err != nil {
 			return err
 		}

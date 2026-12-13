@@ -17,7 +17,7 @@ func TestInvestigationCursorRejectsOverall(t *testing.T) {
 	)
 	health.SetProjections(availabilityProjections{})
 	svc := NewInvestigationService(health, &investigationSources{}, &investigationSources{}, changesMaintenance{})
-	if _, err := svc.InvestigateBefore(t.Context(), 4, 1, "", "", now.Add(-time.Minute).Format(time.RFC3339), 9, now); err != domain.ErrValidation {
+	if _, err := svc.InvestigateBefore(t.Context(), 4, 1, now.Add(-time.Hour).Format(time.RFC3339), now.Format(time.RFC3339), now.Add(-time.Minute).Format(time.RFC3339), 9, now); err != domain.ErrValidation {
 		t.Fatal(err)
 	}
 }

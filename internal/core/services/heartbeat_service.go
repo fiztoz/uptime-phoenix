@@ -327,6 +327,17 @@ func (s *HeartbeatService) ListRecentByMonitor(ctx context.Context, monitorID in
 	return all, nil
 }
 
+// ListRecentBefore returns a bounded page strictly before (before, beforeID).
+// It must be pushed to storage; loading and sorting the entire window would
+// defeat the investigation endpoint's page limit.
+func (s *HeartbeatService) ListRecentBefore(ctx context.Context, monitorID int64, from, to, before time.Time, beforeID int64, limit int) ([]*domain.Heartbeat, error) {
+	reader, ok := s.heartbeats.(ports.HeartbeatCursorReader)
+	if !ok {
+		return nil, fmt.Errorf("heartbeat repository does not support cursors")
+	}
+	return reader.ListRecentBefore(ctx, monitorID, from.UTC(), to.UTC(), before.UTC(), beforeID, limit)
+}
+
 // ClearHistory removes a monitor's history evidence.
 //
 // With the clear-history store wired this is one deliberate, atomic deletion:

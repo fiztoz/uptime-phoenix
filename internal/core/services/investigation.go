@@ -45,7 +45,6 @@ type InvestigationObservation struct {
 	Status string     `json:"status"`
 	End    *time.Time `json:"end,omitempty"`
 	Ping   *int       `json:"ping_ms,omitempty"`
-	ID     int64      `json:"id,omitempty"`
 }
 
 type maintenanceWindows interface {
@@ -76,7 +75,7 @@ func (s *InvestigationService) Investigate(ctx context.Context, userID, id int64
 
 // InvestigateBefore resumes a local page strictly before the returned cursor.
 func (s *InvestigationService) InvestigateBefore(ctx context.Context, userID, id int64, from, to, before string, beforeID int64, now time.Time) (*Investigation, error) {
-	if before == "" || beforeID < 1 {
+	if from == "" || to == "" || before == "" || beforeID < 1 {
 		return nil, domain.ErrValidation
 	}
 	return s.investigate(ctx, userID, id, from, to, before, beforeID, now)
@@ -91,7 +90,7 @@ func (s *InvestigationService) investigate(ctx context.Context, userID, id int64
 	var cursor time.Time
 	if before != "" {
 		cursor, err = time.Parse(time.RFC3339Nano, before)
-		if err != nil || beforeID < 1 {
+		if err != nil || cursor.Before(start) || !cursor.Before(end) {
 			return nil, domain.ErrValidation
 		}
 		cursor = cursor.UTC()
@@ -136,6 +135,7 @@ func (s *InvestigationService) investigate(ctx context.Context, userID, id int64
 		if err != nil {
 			return nil, fmt.Errorf("reading local observations: %w", err)
 		}
+		var lastID int64
 		for _, row := range rows {
 			if row.Time.Before(start) || !row.Time.Before(end) {
 				continue
@@ -144,16 +144,16 @@ func (s *InvestigationService) investigate(ctx context.Context, userID, id int64
 				out.Truncated = true
 				break
 			}
-			obs := InvestigationObservation{ID: row.ID, Time: row.Time.UTC(), Status: strings.ToLower(row.Status.String())}
+			lastID = row.ID
+			obs := InvestigationObservation{Time: row.Time.UTC(), Status: strings.ToLower(row.Status.String())}
 			if row.Ping > 0 {
 				obs.Ping = new(row.Ping)
 			}
 			out.Observations = append(out.Observations, obs)
 		}
 		if out.Truncated && len(out.Observations) > 0 {
-			last := out.Observations[len(out.Observations)-1]
-			out.NextBeforeTime = &last.Time
-			out.NextBeforeID = &last.ID
+			out.NextBeforeTime = new(out.Observations[len(out.Observations)-1].Time)
+			out.NextBeforeID = new(lastID)
 		}
 		if len(out.Observations) == 0 {
 			out.Coverage.Gaps = append(out.Coverage.Gaps, "no_local_observations")
