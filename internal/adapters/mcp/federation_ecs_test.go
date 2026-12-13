@@ -47,11 +47,11 @@ func TestECSFederationProjectionMissingEvidence(t *testing.T) {
 	}
 }
 
-func TestECSFederationMCP(t *testing.T) {
+func TestExtensionFederationMCP(t *testing.T) {
 	ctx := t.Context()
 	users, keys := memory.NewUserRepo(), memory.NewAPIKeyRepo()
 	access := services.NewAccessService(users, memory.NewUserPermissionRepo(), nil, nil)
-	access.SetExtensionCatalog([]string{"storage"})
+	access.SetExtensionCatalog([]string{"storage", "queue"})
 	fixtureKey := strings.Repeat("f", 32)
 	authSvc := services.NewAuthService(users, keys, auth.NewJWTAuthenticator(fixtureKey, 24, users), auth.NewTOTPProvider("Phoenix"))
 	admin, err := authSvc.CreateUser(ctx, "federation-admin", "ExamplePassword", true, true, "UTC", services.UserCapabilities{})
@@ -68,7 +68,7 @@ func TestECSFederationMCP(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	grant(domain.ExtensionGrant{ExtensionID: "storage", Level: domain.ExtensionWrite})
+	grant(domain.ExtensionGrant{ExtensionID: "storage", Level: domain.ExtensionWrite}, domain.ExtensionGrant{ExtensionID: "queue", Level: domain.ExtensionWrite})
 	mint := func(scopes ...string) (string, *domain.APIKey) {
 		t.Helper()
 		raw, key, err := authSvc.CreateAPIKey(ctx, member.ID, "fixture", scopes, new(time.Now().Add(time.Hour)))
@@ -78,9 +78,10 @@ func TestECSFederationMCP(t *testing.T) {
 		return raw, key
 	}
 	rawKey, key := mint("mcp:read", "ext:storage")
+	both, _ := mint("mcp:read", "ext:storage", "ext:queue")
 	unscoped, _ := mint("mcp:read")
 	var mode atomic.Int32
-	var calls atomic.Int32
+	var calls, kafkaCalls atomic.Int32
 	const (
 		safe int32 = iota
 		drift
@@ -90,19 +91,24 @@ func TestECSFederationMCP(t *testing.T) {
 	)
 	observed := time.Now().UTC().Add(-time.Second).Format(time.RFC3339)
 	transport := ecsRoundTrip(func(req *http.Request) (*http.Response, error) {
-		if req.URL.String() != "http://storage.fixture.svc:8080/storage/mcp" || req.Header.Get("Authorization") != "" || req.Header.Get("X-API-Key") != "" || req.Header.Get("Cookie") != "" || req.Header.Get("X-Request-ID") == "" {
+		id, tool, shape, unreviewed := "storage", ecsSummaryTool, ecsOutputFixture, "ecs_unreviewed_tool"
+		isKafka := req.URL.Host == "queue.fixture.svc:8080"
+		if isKafka {
+			id, tool, shape, unreviewed = "queue", kafkaSummaryTool, kafkaOutputFixture, "kafka_set_threshold"
+		}
+		if req.URL.String() != "http://"+id+".fixture.svc:8080/"+id+"/mcp" || req.Header.Get("Authorization") != "" || req.Header.Get("X-API-Key") != "" || req.Header.Get("Cookie") != "" || req.Header.Get("X-Request-ID") == "" {
 			t.Error("request escaped the registered transport boundary")
 		}
 		var signed jwt.MapClaims
 		_, err := jwt.ParseWithClaims(req.Header.Get("X-Phoenix-Identity"), &signed, func(*jwt.Token) (any, error) {
 			return []byte(fixtureKey), nil
-		}, jwt.WithValidMethods([]string{"HS256"}), jwt.WithIssuer("uptime-phoenix"), jwt.WithAudience("storage"), jwt.WithExpirationRequired())
+		}, jwt.WithValidMethods([]string{"HS256"}), jwt.WithIssuer("uptime-phoenix"), jwt.WithAudience(id), jwt.WithExpirationRequired())
 		if err != nil || signed["scope"] != "read" || signed["kind"] != "api_key" || signed["sub"] != strconv.FormatInt(member.ID, 10) {
 			t.Error("missing signed read-only owner identity")
 			return nil, errors.New("identity rejected")
 		}
 		defer func() { _ = req.Body.Close() }()
-		if mode.Load() == unavailable {
+		if !isKafka && mode.Load() == unavailable {
 			return nil, errors.New("unavailable fixture")
 		}
 		var message struct {
@@ -118,7 +124,7 @@ func TestECSFederationMCP(t *testing.T) {
 		response := func(code int, body string) (*http.Response, error) {
 			return &http.Response{StatusCode: code, Header: http.Header{"Content-Type": {"application/json"}}, Body: io.NopCloser(strings.NewReader(body)), ContentLength: -1, Request: req}, nil
 		}
-		if mode.Load() == oversized {
+		if !isKafka && mode.Load() == oversized {
 			return response(http.StatusOK, strings.Repeat(" ", (128<<10)+1))
 		}
 		var result any
@@ -128,29 +134,38 @@ func TestECSFederationMCP(t *testing.T) {
 		case "notifications/initialized":
 			return response(http.StatusAccepted, "")
 		case "tools/list":
-			shape := json.RawMessage(ecsOutputFixture)
-			if mode.Load() == drift {
-				shape = json.RawMessage(ecsInputFixture)
+			if !isKafka && mode.Load() == drift {
+				shape = ecsInputFixture
 			}
-			if mode.Load() == revokeWhileListing {
+			if !isKafka && mode.Load() == revokeWhileListing {
 				if err := keys.Delete(ctx, key.ID); err != nil {
 					t.Error(err)
 				}
 			}
 			result = &sdk.ListToolsResult{Tools: []*sdk.Tool{
-				{Name: ecsSummaryTool, InputSchema: json.RawMessage(ecsInputFixture), OutputSchema: shape, Annotations: &sdk.ToolAnnotations{ReadOnlyHint: true}},
-				{Name: "ecs_unreviewed_tool", InputSchema: json.RawMessage(ecsInputFixture), Annotations: &sdk.ToolAnnotations{ReadOnlyHint: true}},
+				{Name: tool, InputSchema: json.RawMessage(ecsInputFixture), OutputSchema: json.RawMessage(shape), Annotations: &sdk.ToolAnnotations{ReadOnlyHint: true}},
+				{Name: unreviewed, InputSchema: json.RawMessage(ecsInputFixture), Annotations: &sdk.ToolAnnotations{ReadOnlyHint: true}},
 			}}
 		case "tools/call":
-			calls.Add(1)
-			if message.Params.Name != ecsSummaryTool {
+			if message.Params.Name != tool {
 				t.Error("called a non-allowlisted tool")
 			}
-			result = &sdk.CallToolResult{Content: []sdk.Content{&sdk.TextContent{Text: "untrusted content block"}}, StructuredContent: map[string]any{
-				"namespace": "private namespace", "last_error": "untrusted error string", "poll_ok": true, "inventory_ok": true,
-				"polled_at": observed, "namespace_uptodate_till": observed, "stale_after_seconds": 60,
-				"namespace_used_bytes": int64(9007199254740993), "namespace_quota_bytes": int64(9999999999999999), "bucket_count": 4, "at_quota_buckets": 1, "stale_buckets": 0,
-			}}
+			var data map[string]any
+			if isKafka {
+				kafkaCalls.Add(1)
+				data = map[string]any{"stale_after_seconds": 60, "clusters": []map[string]any{{
+					"cluster": "private kafka inventory", "cluster_id": "private identifier", "last_error": "untrusted error string",
+					"poll_ok": true, "size_incomplete": false, "metadata_unavailable": false, "polled_at": observed, "total_bytes": int64(9007199254740993), "topics": 6,
+				}}}
+			} else {
+				calls.Add(1)
+				data = map[string]any{
+					"namespace": "private namespace", "last_error": "untrusted error string", "poll_ok": true, "inventory_ok": true,
+					"polled_at": observed, "namespace_uptodate_till": observed, "stale_after_seconds": 60,
+					"namespace_used_bytes": int64(9007199254740993), "namespace_quota_bytes": int64(9999999999999999), "bucket_count": 4, "at_quota_buckets": 1, "stale_buckets": 0,
+				}
+			}
+			result = &sdk.CallToolResult{Content: []sdk.Content{&sdk.TextContent{Text: "untrusted content block"}}, StructuredContent: data}
 		default:
 			t.Error("unexpected downstream method", message.Method)
 			return nil, errors.New("method rejected")
@@ -165,10 +180,19 @@ func TestECSFederationMCP(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	federated := NewECSFederation("storage", proxy)
-	route := func(f *ECSFederation) *httptest.Server {
+	kafkaProxy, err := extensiongateway.New("queue", "/queue", extensiongateway.Config{Service: "queue", Namespace: "fixture", Port: 8080, MCPPath: "/mcp"}, fixtureKey, transport)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ecs := FederationTarget{ID: "storage", Gateway: proxy}
+	kafka := FederationTarget{ID: "queue", Gateway: kafkaProxy}
+	if NewFederation(ecs, ecs) != nil {
+		t.Fatal("ambiguous target enabled federation")
+	}
+	federated := NewFederation(ecs, kafka)
+	route := func(f *Federation) *httptest.Server {
 		e := echo.New()
-		e.POST("/api/mcp", NewHandler(&Reads{Access: access, ECSFederation: f, CatalogReads: CatalogReads{Auth: authSvc}}), middleware.SessionOrAPIKey(authSvc, keys, "mcp"))
+		e.POST("/api/mcp", NewHandler(&Reads{Access: access, Federation: f, CatalogReads: CatalogReads{Auth: authSvc}}), middleware.SessionOrAPIKey(authSvc, keys, "mcp"))
 		srv := httptest.NewServer(e)
 		t.Cleanup(srv.Close)
 		return srv
@@ -189,60 +213,81 @@ func TestECSFederationMCP(t *testing.T) {
 		t.Cleanup(func() { _ = s.Close() })
 		return s
 	}
-	wantTools := func(s *sdk.ClientSession, want bool) {
+	wantTools := func(s *sdk.ClientSession, wantECS, wantKafka bool) {
 		t.Helper()
 		list, err := s.ListTools(ctx, nil)
 		if err != nil {
 			t.Fatal(err)
 		}
-		var found, core bool
+		var ecs, kafka, core bool
 		for _, tool := range list.Tools {
-			found = found || tool.Name == federated.name
+			ecs = ecs || tool.Name == federated.ecs.name
+			kafka = kafka || tool.Name == federated.kafka.name
 			core = core || tool.Name == "phoenix_whoami"
-			if tool.Name == "ecs_unreviewed_tool" || strings.HasSuffix(tool.Name, "__ecs_unreviewed_tool") {
+			if strings.HasSuffix(tool.Name, "ecs_unreviewed_tool") || strings.HasSuffix(tool.Name, "kafka_set_threshold") {
 				t.Fatal("unreviewed tool disclosed")
 			}
 		}
-		if found != want || !core {
-			t.Fatalf("federated tool present=%v want=%v; core present=%v", found, want, core)
+		if ecs != wantECS || kafka != wantKafka || !core {
+			t.Fatalf("ECS present=%v want=%v; Kafka present=%v want=%v; core present=%v", ecs, wantECS, kafka, wantKafka, core)
 		}
 	}
 	srv := route(federated)
 	caller := connect(srv, "X-API-Key", rawKey)
-	wantTools(connect(route(nil), "X-API-Key", rawKey), false)
-	wantTools(connect(srv, "X-API-Key", unscoped), false)
+	bothCaller := connect(srv, "X-API-Key", both)
+	wantTools(connect(route(nil), "X-API-Key", both), false, false)
+	wantTools(connect(route(NewFederation(ecs, FederationTarget{})), "X-API-Key", both), true, false)
+	wantTools(connect(srv, "X-API-Key", unscoped), false, false)
 	session, err := authSvc.Login(ctx, member.Username, "ExamplePassword")
 	if err != nil {
 		t.Fatal(err)
 	}
-	wantTools(connect(srv, "Authorization", "Bearer "+session), false)
-	wantTools(caller, true)
-	res, err := caller.CallTool(ctx, &sdk.CallToolParams{Name: federated.name, Arguments: struct{}{}})
+	wantTools(connect(srv, "Authorization", "Bearer "+session), false, false)
+	wantTools(caller, true, false)
+	wantTools(bothCaller, true, true)
+	if res, err := caller.CallTool(ctx, &sdk.CallToolParams{Name: federated.kafka.name, Arguments: struct{}{}}); (err == nil && !res.IsError) || kafkaCalls.Load() != 0 {
+		t.Fatal("Kafka invoked without a matching key scope")
+	}
+	if res, err := bothCaller.CallTool(ctx, &sdk.CallToolParams{Name: "ext__queue__kafka_set_threshold", Arguments: struct{}{}}); (err == nil && !res.IsError) || kafkaCalls.Load() != 0 {
+		t.Fatal("unreviewed Kafka mutation was dispatched")
+	}
+	res, err := bothCaller.CallTool(ctx, &sdk.CallToolParams{Name: federated.kafka.name, Arguments: struct{}{}})
+	if err != nil || res.IsError {
+		t.Fatalf("approved Kafka call failed: %v", err)
+	}
+	data, err := json.Marshal(res)
+	if err != nil || !strings.Contains(string(data), `"total_bytes":9007199254740993`) || !strings.Contains(string(data), `"topics":6`) || strings.Contains(string(data), "untrusted") || strings.Contains(string(data), "private") || kafkaCalls.Load() != 1 {
+		t.Fatal("invalid Kafka projection, data escaped or bytes lost precision")
+	}
+	res, err = caller.CallTool(ctx, &sdk.CallToolParams{Name: federated.ecs.name, Arguments: struct{}{}})
 	if err != nil || res.IsError {
 		t.Fatalf("approved call failed: %v", err)
 	}
-	data, err := json.Marshal(res)
+	data, err = json.Marshal(res)
 	if err != nil || !strings.Contains(string(data), `"used_bytes":9007199254740993`) || !strings.Contains(string(data), `"complete":true`) || strings.Contains(string(data), "untrusted") || strings.Contains(string(data), "private namespace") || calls.Load() != 1 {
 		t.Fatal("invalid projection, data escaped or bytes lost precision")
 	}
 	denyCached := func() {
 		t.Helper()
-		res, err := caller.CallTool(ctx, &sdk.CallToolParams{Name: federated.name, Arguments: struct{}{}})
+		res, err := caller.CallTool(ctx, &sdk.CallToolParams{Name: federated.ecs.name, Arguments: struct{}{}})
 		if (err == nil && !res.IsError) || calls.Load() != 1 {
 			t.Fatal("cached invocation was dispatched")
 		}
 	}
 	for _, failure := range []int32{drift, unavailable, oversized} {
 		mode.Store(failure)
-		wantTools(caller, false)
+		wantTools(bothCaller, false, true)
 		denyCached()
 	}
 	mode.Store(safe)
 	grant()
-	wantTools(caller, false)
+	wantTools(bothCaller, false, false)
 	denyCached()
+	if res, err := bothCaller.CallTool(ctx, &sdk.CallToolParams{Name: federated.kafka.name, Arguments: struct{}{}}); (err == nil && !res.IsError) || kafkaCalls.Load() != 1 {
+		t.Fatal("cached Kafka invocation worked after grant revocation")
+	}
 	grant(domain.ExtensionGrant{ExtensionID: "*", Level: domain.ExtensionRead})
-	wantTools(caller, true)
+	wantTools(bothCaller, true, true)
 	mode.Store(revokeWhileListing)
 	denyCached()
 }
