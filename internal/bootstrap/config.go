@@ -146,7 +146,10 @@ type Config struct {
 	// are ignored even if present. This is a sidebar iframe hook, not a monitor type.
 	ExtensionsJSON string `env:"PHOENIX_EXTENSIONS" envDefault:""`
 	// MCPECSFederationID opts one registered ECS extension into the read-only pilot.
-	MCPECSFederationID       string `env:"MCP_ECS_FEDERATION_EXTENSION_ID"`
+	MCPECSFederationID string `env:"MCP_ECS_FEDERATION_EXTENSION_ID"`
+	// MCPKafkaFederationID opts one registered Kafka extension into the read-only pilot.
+	MCPKafkaFederationID string `env:"MCP_KAFKA_FEDERATION_EXTENSION_ID"`
+
 	ExtensionLaunchSecretDir string `env:"PHOENIX_EXTENSION_LAUNCH_SECRET_DIR" envDefault:"/var/run/phoenix/extension-launch"`
 
 	// ProbeSecretKeyFile is the path to the 32-byte protected configuration key (optional).
