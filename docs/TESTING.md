@@ -1601,6 +1601,35 @@ the pinned fixture image and the Docker runner in
 `scripts/m8_binary_stage_ssh_sandbox.py`, as described in the M8 sections above.
 
 
+### Real ECS and Kafka MCP receivers (opt-in)
+
+Run the paired receiver gate from a Phoenix checkout with Go, Python 3, and
+the three projects' Go module caches available. Pass clean receiver worktrees
+at ECS `381dba1` and Kafka `204891a`; the script checks the exact revisions and
+does not fetch or modify either worktree.
+
+```bash
+bash scripts/test-federation-receivers.sh ../ecs-phoenix-ext ../kafka-phoenix-ext
+```
+
+The gate uses Go test overlays to run both production receiver muxes with
+in-memory snapshots and test-only signing material. A real MCP client uses
+one Phoenix `/api/mcp` endpoint to list and call both summaries. It checks the
+registered Service target before mapping it to an IPv4 loopback listener, then
+exercises schema/identity compatibility, redaction, the Kafka read ceiling,
+one-source timeout, a revoked grant with a cached tool name, and federation
+disabled. The gate rejects missing or skipped cases and preserves logs in its
+temporary directory on failure. Normal `go test ./...` skips the opt-in case.
+
+This gate does **not** test cluster DNS, Kubernetes Service routing,
+NetworkPolicy enforcement, or a live Kafka broker or ECS backend. For deployed
+acceptance, use a disposable namespace in an explicitly selected test context
+with a policy-enforcing CNI. Verify the actual API pod can call both registered
+Services with the intended egress and ingress rules, and that removing a
+required receiver ingress rule makes only that receiver unavailable. Repeat
+revocation across API pods and roll the pilot off while keeping the direct
+gateway available. Record versions and outcomes, not credentials or payloads.
+
 ## 3. Frontend Checks (Svelte)
 
 ### 3.1 Build
