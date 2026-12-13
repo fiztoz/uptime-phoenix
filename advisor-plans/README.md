@@ -28,8 +28,8 @@ The first work combines **A01** characterization and **A02** evidence, not a per
 | L02 | Update, clone, pause/resume, alert and maintenance workflows | P1 | L01 | L / high | Proposed |
 | L03 | Placement, associations, assignments and per-type parity | P1 | L02 + distributed gates | L / high | Proposed |
 | L04 | Destructive deletion and recovery evidence | P1 | L03 + destructive review | M / high | Proposed |
-| F01 | Reviewed extension catalog and read-only federation | P1 | A01 + extension review | L / high | Proposed |
-| F02 | Combined investigations against real ECS and Kafka receivers | P1 | A02, F01 | M / high | Proposed |
+| F01 | Reviewed extension catalog and read-only federation | P1 | A01 + extension review | L / high | Default-off ECS and Kafka summaries shipped (#372, #373) |
+| F02 | Combined investigations against real ECS and Kafka receivers | P1 | A02, F01 | M / high | Paired loopback gate; deployed Service and multi-source comparison pending |
 | B01 | Bounded bulk changes and automation client examples | P2 | L02 + per-action parity | M / high | Deferred |
 | G01 | Staged rollout, rollback rehearsal and support matrix | Required per release | Relevant increments | M / high | Proposed |
 
@@ -149,6 +149,8 @@ As of `e4367de`, `main` includes one-monitor investigation, fleet summary, deleg
 ### F02 · Prove multi-source investigation on real receivers
 
 **Goal:** a bounded, read-only comparison using Phoenix and approved ECS/Kafka data with independently labeled evidence. Use the [interoperability research](../research/extension-api-interoperability.md) as a starting point, not as proof of the new flow.
+
+The [paired receiver gate](../docs/TESTING.md#real-ecs-and-kafka-mcp-receivers-opt-in) exercises both native receivers from one MCP connection. It is loopback evidence, not deployed acceptance.
 
 - [ ] Confirm actual receiver versions and tool schemas, provision disposable signed fixtures, exercise initialize/list/call via the Phoenix endpoint and deployed Service network path. Verify effective subject, audience and read ceiling. Test Kafka threshold writes remain unavailable even to a write-capable owner.
 - [ ] **Exit:** demonstrate complete comparison, one-source timeout, user revocation on the next call, untrusted content as inert data, disabled federation and rollback. Record which systems and live paths were exercised, without payloads or credentials. Extension writes require a separate future protocol decision.
