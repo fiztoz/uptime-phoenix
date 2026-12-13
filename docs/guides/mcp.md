@@ -107,6 +107,42 @@ checker message, credentials, probe ID or maintenance title is returned.
   detected, not that every expected sample arrived. `truncated` is independent.
   Failure of the required history read returns an error instead of an empty success.
 
+## Federate an ECS namespace summary (operator opt-in)
+
+This pilot adds one tool to Phoenix's `/api/mcp`; it does not change the direct
+extension MCP endpoint or dashboard. It is off by default. An operator can set
+`MCP_ECS_FEDERATION_EXTENSION_ID=storage` (Helm: one `config.env` entry) to select
+one **already registered** ECS extension. That entry must have a programmatic
+Service gateway and an explicit `mcpPath`, with matching per-extension identity
+signing configuration on Phoenix and the receiver. The pilot pins the
+`ecs_namespace_summary` schemas from ECS revision `381dba1`. It does not import
+other tools, accept a caller-provided destination, or add Kafka tools.
+
+For that catalog ID the tool is `ext__storage__ecs_namespace_summary` and takes
+`{}`. A key needs `mcp:read` (or `mcp`), `ext:storage:read` (or a broader matching
+extension scope), and a current owner grant of at least read for `storage`.
+Session logins do not get this tool. Phoenix rechecks the key and grant before
+dispatch and signs a fresh receiver identity capped at read even for a write
+key. It never sends the original credential or cookies downstream.
+
+The result contains source ID, trace ID, poll and metering timestamps, poll and
+inventory status, usage and quota bytes, and bucket counts. It contains no
+namespace or bucket names, raw errors, links, or extension-provided text.
+`null` means evidence is unavailable, not zero. `complete` requires a successful
+poll and inventory, fresh poll and metering timestamps per the receiver's stale
+after threshold, and no stale buckets. ECS can report a recent poll with older
+metering; the two timestamps are intentionally separate.
+
+An unreachable, incompatible, oversized, or saturated receiver is omitted
+from discovery; a cached invocation fails rather than substituting data. Core
+MCP tools remain available. Verification and calls share a separate two-request
+limit per Phoenix process, a three-second deadline per attempt and a 128 KiB
+limit per upstream response. No cross-user result or discovery cache is used.
+Before enabling on a deployment, verify the registered Service path and the
+source egress/destination ingress policies with a read-scoped test key. Remove
+the environment variable and roll the Phoenix API pods to disable the pilot;
+existing direct extension access is unaffected.
+
 ## Change Phoenix from MCP
 
 An administrator can also run five bounded mutations. They are registered only

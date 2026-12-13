@@ -772,8 +772,15 @@ func Run(cfg Config) error {
 	escalationHandlers := handlers.NewEscalationHandlers(escalationSvc, accessSvc)
 	insightsHandlers := handlers.NewInsightsHandlers(insightsSvc)
 	var extensionHandlers *handlers.ExtensionHandlers
+	var ecsFederation *phoenixmcp.ECSFederation
 	if isAPI {
 		extensionHandlers = handlers.NewExtensionHandlers(cfg.ExtensionsJSON, accessSvc)
+		if cfg.MCPECSFederationID != "" {
+			ecsFederation = phoenixmcp.NewECSFederation(cfg.MCPECSFederationID, extensionHandlers.MCPGateway(cfg.MCPECSFederationID))
+			if ecsFederation == nil {
+				log.Warn("ECS MCP federation not enabled: no valid unique configured MCP gateway")
+			}
+		}
 		ticketStore := repo.NewExtensionLaunchStore(db)
 		ticketsEnabled, err := extensionHandlers.ConfigureTicketLaunches(cfg.ExtensionsJSON, cfg.PublicURL, cfg.ExtensionLaunchSecretDir, ticketStore, trustedProxyCIDRs)
 		if err != nil {
@@ -879,6 +886,7 @@ func Run(cfg Config) error {
 		MCP: phoenixmcp.NewHandler(&phoenixmcp.Reads{
 			Investigation: investigation, HealthSummary: healthSummary, Access: accessSvc, Monitors: monitorSvc,
 			Heartbeats: heartbeatSvc, Stats: monitorStatsSvc, Regional: regionalSvc, Alerts: alertSvc,
+			ECSFederation: ecsFederation,
 			CatalogReads: phoenixmcp.CatalogReads{
 				Auth: authSvc, Incidents: statusPageSvc, Maintenance: maintenanceSvc, Extensions: extensionHandlers,
 			},
