@@ -14,8 +14,108 @@ import (
 	"github.com/fiztoz/uptime-phoenix/internal/core/services"
 )
 
-// InvestigateMonitor serves a single authenticated, read-only evidence window.
-func InvestigateMonitor(svc *services.InvestigationService) echo.HandlerFunc {
+// CompareMonitors compares two or three explicitly selected visible monitors.
+func CompareMonitors(svc *services.InvestigationService) echo.HandlerFunc {
+	return func(c echo.Context) error {
+		c.Response().Header().Set("Cache-Control", "no-store")
+		userID, ok := userIDFromContext(c)
+		if !ok {
+			return unauthenticated(c)
+		}
+		var req struct {
+			MonitorIDs []int64 `json:"monitor_ids"`
+			From       string  `json:"from"`
+			To         string  `json:"to"`
+		}
+		if err := c.Bind(&req); err != nil {
+			return badRequest(c, "invalid_argument")
+		}
+		out, err := svc.Compare(c.Request().Context(), userID, req.MonitorIDs, req.From, req.To, time.Now())
+		return investigationResult(c, out, err)
+	}
+}
+
+func monitorWindow(c echo.Context) (int64, int64, string, string, error) {
+	userID, ok := userIDFromContext(c)
+	if !ok {
+		return 0, 0, "", "", unauthenticated(c)
+	}
+	id, err := strconv.ParseInt(c.Param("id"), 10, 64)
+	if err != nil || id < 1 {
+		return 0, 0, "", "", badRequest(c, "invalid_argument")
+	}
+	q, err := url.ParseQuery(c.Request().URL.RawQuery)
+	if err != nil {
+		return 0, 0, "", "", badRequest(c, "invalid_argument")
+	}
+	for name, values := range q {
+		if (name != "from" && name != "to") || len(values) != 1 || values[0] == "" {
+			return 0, 0, "", "", badRequest(c, "invalid_argument")
+		}
+	}
+	return userID, id, q.Get("from"), q.Get("to"), nil
+}
+
+// HealthChanges serves visible monitor changes since a required UTC instant.
+func HealthChanges(access *services.AccessService, svc *services.InvestigationService) echo.HandlerFunc {
+	return func(c echo.Context) error {
+		c.Response().Header().Set("Cache-Control", "no-store")
+		userID, ok := userIDFromContext(c)
+		if !ok {
+			return unauthenticated(c)
+		}
+		out, err := svc.Changes(c.Request().Context(), access, userID, c.QueryParam("since"), time.Now())
+		return investigationResult(c, out, err)
+	}
+}
+
+func investigationResult(c echo.Context, result any, err error) error {
+	switch {
+	case errors.Is(err, domain.ErrValidation):
+		return badRequest(c, "invalid_argument")
+	case errors.Is(err, ports.ErrNotFound):
+		return c.JSON(http.StatusNotFound, errorBody("not_found"))
+	case err != nil:
+		return c.JSON(http.StatusServiceUnavailable, errorBody("source_unavailable"))
+	default:
+		return c.JSON(http.StatusOK, result)
+	}
+}
+
+// HealthSummary serves the caller's current visible fleet counts.
+func HealthSummary(svc *services.HealthSummaryService) echo.HandlerFunc {
+	return func(c echo.Context) error {
+		c.Response().Header().Set("Cache-Control", "no-store")
+		userID, ok := userIDFromContext(c)
+		if !ok {
+			return unauthenticated(c)
+		}
+		if c.Request().URL.RawQuery != "" {
+			return badRequest(c, "invalid_argument")
+		}
+		out, err := svc.Summarize(c.Request().Context(), userID, time.Now())
+		if err != nil {
+			return c.JSON(http.StatusServiceUnavailable, errorBody("source_unavailable"))
+		}
+		return c.JSON(http.StatusOK, out)
+	}
+}
+
+// MonitorTimeline serves bounded lifecycle events for one visible monitor.
+func MonitorTimeline(svc *services.InvestigationService) echo.HandlerFunc {
+	return func(c echo.Context) error {
+		c.Response().Header().Set("Cache-Control", "no-store")
+		userID, id, from, to, err := monitorWindow(c)
+		if err != nil {
+			return err
+		}
+		out, err := svc.Timeline(c.Request().Context(), userID, id, from, to, time.Now())
+		return investigationResult(c, out, err)
+	}
+}
+
+// Availability serves existing sample uptime for one visible local monitor.
+func Availability(svc *services.InvestigationService) echo.HandlerFunc {
 	return func(c echo.Context) error {
 		c.Response().Header().Set("Cache-Control", "no-store")
 		userID, ok := userIDFromContext(c)
@@ -26,25 +126,33 @@ func InvestigateMonitor(svc *services.InvestigationService) echo.HandlerFunc {
 		if err != nil || id < 1 {
 			return badRequest(c, "invalid_argument")
 		}
-		q, err := url.ParseQuery(c.Request().URL.RawQuery)
+		out, err := svc.Availability(c.Request().Context(), userID, id, time.Now())
+		return investigationResult(c, out, err)
+	}
+}
+
+// RelatedFailures lists visible monitors with overlapping down evidence.
+func RelatedFailures(access *services.AccessService, svc *services.InvestigationService) echo.HandlerFunc {
+	return func(c echo.Context) error {
+		c.Response().Header().Set("Cache-Control", "no-store")
+		userID, id, from, to, err := monitorWindow(c)
 		if err != nil {
-			return badRequest(c, "invalid_argument")
+			return err
 		}
-		for name, values := range q {
-			if (name != "from" && name != "to") || len(values) != 1 || values[0] == "" {
-				return badRequest(c, "invalid_argument")
-			}
+		out, err := svc.Related(c.Request().Context(), access, userID, id, from, to, time.Now())
+		return investigationResult(c, out, err)
+	}
+}
+
+// InvestigateMonitor serves a single authenticated, read-only evidence window.
+func InvestigateMonitor(svc *services.InvestigationService) echo.HandlerFunc {
+	return func(c echo.Context) error {
+		c.Response().Header().Set("Cache-Control", "no-store")
+		userID, id, from, to, err := monitorWindow(c)
+		if err != nil {
+			return err
 		}
-		result, err := svc.Investigate(c.Request().Context(), userID, id, q.Get("from"), q.Get("to"), time.Now())
-		switch {
-		case errors.Is(err, domain.ErrValidation):
-			return badRequest(c, "invalid_argument")
-		case errors.Is(err, ports.ErrNotFound):
-			return c.JSON(http.StatusNotFound, errorBody("not_found"))
-		case err != nil:
-			return c.JSON(http.StatusServiceUnavailable, errorBody("source_unavailable"))
-		default:
-			return c.JSON(http.StatusOK, result)
-		}
+		result, err := svc.Investigate(c.Request().Context(), userID, id, from, to, time.Now())
+		return investigationResult(c, result, err)
 	}
 }

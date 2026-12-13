@@ -23,6 +23,12 @@ type listMonitorsArgs struct {
 type monitorArgs struct {
 	MonitorID int64 `json:"monitor_id"`
 }
+type comparisonArgs struct {
+	MonitorIDs []int64 `json:"monitor_ids"`
+	From       string  `json:"from,omitempty"`
+	To         string  `json:"to,omitempty"`
+}
+
 type investigationArgs struct {
 	MonitorID int64  `json:"monitor_id"`
 	From      string `json:"from,omitempty" jsonschema:"Inclusive RFC3339 start; defaults to 24 hours before to. Maximum span 30 days."`
@@ -84,9 +90,33 @@ func (r *Reads) checkMonitor(ctx context.Context, userID, id int64) error {
 	return err
 }
 func registerMonitors(s *sdk.Server, r *Reads, p principal) {
+	if r.HealthSummary != nil {
+		readTool(s, "phoenix_get_health_summary", "Count visible monitors by current health. Paused is separate from recorded status, and unknown is not up. This is not a page of monitor names.", func(ctx context.Context, _ struct{}) (*services.HealthSummary, error) {
+			return r.HealthSummary.Summarize(ctx, p.UserID, time.Now())
+		})
+	}
+	if r.Investigation != nil {
+		readTool(s, "phoenix_get_health_changes", "List visible monitors with evidence since an RFC3339 instant. Hidden monitors are omitted. Unrestricted visibility is rejected until a bounded storage query exists.", func(ctx context.Context, a struct {
+			Since string `json:"since"`
+		}) (*services.HealthChanges, error) {
+			return r.Investigation.Changes(ctx, r.Access, p.UserID, a.Since, time.Now())
+		})
+	}
 	if r.Investigation != nil {
 		readTool(s, "phoenix_investigate_monitor", "Read current pause, maintenance and alert context alongside up to 100 recent local samples or overall policy intervals, newest first. Missing evidence is not downtime.", func(ctx context.Context, a investigationArgs) (*services.Investigation, error) {
 			return r.Investigation.Investigate(ctx, p.UserID, a.MonitorID, a.From, a.To, time.Now())
+		})
+		readTool(s, "phoenix_get_availability_report", "Read existing 24-hour and 30-day sample uptime for one visible local monitor. Overall monitors return a coverage gap instead of local samples.", func(ctx context.Context, a monitorArgs) (*services.AvailabilityReport, error) {
+			return r.Investigation.Availability(ctx, p.UserID, a.MonitorID, time.Now())
+		})
+		readTool(s, "phoenix_find_related_failures", "List visible monitors whose down evidence overlaps one monitor. This is time overlap, not a diagnosed cause.", func(ctx context.Context, a investigationArgs) (*services.RelatedFailures, error) {
+			return r.Investigation.Related(ctx, r.Access, p.UserID, a.MonitorID, a.From, a.To, time.Now())
+		})
+		readTool(s, "phoenix_get_incident_timeline", "Read up to 100 recent observation, alert, and maintenance boundaries for one visible monitor. Titles and messages are omitted.", func(ctx context.Context, a investigationArgs) (*services.MonitorTimeline, error) {
+			return r.Investigation.Timeline(ctx, p.UserID, a.MonitorID, a.From, a.To, time.Now())
+		})
+		readTool(s, "phoenix_compare_monitors", "Compare two or three explicitly selected visible monitors. A hidden monitor fails the entire comparison.", func(ctx context.Context, a comparisonArgs) (*services.MonitorComparison, error) {
+			return r.Investigation.Compare(ctx, p.UserID, a.MonitorIDs, a.From, a.To, time.Now())
 		})
 	}
 	readTool(s, "phoenix_list_monitors", "List visible monitors and last recorded health. Filters apply before the limit.", func(ctx context.Context, a listMonitorsArgs) (any, error) {
