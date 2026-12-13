@@ -29,6 +29,7 @@ your personal configuration and revoke it in Phoenix when you remove access.
 | `phoenix_get_health_changes` | Visible monitors with evidence since an RFC3339 instant. Hidden monitors are omitted. |
 | `phoenix_get_health_summary` | Counts of visible monitors by current health. Paused is separate from recorded status, and unknown is not up. |
 | `phoenix_get_incident_timeline` | Up to 100 observation, alert, and maintenance boundaries for one visible monitor. Messages and titles are omitted. |
+| `phoenix_find_related_failures` | Visible monitors whose down evidence overlaps one monitor. This is time overlap, not a diagnosed cause. |
 | `phoenix_get_availability_report` | Existing 24-hour and 30-day sample uptime for one visible local monitor. Overall monitors do not reuse local samples. |
 | `phoenix_compare_monitors` | Safe summaries for two or three explicitly selected visible monitors. One hidden monitor fails the entire comparison. |
 | `phoenix_investigate_monitor` | Up to 100 recent observations for one visible monitor, with live pause, maintenance and alert context. [REST equivalent](#investigate-one-monitor). |
@@ -65,6 +66,10 @@ healthy empty fleet.
 ## Read sample availability
 
 `phoenix_get_availability_report` takes `monitor_id` and returns the existing sample-based 24-hour and 30-day percentages. REST callers use `GET /api/automation/v1/monitors/{id}/availability`. A null percentage means no effective observations, not zero or full uptime. Maintenance checks are excluded by the existing calculation. For a multi-probe monitor, the report returns `overall_uptime_unavailable` instead of presenting local samples as overall availability.
+
+## Find overlapping failures
+
+`phoenix_find_related_failures` uses `monitor_id`, `from`, and `to`. REST callers use `GET /api/automation/v1/monitors/{id}/related-failures`. It returns at most 20 other visible monitors with overlapping down evidence and labels the relation `time_overlap`. It does not identify a cause, include hidden monitors, or scan an unrestricted administrator's full fleet.
 
 ## Investigate one monitor
 
