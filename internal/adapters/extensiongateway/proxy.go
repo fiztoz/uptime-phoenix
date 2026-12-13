@@ -46,6 +46,7 @@ type Proxy struct {
 	id        string
 	secret    []byte
 	mcp       string
+	mcpTarget url.URL
 	bodyLimit int64
 	handler   *httputil.ReverseProxy
 }
@@ -91,6 +92,8 @@ func New(id, base string, cfg Config, secret string, transport http.RoundTripper
 	}
 	target := url.URL{Scheme: "http", Host: net.JoinHostPort(cfg.Service+"."+cfg.Namespace+".svc", strconv.Itoa(cfg.Port))}
 	p := &Proxy{id: id, mcp: cfg.MCPPath, secret: []byte(secret), bodyLimit: cfg.MaxRequestBytes}
+	p.mcpTarget = target
+	p.mcpTarget.Path = base + cfg.MCPPath
 	p.handler = &httputil.ReverseProxy{
 		Transport:     transport,
 		FlushInterval: -1,

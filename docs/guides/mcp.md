@@ -88,10 +88,15 @@ checker message, credentials, probe ID or maintenance title is returned.
 
 - `window` includes `from` and excludes `to`. The end defaults to now and cannot
   be in the future. The start defaults to 24 hours before the end; maximum span
-  is 30 days. Output times are UTC. Shorten the window if `truncated` is true.
+  is 30 days. Output times are UTC.
 - `observations` are newest first. `scope: local` reports recorded checks and
-  positive measured `ping_ms` where present. `scope: overall` reports retained
-  policy intervals with exclusive `end` and no latency. Never interpret an
+  positive measured `ping_ms` where present. For a truncated local page, reuse
+  the response's `window.from` and `window.to`, and send `next_before_time` and
+  `next_before_id` as `before_time` and `before_id` to get the next older page.
+  A timestamp alone is not a cursor: several checks can share it.
+- `scope: overall` reports retained policy intervals with exclusive `end` and
+  no latency. Use a shorter window if truncated; overall pages do not accept
+  the local cursor. Never interpret an
   empty array, `unknown`, or a gap as either healthy or down.
 - `current` describes **now**, not the historical window. `paused` means checks
   are stopped; `maintenance_active` means alert suppression is active. `open_alert`
@@ -119,8 +124,83 @@ normal session authorization, not an API key. Disable it, navigate away or sign
 out to withdraw access. Withdrawal cannot recall data already shared. Other
 browsers keep the normal dashboard without an opt-in control.
 
-This pilot has no write or confirmation tool. The following existing admin
-operations belong to the remote MCP endpoint, not the browser pilot.
+This pilot has no write or confirmation tool. Federation and admin operations
+are separate remote MCP features and are not available through the browser pilot.
+
+## Federate ECS and Kafka summaries (operator opt-in)
+
+Federation adds only reviewed summary tools to Phoenix's `/api/mcp`. It does
+not change the direct extension MCP endpoint or dashboard. Both options are off
+by default and select an **already registered** extension (Helm: `config.env`):
+
+| Select a catalog ID | Example tool name | Pinned receiver revision |
+| --- | --- | --- |
+| `MCP_ECS_FEDERATION_EXTENSION_ID=storage` | `ext__storage__ecs_namespace_summary` | ECS `381dba1` |
+| `MCP_KAFKA_FEDERATION_EXTENSION_ID=queue` | `ext__queue__kafka_clusters_summary` | Kafka `204891a` |
+
+Use distinct IDs if both are enabled. Each entry needs a programmatic Service
+gateway, explicit `mcpPath`, and matching per-extension signing configuration
+on Phoenix and the receiver. Phoenix pins the input and output schemas and
+never accepts a caller-provided destination or imports additional tools.
+
+Both tools take `{}`. A key needs `mcp:read` (or `mcp`), the corresponding
+`ext:<id>:read` scope (or a broader matching extension scope), and a current
+owner grant of at least read for that ID. Session logins do not get these
+tools. Phoenix rechecks the key and grant before dispatch and signs a fresh
+receiver identity capped at read even for a write key. It never sends the
+original credential or cookies downstream.
+
+The ECS result contains source ID, trace ID, poll and metering timestamps, poll and
+inventory status, usage and quota bytes, and bucket counts. It contains no
+namespace or bucket names, raw errors, links, or extension-provided text.
+`null` means evidence is unavailable, not zero. `complete` requires a successful
+poll and inventory, fresh poll and metering timestamps per the receiver's stale
+after threshold, and no stale buckets. ECS can report a recent poll with older
+metering; the two timestamps are intentionally separate.
+
+The Kafka result contains source ID, trace ID, the range of fresh successful
+poll times, and counts of configured, fresh, storage-covered, and topic-covered
+clusters. `total_bytes` is the sum of replica-inclusive storage across all
+configured clusters, or `null` if any cluster lacks fresh complete storage
+data. `topics` additionally requires complete metadata for every cluster.
+`complete` requires at least one cluster and coverage for both totals. An empty
+installation reports neither total. The response omits cluster, broker and
+topic identities, raw errors and threshold settings. Threshold changes are
+never federated, even when the key can change them on the direct Kafka endpoint.
+
+An unreachable, incompatible, oversized, or saturated receiver is omitted
+from discovery; a cached invocation fails rather than substituting data. Core
+MCP tools remain available. Verification and calls share a separate two-request
+limit per Phoenix process, a three-second deadline per attempt and a 128 KiB
+limit per upstream response. No cross-user result or discovery cache is used.
+Before enabling on a deployment, verify the registered Service path and the
+source egress/destination ingress policies with a read-scoped test key. Remove
+the corresponding environment variable and roll the Phoenix API pods to disable it;
+existing direct extension access is unaffected.
+
+### Read one monitor with selected extension evidence
+
+`phoenix_investigate_monitor_with_extensions` combines the existing monitor
+investigation with one or two explicitly selected, authorized catalog IDs.
+For example, if both definitions above are enabled and the caller has both
+grants:
+
+```json
+{"monitor_id": 42, "extension_ids": ["storage", "queue"]}
+```
+
+Optional `from` and `to` apply only to **monitor** observations; extensions return
+their current retained summaries and own poll or metering timestamps. This
+tool does not discover dependencies or infer a cause. A hidden monitor or a
+denied, disabled, or missing source rejects the entire request before
+contacting either receiver.
+
+The response contains the usual `monitor` investigation and an `extensions`
+array in request order. Each entry has its own `status`: `available` with its
+ECS or Kafka summary (whose own `complete` flag still applies), `timed_out`, or
+`unavailable` with no summary. An unavailable source does not erase the
+monitor or the other source. The calls share the existing two-request budget,
+with up to three seconds per receiver and eight seconds for the whole tool.
 
 ## Change Phoenix from MCP
 

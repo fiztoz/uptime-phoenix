@@ -772,8 +772,13 @@ func Run(cfg Config) error {
 	escalationHandlers := handlers.NewEscalationHandlers(escalationSvc, accessSvc)
 	insightsHandlers := handlers.NewInsightsHandlers(insightsSvc)
 	var extensionHandlers *handlers.ExtensionHandlers
+	var federation *phoenixmcp.Federation
 	if isAPI {
 		extensionHandlers = handlers.NewExtensionHandlers(cfg.ExtensionsJSON, accessSvc)
+		federation = phoenixmcp.NewFederation(
+			phoenixmcp.FederationTarget{ID: cfg.MCPECSFederationID, Gateway: extensionHandlers.MCPGateway(cfg.MCPECSFederationID)},
+			phoenixmcp.FederationTarget{ID: cfg.MCPKafkaFederationID, Gateway: extensionHandlers.MCPGateway(cfg.MCPKafkaFederationID)},
+		)
 		ticketStore := repo.NewExtensionLaunchStore(db)
 		ticketsEnabled, err := extensionHandlers.ConfigureTicketLaunches(cfg.ExtensionsJSON, cfg.PublicURL, cfg.ExtensionLaunchSecretDir, ticketStore, trustedProxyCIDRs)
 		if err != nil {
@@ -879,6 +884,7 @@ func Run(cfg Config) error {
 		MCP: phoenixmcp.NewHandler(&phoenixmcp.Reads{
 			Investigation: investigation, HealthSummary: healthSummary, Access: accessSvc, Monitors: monitorSvc,
 			Heartbeats: heartbeatSvc, Stats: monitorStatsSvc, Regional: regionalSvc, Alerts: alertSvc,
+			Federation: federation,
 			CatalogReads: phoenixmcp.CatalogReads{
 				Auth: authSvc, Incidents: statusPageSvc, Maintenance: maintenanceSvc, Extensions: extensionHandlers,
 			},

@@ -33,7 +33,9 @@ type Investigation struct {
 		Complete bool     `json:"complete"`
 		Gaps     []string `json:"gaps"`
 	} `json:"coverage"`
-	Truncated bool `json:"truncated"`
+	Truncated      bool       `json:"truncated"`
+	NextBeforeTime *time.Time `json:"next_before_time,omitempty"`
+	NextBeforeID   *int64     `json:"next_before_id,omitempty"`
 }
 
 // InvestigationObservation is either a local sample or a policy interval.
@@ -68,10 +70,30 @@ func NewInvestigationService(health *MonitorHealthService, heartbeats ports.Hear
 // Investigate returns at most 100 observations newest first on [from,to).
 // The explicit clock anchors defaults and prevents transport-dependent windows.
 func (s *InvestigationService) Investigate(ctx context.Context, userID, id int64, from, to string, now time.Time) (*Investigation, error) {
+	return s.investigate(ctx, userID, id, from, to, "", 0, now)
+}
+
+// InvestigateBefore resumes a local page strictly before the returned cursor.
+func (s *InvestigationService) InvestigateBefore(ctx context.Context, userID, id int64, from, to, before string, beforeID int64, now time.Time) (*Investigation, error) {
+	if from == "" || to == "" || before == "" || beforeID < 1 {
+		return nil, domain.ErrValidation
+	}
+	return s.investigate(ctx, userID, id, from, to, before, beforeID, now)
+}
+
+func (s *InvestigationService) investigate(ctx context.Context, userID, id int64, from, to, before string, beforeID int64, now time.Time) (*Investigation, error) {
 	now = now.UTC()
 	start, end, err := investigationWindow(from, to, now)
 	if err != nil || id < 1 {
 		return nil, domain.ErrValidation
+	}
+	var cursor time.Time
+	if before != "" {
+		cursor, err = time.Parse(time.RFC3339Nano, before)
+		if err != nil || cursor.Before(start) || !cursor.Before(end) {
+			return nil, domain.ErrValidation
+		}
+		cursor = cursor.UTC()
 	}
 	ctx = WithLiveAccess(ctx)
 	if err := s.health.denyIfHidden(ctx, userID, id); err != nil {
@@ -90,6 +112,9 @@ func (s *InvestigationService) Investigate(ctx context.Context, userID, id int64
 		return nil, fmt.Errorf("reading policy observations: %w", err)
 	}
 	if overall {
+		if before != "" {
+			return nil, domain.ErrValidation
+		}
 		out.Scope = "overall"
 		out.addIntervals(intervals)
 		// The unbound alert store only describes the local assignment. A false
@@ -97,11 +122,20 @@ func (s *InvestigationService) Investigate(ctx context.Context, userID, id int64
 		out.Coverage.Gaps = append(out.Coverage.Gaps, "overall_alerts_unavailable")
 	} else {
 		out.Scope = "local"
-		// The existing recent-reader port has an inclusive upper bound.
-		rows, err := s.heartbeats.ListRecentByMonitor(ctx, id, start, end.Add(-time.Nanosecond), investigationLimit+1)
+		var rows []*domain.Heartbeat
+		if before != "" {
+			reader, ok := s.heartbeats.(ports.HeartbeatCursorReader)
+			if !ok {
+				return nil, domain.ErrValidation
+			}
+			rows, err = reader.ListRecentBefore(ctx, id, start, end.Add(-time.Nanosecond), cursor, beforeID, investigationLimit+1)
+		} else {
+			rows, err = s.heartbeats.ListRecentByMonitor(ctx, id, start, end.Add(-time.Nanosecond), investigationLimit+1)
+		}
 		if err != nil {
 			return nil, fmt.Errorf("reading local observations: %w", err)
 		}
+		var lastID int64
 		for _, row := range rows {
 			if row.Time.Before(start) || !row.Time.Before(end) {
 				continue
@@ -110,11 +144,16 @@ func (s *InvestigationService) Investigate(ctx context.Context, userID, id int64
 				out.Truncated = true
 				break
 			}
+			lastID = row.ID
 			obs := InvestigationObservation{Time: row.Time.UTC(), Status: strings.ToLower(row.Status.String())}
 			if row.Ping > 0 {
 				obs.Ping = new(row.Ping)
 			}
 			out.Observations = append(out.Observations, obs)
+		}
+		if out.Truncated && len(out.Observations) > 0 {
+			out.NextBeforeTime = new(out.Observations[len(out.Observations)-1].Time)
+			out.NextBeforeID = new(lastID)
 		}
 		if len(out.Observations) == 0 {
 			out.Coverage.Gaps = append(out.Coverage.Gaps, "no_local_observations")

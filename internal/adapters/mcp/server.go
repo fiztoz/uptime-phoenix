@@ -33,6 +33,7 @@ type Reads struct {
 	Stats         *services.MonitorStatsService
 	Regional      *services.MonitorRegionalService
 	Alerts        *services.AlertService
+	Federation    *Federation
 	CatalogReads
 }
 
@@ -78,6 +79,7 @@ func NewHandler(reads *Reads) echo.HandlerFunc {
 				return result, err
 			}
 		})
+		reads.registerFederation(r.Context(), s, p)
 		return s
 	}, &sdk.StreamableHTTPOptions{Stateless: true, JSONResponse: true, MaxRequestBodyBytes: 1 << 20})
 	protected := http.NewCrossOriginProtection().Handler(handler)

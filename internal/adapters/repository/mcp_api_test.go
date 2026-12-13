@@ -363,6 +363,46 @@ func verifyMCPReadAPI(t *testing.T, engine string) {
 	if status := req("POST", "", strings.Repeat(" ", 1<<20)+ping); status != 413 {
 		t.Fatal("body cap", status)
 	}
+	// Place the page boundary inside a same-second tie. The one row on
+	// page two must be the oldest insert, not an empty page or a repeat.
+	tie := at.Add(3 * time.Second)
+	for i := range 101 {
+		if err := repos.heartbeats.Save(ctx, &domain.Heartbeat{MonitorID: visible.ID, Time: tie, Status: domain.StatusUp, Ping: i + 1}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	pageFrom, pageTo := tie.Format(time.RFC3339), tie.Add(time.Second).Format(time.RFC3339)
+	window := "?from=" + pageFrom + "&to=" + pageTo
+	var firstPage services.Investigation
+	if err := json.Unmarshal([]byte(investigate(readKey, visible.ID, window, 200)), &firstPage); err != nil {
+		t.Fatal(err)
+	}
+	if !firstPage.Truncated || len(firstPage.Observations) != 100 || firstPage.NextBeforeTime == nil || !firstPage.NextBeforeTime.Equal(tie) || firstPage.NextBeforeID == nil {
+		t.Fatalf("missing first-page cursor: truncated=%v count=%d", firstPage.Truncated, len(firstPage.Observations))
+	}
+	before, beforeID := firstPage.NextBeforeTime.Format(time.RFC3339), *firstPage.NextBeforeID
+	query := fmt.Sprintf("%s&before_time=%s&before_id=%d", window, before, beforeID)
+	for _, raw := range []string{
+		investigate(readKey, visible.ID, query, 200),
+		call(c, "investigate_monitor", map[string]any{"monitor_id": visible.ID, "from": pageFrom, "to": pageTo, "before_time": before, "before_id": beforeID}, false),
+	} {
+		var page services.Investigation
+		if err := json.Unmarshal([]byte(raw), &page); err != nil {
+			t.Fatal(err)
+		}
+		if page.Truncated || page.NextBeforeTime != nil || page.NextBeforeID != nil || len(page.Observations) != 1 || page.Observations[0].Ping == nil || *page.Observations[0].Ping != 1 {
+			t.Fatalf("second page lost the oldest same-second row: %s", raw)
+		}
+	}
+	investigate(readKey, visible.ID, window+"&before_time="+before, 400)
+	investigate(readKey, hidden.ID, query, 404)
+	timelineRequest := httptest.NewRequest(http.MethodGet, fmt.Sprintf("/api/automation/v1/monitors/%d/timeline%s", visible.ID, query), nil)
+	timelineRequest.Header.Set("Authorization", readKey)
+	timelineResponse := httptest.NewRecorder()
+	router.ServeHTTP(timelineResponse, timelineRequest)
+	if timelineResponse.Code != http.StatusBadRequest {
+		t.Fatalf("timeline accepted investigation cursor: status=%d", timelineResponse.Code)
+	}
 	// On a multi-probe monitor, local samples must not stand in for
 	// missing or contradictory policy health.
 	probe := f.remote(t, probeRegistryID1, "mcp-region")

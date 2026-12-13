@@ -56,14 +56,52 @@ func SessionOrAPIKey(authSvc *services.AuthService, apiKeyRepo ports.APIKeyRepos
 // authenticateAPIKey reloads both the credential and its owner on each request.
 func authenticateAPIKey(c echo.Context, authSvc *services.AuthService, repo ports.APIKeyRepository, key, scope string, next echo.HandlerFunc) error {
 	ctx := c.Request().Context()
-	ak, user := activeAPIKeyPrincipal(ctx, authSvc, repo, key)
+	if key == "" {
+		return c.JSON(http.StatusUnauthorized, map[string]string{"error": "invalid API key"})
+	}
+	hash := services.FingerprintAPIKey(key)
+	ak, user := activeAPIKeyPrincipal(ctx, authSvc, repo, hash)
 	if ak == nil {
 		return c.JSON(http.StatusUnauthorized, map[string]string{"error": "invalid API key"})
 	}
+	scopes, allowed := effectiveAPIKeyScopes(ak, user)
+	if !allowed {
+		return c.JSON(http.StatusForbidden, map[string]string{"error": "API key access is disabled"})
+	}
+	if !domain.APIKeyHasScope(scopes, scope) {
+		return c.JSON(http.StatusUnauthorized, map[string]string{"error": "required API key scope is missing"})
+	}
+	if scope == "mcp" {
+		expectedKeyID, expectedUserID := ak.ID, user.ID
+		ctx = context.WithValue(ctx, liveMCPKey{}, func(ctx context.Context, id string) bool {
+			current, owner := activeAPIKeyPrincipal(ctx, authSvc, repo, hash)
+			if current == nil || current.ID != expectedKeyID || owner.ID != expectedUserID {
+				return false
+			}
+			live, ok := effectiveAPIKeyScopes(current, owner)
+			return ok && domain.APIKeyHasScope(live, "mcp") && domain.APIKeyExtensionLevel(live, id).AtLeast(domain.ExtensionRead)
+		})
+	}
+	c.SetRequest(c.Request().WithContext(services.WithLiveAccess(ctx)))
+	c.Set(ContextUserIDKey, user.ID)
+	c.Set(handlers.ContextAPIKeyKey, domain.APIKeyPrincipal{ID: ak.ID, Scopes: scopes})
+	return next(c)
+}
+
+type liveMCPKey struct{}
+
+// RecheckMCPExtensionKey reauthorizes the originating key after downstream
+// discovery, without passing its plaintext or fingerprint to the caller.
+func RecheckMCPExtensionKey(ctx context.Context, extensionID string) bool {
+	check, _ := ctx.Value(liveMCPKey{}).(func(context.Context, string) bool)
+	return check != nil && check(ctx, extensionID)
+}
+
+func effectiveAPIKeyScopes(ak *domain.APIKey, user *domain.User) ([]string, bool) {
 	scopes := ak.Scopes
 	if !user.IsAdmin {
 		if !user.CanCreateAPIKeys || ak.ExpiresAt == nil {
-			return c.JSON(http.StatusForbidden, map[string]string{"error": "API key access is disabled"})
+			return nil, false
 		}
 		// Re-evaluate an older key after demotion; admin-only scopes cannot
 		// survive a role change even if its owner can still create keys.
@@ -76,20 +114,14 @@ func authenticateAPIKey(c echo.Context, authSvc *services.AuthService, repo port
 			}
 		}
 	}
-	if !domain.APIKeyHasScope(scopes, scope) {
-		return c.JSON(http.StatusUnauthorized, map[string]string{"error": "required API key scope is missing"})
-	}
-	c.SetRequest(c.Request().WithContext(services.WithLiveAccess(ctx)))
-	c.Set(ContextUserIDKey, user.ID)
-	c.Set(handlers.ContextAPIKeyKey, domain.APIKeyPrincipal{ID: ak.ID, Scopes: scopes})
-	return next(c)
+	return scopes, true
 }
 
-func activeAPIKeyPrincipal(ctx context.Context, authSvc *services.AuthService, repo ports.APIKeyRepository, key string) (*domain.APIKey, *domain.User) {
-	if key == "" || authSvc == nil || repo == nil {
+func activeAPIKeyPrincipal(ctx context.Context, authSvc *services.AuthService, repo ports.APIKeyRepository, hash string) (*domain.APIKey, *domain.User) {
+	if authSvc == nil || repo == nil {
 		return nil, nil
 	}
-	ak, err := repo.GetByHash(ctx, services.FingerprintAPIKey(key))
+	ak, err := repo.GetByHash(ctx, hash)
 	if err != nil || ak == nil || !ak.Active || services.APIKeyExpired(ak, time.Now()) {
 		return nil, nil
 	}

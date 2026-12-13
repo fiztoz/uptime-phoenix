@@ -105,7 +105,9 @@
         "parameters": [
           {"in": "path", "name": "id", "required": true, "schema": {"type": "integer", "format": "int64", "minimum": 1}},
           {"in": "query", "name": "from", "description": "Inclusive. Defaults to 24 hours before to.", "schema": {"type": "string", "format": "date-time"}},
-          {"in": "query", "name": "to", "description": "Exclusive. Defaults to now. No future end.", "schema": {"type": "string", "format": "date-time"}}
+          {"in": "query", "name": "to", "description": "Exclusive. Defaults to now. No future end.", "schema": {"type": "string", "format": "date-time"}},
+          {"in": "query", "name": "before_time", "description": "Local cursor time. Provide before_id and the from/to values from the previous response's window.", "schema": {"type": "string", "format": "date-time"}},
+          {"in": "query", "name": "before_id", "description": "Local cursor ID. Must be paired with before_time.", "schema": {"type": "integer", "minimum": 1}}
         ],
         "responses": {
           "200": {"description": "Newest evidence first. Current context is sampled at request time.", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/Investigation"}}}},
@@ -234,7 +236,9 @@
               "gaps": {"type": "array", "items": {"type": "string", "enum": ["no_local_observations", "policy_history_incomplete", "alerts_unavailable", "overall_alerts_unavailable", "maintenance_unavailable"]}}
             }
           },
-          "truncated": {"type": "boolean"}
+          "truncated": {"type": "boolean"},
+          "next_before_time": {"type": "string", "format": "date-time"},
+          "next_before_id": {"type": "integer", "minimum": 1}
         }
       }
     }

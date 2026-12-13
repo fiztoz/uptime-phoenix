@@ -17,10 +17,10 @@ The first work combines **A01** characterization and **A02** evidence, not a per
 
 | ID | Increment | Priority | Depends on | Effort / risk | Status |
 |---|---|---|---|---|---|
-| A01 | Capability inventory, authorization fixtures, public schemas | P0 | Current `#188` contracts | S / medium | In progress: credential matrix and investigation schema |
-| A02 | One investigation, REST + MCP | P0 | A01 | M / medium | Local SQLite + MariaDB read contracts passed; CI pending |
-| A03 | Fleet changes, timeline, regions and availability | P1 | A02, projection review | L / medium | Proposed |
-| W01 | Opt-in WebMCP context, navigation and reads | P1 | A02 | M / medium | Current-monitor read pilot only; browser verification pending |
+| A01 | Capability inventory, authorization fixtures, public schemas | P0 | Current `#188` contracts | S / medium | Investigation schema shipped; credential enrollment still requires a decision |
+| A02 | One investigation, REST + MCP | P0 | A01 | M / medium | Merged |
+| A03 | Fleet changes, timeline, regions and availability | P1 | A02, projection review | L / medium | Summary, changes, timeline, comparison, availability, and overlap shipped; regional detail still needs an exposure review |
+| W01 | Opt-in WebMCP context, navigation and reads | P1 | A02 | M / medium | Draft pilot updated; native browser verification pending |
 | P01 | Credential enrollment and legacy-write migration policy | P0 for writes | A01 + explicit policy decisions | M / high | Decision required |
 | P02 | Operation journal, idempotency, proof and transactional commit | P0 for writes | P01 | L / high | Proposed |
 | L01 | First confirmed local paused create, REST + MCP + native review | P0 for writes | P02 | L / high | Proposed |
@@ -28,8 +28,8 @@ The first work combines **A01** characterization and **A02** evidence, not a per
 | L02 | Update, clone, pause/resume, alert and maintenance workflows | P1 | L01 | L / high | Proposed |
 | L03 | Placement, associations, assignments and per-type parity | P1 | L02 + distributed gates | L / high | Proposed |
 | L04 | Destructive deletion and recovery evidence | P1 | L03 + destructive review | M / high | Proposed |
-| F01 | Reviewed extension catalog and read-only federation | P1 | A01 + extension review | L / high | Proposed |
-| F02 | Combined investigations against real ECS and Kafka receivers | P1 | A02, F01 | M / high | Proposed |
+| F01 | Reviewed extension catalog and read-only federation | P1 | A01 + extension review | L / high | Default-off ECS and Kafka summaries shipped (#372, #373) |
+| F02 | Combined investigations against real ECS and Kafka receivers | P1 | A02, F01 | M / high | Combined MCP read and paired loopback gate; deployed Service acceptance pending |
 | B01 | Bounded bulk changes and automation client examples | P2 | L02 + per-action parity | M / high | Deferred |
 | G01 | Staged rollout, rollback rehearsal and support matrix | Required per release | Relevant increments | M / high | Proposed |
 
@@ -40,6 +40,10 @@ Effort is relative to this codebase: S = one focused PR, M = likely several revi
 The separate investigation change includes the usage guide in `docs/guides/mcp.md` and the contract in `docs/reference/automation-v1.openapi.json`. This planning PR does not enable any new capabilities. The implementation adds one read to the nine baseline MCP reads. It deliberately returns **current** context alongside historical observations, not reconstructed alert or maintenance timelines. Overall alert aggregation is not inferred from the local alert store. No regional management data is exposed. The pilot tool only investigates the current monitor; selection, navigation, interactive confirmation and federation remain future work.
 
 Repeat `go test -race -count=1 -run '^TestInvestigat' ./internal/core/services` and `go test -race -count=1 -v -run '^TestMCPReadAPI$' ./internal/adapters/repository`. In `web/`, run `bun test src/lib/webmcp`, `bun run check`, `bun run test`, `bun run lint`, `VITE_WEBMCP_ENABLED=true bun run build` and then `bun run build` to restore the default. Mock-runtime tests do not establish support in any particular browser. Before claiming W01 acceptance, record a real supported-browser session, consent withdrawal during a request, navigation, logout and the ordinary unsupported-browser flow.
+
+## Shipped read slices
+
+As of `e4367de`, `main` includes one-monitor investigation, fleet summary, delegated health changes, one-monitor timeline, selected-monitor comparison, sample availability, and overlapping-failure detection. These are read-only. They do not add write permissions, regional infrastructure identifiers, or a confirmed-operation journal. The WebMCP pilot remains draft until a native supporting browser is exercised.
 
 ## Issue-ready implementation slices
 
@@ -145,6 +149,8 @@ Repeat `go test -race -count=1 -run '^TestInvestigat' ./internal/core/services` 
 ### F02 · Prove multi-source investigation on real receivers
 
 **Goal:** a bounded, read-only comparison using Phoenix and approved ECS/Kafka data with independently labeled evidence. Use the [interoperability research](../research/extension-api-interoperability.md) as a starting point, not as proof of the new flow.
+
+The combined MCP tool pairs one visible monitor with one or two explicitly selected summaries. Each source retains its own coverage, timing, and failure result. The [paired receiver gate](../docs/TESTING.md#real-ecs-and-kafka-mcp-receivers-opt-in) exercises the tool with both native receivers. It is loopback evidence, not deployed acceptance.
 
 - [ ] Confirm actual receiver versions and tool schemas, provision disposable signed fixtures, exercise initialize/list/call via the Phoenix endpoint and deployed Service network path. Verify effective subject, audience and read ceiling. Test Kafka threshold writes remain unavailable even to a write-capable owner.
 - [ ] **Exit:** demonstrate complete comparison, one-source timeout, user revocation on the next call, untrusted content as inert data, disabled federation and rollback. Record which systems and live paths were exercised, without payloads or credentials. Extension writes require a separate future protocol decision.

@@ -243,6 +243,12 @@ type HeartbeatRecentReader interface {
 	ListRecentByMonitor(ctx context.Context, monitorID int64, from, to time.Time, limit int) ([]*domain.Heartbeat, error)
 }
 
+// HeartbeatCursorReader pages the same newest-first order using an exclusive
+// (time, id) bound. Time alone is not a cursor on second-precision storage.
+type HeartbeatCursorReader interface {
+	ListRecentBefore(ctx context.Context, monitorID int64, from, to, before time.Time, beforeID int64, limit int) ([]*domain.Heartbeat, error)
+}
+
 // LatencyBucket is one fixed-width latency bucket aggregated in the database.
 // Only heartbeats with ping > 0 contribute; buckets without such a beat are
 // absent. Start is the UTC bucket start (epoch-aligned to the bucket width).
