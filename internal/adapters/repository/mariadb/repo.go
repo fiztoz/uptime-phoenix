@@ -855,6 +855,30 @@ func (r *HeartbeatRepo) ListRecentByMonitor(ctx context.Context, monitorID int64
 	return out, nil
 }
 
+// ListRecentBefore returns rows strictly older than the (time, id) cursor.
+func (r *HeartbeatRepo) ListRecentBefore(ctx context.Context, monitorID int64, from, to, before time.Time, beforeID int64, limit int) ([]*domain.Heartbeat, error) {
+	if limit <= 0 || beforeID < 1 {
+		return nil, domain.ErrValidation
+	}
+	var models []*repository.HeartbeatModel
+	err := r.db.NewSelect().Model(&models).
+		Where("monitor_id = ?", monitorID).
+		Where("time >= ?", from.UTC()).
+		Where("time <= ?", to.UTC()).
+		Where("time < ? OR (time = ? AND id < ?)", before.UTC(), before.UTC(), beforeID).
+		OrderExpr("time DESC, id DESC").
+		Limit(int64(limit)).
+		Scan(ctx)
+	if err != nil {
+		return nil, translateError(err)
+	}
+	out := make([]*domain.Heartbeat, len(models))
+	for i, m := range models {
+		out[i] = m.ToDomain()
+	}
+	return out, nil
+}
+
 // ListLatencyBuckets implements ports.HeartbeatChartReader. The SQL is shared
 // with the SQLite adapter; only the bucket-key expression is engine-specific
 // (TIMESTAMPDIFF, not UNIX_TIMESTAMP, so a non-UTC session time_zone cannot

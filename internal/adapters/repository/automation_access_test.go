@@ -38,7 +38,7 @@ func verifyInvestigationContract(t *testing.T, input, output any) {
 		schema           any
 		fields, required []string
 	}{
-		{"arguments", input, []string{"from", "monitor_id", "to"}, []string{"monitor_id"}},
+		{"arguments", input, []string{"before_id", "before_time", "from", "monitor_id", "to"}, []string{"monitor_id"}},
 		{"result", output, slices.Sorted(maps.Keys(spec.Components.Schemas["Investigation"].Properties)), spec.Components.Schemas["Investigation"].Required},
 	} {
 		data, err := json.Marshal(tc.schema)
