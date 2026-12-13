@@ -30,9 +30,11 @@ type comparisonArgs struct {
 }
 
 type investigationArgs struct {
-	MonitorID int64  `json:"monitor_id"`
-	From      string `json:"from,omitempty" jsonschema:"Inclusive RFC3339 start; defaults to 24 hours before to. Maximum span 30 days."`
-	To        string `json:"to,omitempty" jsonschema:"Exclusive RFC3339 end; defaults to now. Cannot be in the future."`
+	MonitorID  int64  `json:"monitor_id"`
+	From       string `json:"from,omitempty" jsonschema:"Inclusive RFC3339 start; defaults to 24 hours before to. Maximum span 30 days."`
+	To         string `json:"to,omitempty" jsonschema:"Exclusive RFC3339 end; defaults to now. Cannot be in the future."`
+	BeforeTime string `json:"before_time,omitempty" jsonschema:"Exclusive RFC3339 cursor time returned by the previous local page."`
+	BeforeID   int64  `json:"before_id,omitempty" jsonschema:"Exclusive cursor ID returned with before_time."`
 }
 
 type heartbeatArgs struct {
@@ -104,6 +106,9 @@ func registerMonitors(s *sdk.Server, r *Reads, p principal) {
 	}
 	if r.Investigation != nil {
 		readTool(s, "phoenix_investigate_monitor", "Read current pause, maintenance and alert context alongside up to 100 recent local samples or overall policy intervals, newest first. Missing evidence is not downtime.", func(ctx context.Context, a investigationArgs) (*services.Investigation, error) {
+			if a.BeforeTime != "" || a.BeforeID != 0 {
+				return r.Investigation.InvestigateBefore(ctx, p.UserID, a.MonitorID, a.From, a.To, a.BeforeTime, a.BeforeID, time.Now())
+			}
 			return r.Investigation.Investigate(ctx, p.UserID, a.MonitorID, a.From, a.To, time.Now())
 		})
 		readTool(s, "phoenix_get_availability_report", "Read existing 24-hour and 30-day sample uptime for one visible local monitor. Overall monitors return a coverage gap instead of local samples.", func(ctx context.Context, a monitorArgs) (*services.AvailabilityReport, error) {

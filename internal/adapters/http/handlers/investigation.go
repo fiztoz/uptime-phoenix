@@ -49,11 +49,27 @@ func monitorWindow(c echo.Context) (int64, int64, string, string, error) {
 		return 0, 0, "", "", badRequest(c, "invalid_argument")
 	}
 	for name, values := range q {
-		if (name != "from" && name != "to") || len(values) != 1 || values[0] == "" {
+		if (name != "from" && name != "to" && name != "before_time" && name != "before_id") || len(values) != 1 || values[0] == "" {
 			return 0, 0, "", "", badRequest(c, "invalid_argument")
 		}
 	}
 	return userID, id, q.Get("from"), q.Get("to"), nil
+}
+
+func investigationCursor(c echo.Context) (string, int64, error) {
+	q := c.QueryParams()
+	before, idText := q.Get("before_time"), q.Get("before_id")
+	if before == "" && idText == "" {
+		return "", 0, nil
+	}
+	if before == "" || idText == "" || len(q["before_time"]) != 1 || len(q["before_id"]) != 1 {
+		return "", 0, badRequest(c, "invalid_argument")
+	}
+	id, err := strconv.ParseInt(idText, 10, 64)
+	if err != nil || id < 1 {
+		return "", 0, badRequest(c, "invalid_argument")
+	}
+	return before, id, nil
 }
 
 // HealthChanges serves visible monitor changes since a required UTC instant.
@@ -139,7 +155,16 @@ func InvestigateMonitor(svc *services.InvestigationService) echo.HandlerFunc {
 		if err != nil {
 			return err
 		}
-		result, err := svc.Investigate(c.Request().Context(), userID, id, from, to, time.Now())
+		before, beforeID, err := investigationCursor(c)
+		if err != nil {
+			return err
+		}
+		var result *services.Investigation
+		if before != "" {
+			result, err = svc.InvestigateBefore(c.Request().Context(), userID, id, from, to, before, beforeID, time.Now())
+		} else {
+			result, err = svc.Investigate(c.Request().Context(), userID, id, from, to, time.Now())
+		}
 		return investigationResult(c, result, err)
 	}
 }

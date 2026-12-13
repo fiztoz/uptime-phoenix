@@ -84,7 +84,7 @@ checker message, credentials, probe ID or maintenance title is returned.
 - `window` includes `from` and excludes `to`. The end defaults to now and cannot
   be in the future. The start defaults to 24 hours before the end; maximum span
   is 30 days. Output times are UTC. Shorten the window if `truncated` is true.
-- `observations` are newest first. `scope: local` reports recorded checks and
+- `observations` are newest first. A local page may include `id`. When `truncated` is true, pass `next_before_time` and `next_before_id` back as `before_time` and `before_id` to read the next older page. A time alone is not a cursor. Overall policy pages do not accept this cursor. `scope: local` reports recorded checks and
   positive measured `ping_ms` where present. `scope: overall` reports retained
   policy intervals with exclusive `end` and no latency. Never interpret an
   empty array, `unknown`, or a gap as either healthy or down.
