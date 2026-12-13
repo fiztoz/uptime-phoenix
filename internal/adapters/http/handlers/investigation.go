@@ -114,6 +114,23 @@ func MonitorTimeline(svc *services.InvestigationService) echo.HandlerFunc {
 	}
 }
 
+// Availability serves existing sample uptime for one visible local monitor.
+func Availability(svc *services.InvestigationService) echo.HandlerFunc {
+	return func(c echo.Context) error {
+		c.Response().Header().Set("Cache-Control", "no-store")
+		userID, ok := userIDFromContext(c)
+		if !ok {
+			return unauthenticated(c)
+		}
+		id, err := strconv.ParseInt(c.Param("id"), 10, 64)
+		if err != nil || id < 1 {
+			return badRequest(c, "invalid_argument")
+		}
+		out, err := svc.Availability(c.Request().Context(), userID, id, time.Now())
+		return investigationResult(c, out, err)
+	}
+}
+
 // InvestigateMonitor serves a single authenticated, read-only evidence window.
 func InvestigateMonitor(svc *services.InvestigationService) echo.HandlerFunc {
 	return func(c echo.Context) error {
