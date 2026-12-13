@@ -56,6 +56,32 @@ func monitorWindow(c echo.Context) (int64, int64, string, string, error) {
 	return userID, id, q.Get("from"), q.Get("to"), nil
 }
 
+// HealthChanges serves visible monitor changes since a required UTC instant.
+func HealthChanges(access *services.AccessService, svc *services.InvestigationService) echo.HandlerFunc {
+	return func(c echo.Context) error {
+		c.Response().Header().Set("Cache-Control", "no-store")
+		userID, ok := userIDFromContext(c)
+		if !ok {
+			return unauthenticated(c)
+		}
+		out, err := svc.Changes(c.Request().Context(), access, userID, c.QueryParam("since"), time.Now())
+		return investigationResult(c, out, err)
+	}
+}
+
+func investigationResult(c echo.Context, result any, err error) error {
+	switch {
+	case errors.Is(err, domain.ErrValidation):
+		return badRequest(c, "invalid_argument")
+	case errors.Is(err, ports.ErrNotFound):
+		return c.JSON(http.StatusNotFound, errorBody("not_found"))
+	case err != nil:
+		return c.JSON(http.StatusServiceUnavailable, errorBody("source_unavailable"))
+	default:
+		return c.JSON(http.StatusOK, result)
+	}
+}
+
 // HealthSummary serves the caller's current visible fleet counts.
 func HealthSummary(svc *services.HealthSummaryService) echo.HandlerFunc {
 	return func(c echo.Context) error {
@@ -98,18 +124,5 @@ func InvestigateMonitor(svc *services.InvestigationService) echo.HandlerFunc {
 		}
 		result, err := svc.Investigate(c.Request().Context(), userID, id, from, to, time.Now())
 		return investigationResult(c, result, err)
-	}
-}
-
-func investigationResult(c echo.Context, result any, err error) error {
-	switch {
-	case errors.Is(err, domain.ErrValidation):
-		return badRequest(c, "invalid_argument")
-	case errors.Is(err, ports.ErrNotFound):
-		return c.JSON(http.StatusNotFound, errorBody("not_found"))
-	case err != nil:
-		return c.JSON(http.StatusServiceUnavailable, errorBody("source_unavailable"))
-	default:
-		return c.JSON(http.StatusOK, result)
 	}
 }
