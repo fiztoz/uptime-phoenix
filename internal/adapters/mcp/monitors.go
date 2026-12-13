@@ -114,6 +114,9 @@ func registerMonitors(s *sdk.Server, r *Reads, p principal) {
 		readTool(s, "phoenix_get_availability_report", "Read existing 24-hour and 30-day sample uptime for one visible local monitor. Overall monitors return a coverage gap instead of local samples.", func(ctx context.Context, a monitorArgs) (*services.AvailabilityReport, error) {
 			return r.Investigation.Availability(ctx, p.UserID, a.MonitorID, time.Now())
 		})
+		readTool(s, "phoenix_find_related_failures", "List visible monitors whose down evidence overlaps one monitor. This is time overlap, not a diagnosed cause.", func(ctx context.Context, a investigationArgs) (*services.RelatedFailures, error) {
+			return r.Investigation.Related(ctx, r.Access, p.UserID, a.MonitorID, a.From, a.To, time.Now())
+		})
 		readTool(s, "phoenix_get_incident_timeline", "Read up to 100 recent observation, alert, and maintenance boundaries for one visible monitor. Titles and messages are omitted.", func(ctx context.Context, a investigationArgs) (*services.MonitorTimeline, error) {
 			return r.Investigation.Timeline(ctx, p.UserID, a.MonitorID, a.From, a.To, time.Now())
 		})

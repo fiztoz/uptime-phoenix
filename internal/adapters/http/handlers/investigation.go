@@ -147,6 +147,19 @@ func Availability(svc *services.InvestigationService) echo.HandlerFunc {
 	}
 }
 
+// RelatedFailures lists visible monitors with overlapping down evidence.
+func RelatedFailures(access *services.AccessService, svc *services.InvestigationService) echo.HandlerFunc {
+	return func(c echo.Context) error {
+		c.Response().Header().Set("Cache-Control", "no-store")
+		userID, id, from, to, err := monitorWindow(c)
+		if err != nil {
+			return err
+		}
+		out, err := svc.Related(c.Request().Context(), access, userID, id, from, to, time.Now())
+		return investigationResult(c, out, err)
+	}
+}
+
 // InvestigateMonitor serves a single authenticated, read-only evidence window.
 func InvestigateMonitor(svc *services.InvestigationService) echo.HandlerFunc {
 	return func(c echo.Context) error {

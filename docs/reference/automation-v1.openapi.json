@@ -63,6 +63,25 @@
         }
       }
     },
+    "/api/automation/v1/monitors/{id}/related-failures": {
+      "get": {
+        "operationId": "relatedFailures",
+        "summary": "List visible monitors with overlapping down evidence",
+        "security": [{"session": []}, {"readKey": []}],
+        "parameters": [
+          {"in": "path", "name": "id", "required": true, "schema": {"type": "integer", "format": "int64", "minimum": 1}},
+          {"in": "query", "name": "from", "schema": {"type": "string", "format": "date-time"}},
+          {"in": "query", "name": "to", "schema": {"type": "string", "format": "date-time"}}
+        ],
+        "responses": {
+          "200": {"description": "Time overlap only", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/RelatedFailures"}}}},
+          "400": {"description": "Invalid or unrestricted request"},
+          "401": {"description": "Missing or invalid credential"},
+          "404": {"description": "Target monitor is missing or hidden"},
+          "503": {"description": "Required source unavailable"}
+        }
+      }
+    },
     "/api/automation/v1/monitors/{id}/availability": {
       "get": {
         "operationId": "availabilityReport",
@@ -151,6 +170,18 @@
           "events": {"type": "array", "maxItems": 100, "items": {"type": "object", "additionalProperties": false, "required": ["time", "kind"], "properties": {"time": {"type": "string", "format": "date-time"}, "kind": {"type": "string"}, "alert_id": {"type": "integer", "minimum": 1}, "maintenance_id": {"type": "integer", "minimum": 1}}}},
           "coverage": {"type": "object", "additionalProperties": false, "required": ["complete", "gaps"], "properties": {"complete": {"type": "boolean"}, "gaps": {"type": "array", "items": {"type": "string"}}}},
           "truncated": {"type": "boolean"}
+        }
+      },
+      "RelatedFailures": {
+        "type": "object", "additionalProperties": false,
+        "required": ["monitor_id", "as_of", "window", "relation", "failures", "truncated"],
+        "properties": {
+          "monitor_id": {"type": "integer", "minimum": 1},
+          "as_of": {"type": "string", "format": "date-time"},
+          "window": {"type": "object", "additionalProperties": false, "required": ["from", "to"], "properties": {"from": {"type": "string", "format": "date-time"}, "to": {"type": "string", "format": "date-time"}}},
+          "relation": {"type": "string", "enum": ["time_overlap"]},
+          "truncated": {"type": "boolean"},
+          "failures": {"type": "array", "maxItems": 20, "items": {"type": "object", "additionalProperties": false, "required": ["monitor_id", "overlap_seconds"], "properties": {"monitor_id": {"type": "integer", "minimum": 1}, "overlap_seconds": {"type": "integer", "minimum": 1}}}}
         }
       },
       "AvailabilityReport": {
