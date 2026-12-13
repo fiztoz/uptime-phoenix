@@ -35,7 +35,7 @@ func CompareMonitors(svc *services.InvestigationService) echo.HandlerFunc {
 	}
 }
 
-func monitorWindow(c echo.Context) (int64, int64, string, string, error) {
+func monitorWindow(c echo.Context, allowCursor bool) (int64, int64, string, string, error) {
 	userID, ok := userIDFromContext(c)
 	if !ok {
 		return 0, 0, "", "", unauthenticated(c)
@@ -49,11 +49,28 @@ func monitorWindow(c echo.Context) (int64, int64, string, string, error) {
 		return 0, 0, "", "", badRequest(c, "invalid_argument")
 	}
 	for name, values := range q {
-		if (name != "from" && name != "to") || len(values) != 1 || values[0] == "" {
+		isCursor := allowCursor && (name == "before_time" || name == "before_id")
+		if (name != "from" && name != "to" && !isCursor) || len(values) != 1 || values[0] == "" {
 			return 0, 0, "", "", badRequest(c, "invalid_argument")
 		}
 	}
 	return userID, id, q.Get("from"), q.Get("to"), nil
+}
+
+func investigationCursor(c echo.Context) (string, int64, error) {
+	q := c.QueryParams()
+	before, idText := q.Get("before_time"), q.Get("before_id")
+	if before == "" && idText == "" {
+		return "", 0, nil
+	}
+	if before == "" || idText == "" || len(q["before_time"]) != 1 || len(q["before_id"]) != 1 {
+		return "", 0, badRequest(c, "invalid_argument")
+	}
+	id, err := strconv.ParseInt(idText, 10, 64)
+	if err != nil || id < 1 {
+		return "", 0, badRequest(c, "invalid_argument")
+	}
+	return before, id, nil
 }
 
 // HealthChanges serves visible monitor changes since a required UTC instant.
@@ -105,7 +122,7 @@ func HealthSummary(svc *services.HealthSummaryService) echo.HandlerFunc {
 func MonitorTimeline(svc *services.InvestigationService) echo.HandlerFunc {
 	return func(c echo.Context) error {
 		c.Response().Header().Set("Cache-Control", "no-store")
-		userID, id, from, to, err := monitorWindow(c)
+		userID, id, from, to, err := monitorWindow(c, false)
 		if err != nil {
 			return err
 		}
@@ -135,7 +152,7 @@ func Availability(svc *services.InvestigationService) echo.HandlerFunc {
 func RelatedFailures(access *services.AccessService, svc *services.InvestigationService) echo.HandlerFunc {
 	return func(c echo.Context) error {
 		c.Response().Header().Set("Cache-Control", "no-store")
-		userID, id, from, to, err := monitorWindow(c)
+		userID, id, from, to, err := monitorWindow(c, false)
 		if err != nil {
 			return err
 		}
@@ -148,11 +165,20 @@ func RelatedFailures(access *services.AccessService, svc *services.Investigation
 func InvestigateMonitor(svc *services.InvestigationService) echo.HandlerFunc {
 	return func(c echo.Context) error {
 		c.Response().Header().Set("Cache-Control", "no-store")
-		userID, id, from, to, err := monitorWindow(c)
+		userID, id, from, to, err := monitorWindow(c, true)
 		if err != nil {
 			return err
 		}
-		result, err := svc.Investigate(c.Request().Context(), userID, id, from, to, time.Now())
+		before, beforeID, err := investigationCursor(c)
+		if err != nil {
+			return err
+		}
+		var result *services.Investigation
+		if before != "" {
+			result, err = svc.InvestigateBefore(c.Request().Context(), userID, id, from, to, before, beforeID, time.Now())
+		} else {
+			result, err = svc.Investigate(c.Request().Context(), userID, id, from, to, time.Now())
+		}
 		return investigationResult(c, result, err)
 	}
 }
