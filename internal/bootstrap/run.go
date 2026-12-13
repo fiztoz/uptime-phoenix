@@ -864,6 +864,7 @@ func Run(cfg Config) error {
 		defer func() { _ = installOperations.Close(context.Background()) }()
 	}
 	investigation := services.NewInvestigationService(healthSvc, heartbeatSvc, repos.alert, maintenanceSvc)
+	investigation.SetStats(monitorStatsSvc)
 	var summaries ports.MonitorSummaryReader
 	switch cfg.DBEngine {
 	case "mariadb":

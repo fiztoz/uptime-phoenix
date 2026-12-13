@@ -56,6 +56,7 @@ type InvestigationService struct {
 	alerts      ports.AlertRepository
 	maintenance maintenanceChecker
 	windows     maintenanceWindows
+	stats       uptimeReader
 }
 
 // NewInvestigationService shares the policy selection and access rules used by monitor health.
