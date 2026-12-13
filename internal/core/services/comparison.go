@@ -9,7 +9,7 @@ import (
 
 const comparisonLimit = 3
 
-// MonitorComparison is one visible monitor's safe investigation summary.
+// MonitorComparisonItem is one visible monitor's safe investigation summary.
 type MonitorComparisonItem struct {
 	MonitorID         int64  `json:"monitor_id"`
 	Scope             string `json:"scope"`
