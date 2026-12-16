@@ -65,9 +65,11 @@ if [[ ! -s "$scratch/ecs.address" || ! -s "$scratch/kafka.address" ]]; then
 fi
 
 cd -- "$root"
-go test -mod=readonly -race -count=1 -timeout=45s -v -run '^TestFederationRealReceivers$' ./internal/adapters/mcp > "$scratch/phoenix.log" 2>&1
+go test -mod=readonly -race -count=1 -timeout=45s -v -run '^TestFederation(Rollback)?RealReceivers$' \
+  ./internal/adapters/mcp ./internal/adapters/http > "$scratch/phoenix.log" 2>&1
 # A green command with no matched test or a skipped fixture is not evidence.
 grep -q '^--- PASS: TestFederationRealReceivers ' "$scratch/phoenix.log"
+grep -q '^--- PASS: TestFederationRollbackRealReceivers ' "$scratch/phoenix.log"
 touch "$scratch/stop"
 wait "$ecs_pid"; unset ecs_pid
 wait "$kafka_pid"; unset kafka_pid
