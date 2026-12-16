@@ -1619,8 +1619,21 @@ registered Service target before mapping it to an IPv4 loopback listener, then
 exercises schema/identity compatibility, redaction, the Kafka read ceiling,
 one-source timeout, a revoked grant with a cached tool name, and federation
 disabled. It also runs the combined tool with a SQLite-backed monitor and
-verifies that an ECS timeout preserves the monitor and Kafka evidence. The gate rejects missing or skipped cases and preserves logs in its
-temporary directory on failure. Normal `go test ./...` skips the opt-in case.
+verifies that an ECS timeout preserves the monitor and Kafka evidence.
+
+`TestFederationRollbackRealReceivers` switches between two instances of the
+production HTTP router at the same origin. Only the federation IDs change.
+With the same read-scoped key, grants and clients, it checks the published
+`/api/extensions/:id/call/mcp` paths and reads the fixture values from both
+direct gateways before and after rollback. The federated summaries must
+match the direct readings before rollback. Afterwards, both federated names
+disappear from `/api/mcp`, and calling the cached names must return an
+unknown-tool error. A test-only DNS resolver and loopback bridge verify the Service host
+and path, then use the local receiver's Host for its MCP listener.
+
+The gate requires explicit passes for both Phoenix tests and both receivers.
+It preserves logs in its temporary directory on failure. Normal `go test ./...`
+skips the two opt-in Phoenix tests.
 
 This gate does **not** test cluster DNS, Kubernetes Service routing,
 NetworkPolicy enforcement, or a live Kafka broker or ECS backend. For deployed
@@ -1628,8 +1641,8 @@ acceptance, use a disposable namespace in an explicitly selected test context
 with a policy-enforcing CNI. Verify the actual API pod can call both registered
 Services with the intended egress and ingress rules, and that removing a
 required receiver ingress rule makes only that receiver unavailable. Repeat
-revocation across API pods and roll the pilot off while keeping the direct
-gateway available. Record versions and outcomes, not credentials or payloads.
+revocation across API pods and roll the pilot off while keeping both direct
+gateways available. Record versions and outcomes, not credentials or payloads.
 
 ## 3. Frontend Checks (Svelte)
 
