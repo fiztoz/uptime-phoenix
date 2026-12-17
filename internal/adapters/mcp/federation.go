@@ -166,6 +166,15 @@ func readFederatedSummary[Out any](ctx context.Context, f *federatedRead, access
 		return view, errExtensionUnavailable
 	}
 	size = len(raw)
+	// The key or grant may have changed during tools/call. Keep this check
+	// inside the source deadline; a timeout is not evidence of revocation.
+	allowed := f.authorized(ctx, access, p)
+	if ctx.Err() != nil {
+		return view, errExtensionUnavailable
+	}
+	if !allowed {
+		return view, errDenied
+	}
 	return project(raw, f.ID, traceID, time.Now().UTC())
 }
 

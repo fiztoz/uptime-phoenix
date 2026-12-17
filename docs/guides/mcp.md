@@ -146,9 +146,11 @@ never accepts a caller-provided destination or imports additional tools.
 Both tools take `{}`. A key needs `mcp:read` (or `mcp`), the corresponding
 `ext:<id>:read` scope (or a broader matching extension scope), and a current
 owner grant of at least read for that ID. Session logins do not get these
-tools. Phoenix rechecks the key and grant before dispatch and signs a fresh
-receiver identity capped at read even for a write key. It never sends the
-original credential or cookies downstream.
+tools. Phoenix rechecks the key and grant before dispatch and again after
+the receiver responds. If access was revoked during the call, Phoenix
+withholds the summary. It signs a fresh receiver identity capped at read
+even for a write key and never sends the original credential or cookies
+downstream.
 
 The ECS result contains source ID, trace ID, poll and metering timestamps, poll and
 inventory status, usage and quota bytes, and bucket counts. It contains no
