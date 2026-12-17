@@ -78,7 +78,7 @@ func TestExtensionFederationMCP(t *testing.T) {
 		return raw, key
 	}
 	rawKey, key := mint("mcp:read", "ext:storage")
-	both, _ := mint("mcp:read", "ext:storage", "ext:queue")
+	both, bothKey := mint("mcp:read", "ext:storage", "ext:queue")
 	unscoped, _ := mint("mcp:read")
 	var mode atomic.Int32
 	var calls, kafkaCalls, requests atomic.Int32
@@ -89,6 +89,7 @@ func TestExtensionFederationMCP(t *testing.T) {
 		oversized
 		revokeWhileListing
 		revokeWhileCallingKafka
+		revokeKeyWhileCallingECS
 	)
 	observed := time.Now().UTC().Add(-time.Second).Format(time.RFC3339)
 	transport := ecsRoundTrip(func(req *http.Request) (*http.Response, error) {
@@ -166,6 +167,11 @@ func TestExtensionFederationMCP(t *testing.T) {
 				}}}
 			} else {
 				calls.Add(1)
+				if mode.Load() == revokeKeyWhileCallingECS {
+					if err := authSvc.RevokeAPIKey(req.Context(), member.ID, bothKey.ID); err != nil {
+						t.Error(err)
+					}
+				}
 				data = map[string]any{
 					"namespace": "private namespace", "last_error": "untrusted error string", "poll_ok": true, "inventory_ok": true,
 					"polled_at": observed, "namespace_uptodate_till": observed, "stale_after_seconds": 60,
@@ -340,4 +346,29 @@ func TestExtensionFederationMCP(t *testing.T) {
 	if kafkaCalls.Load() != beforeRevocation+1 {
 		t.Fatal("expected revocation after dispatch but before returning evidence")
 	}
+
+	// The receiver returns valid data after removing access inside tools/call.
+	// A refusal before dispatch or an unrelated transport error is not a pass.
+	wantRevoked := func(name string, counter *atomic.Int32) {
+		t.Helper()
+		before := counter.Load()
+		result, err := bothCaller.CallTool(ctx, &sdk.CallToolParams{Name: name, Arguments: struct{}{}})
+		if err != nil || counter.Load() != before+1 {
+			t.Fatalf("%s: expected one completed downstream call, got %d (err=%v)", name, counter.Load()-before, err)
+		}
+		if !result.IsError || result.StructuredContent != nil || len(result.Content) != 1 {
+			t.Errorf("%s: expected only a denial after in-flight revocation; isError=%v structured=%v contentCount=%d", name, result.IsError, result.StructuredContent != nil, len(result.Content))
+			return
+		}
+		text, ok := result.Content[0].(*sdk.TextContent)
+		if !ok || text.Text != errDenied.Error() {
+			t.Errorf("%s: expected permission denied without receiver content", name)
+		}
+	}
+	grant(domain.ExtensionGrant{ExtensionID: "*", Level: domain.ExtensionRead})
+	mode.Store(revokeWhileCallingKafka)
+	wantRevoked(federated.kafka.name, &kafkaCalls)
+	wantTools(bothCaller, true, false)
+	mode.Store(revokeKeyWhileCallingECS)
+	wantRevoked(federated.ecs.name, &calls)
 }
