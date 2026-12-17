@@ -11,10 +11,13 @@ type APIKeyPrincipal struct {
 	Scopes []string
 }
 
+// RegionalReadScope adds redacted region detail to an existing read surface.
+const RegionalReadScope = "regional:read"
+
 // ValidAPIKeyScope reports whether scope names a supported Phoenix surface.
 func ValidAPIKeyScope(scope string) bool {
 	switch scope {
-	case "read", "write", "metrics", "mcp", "mcp:read", "ext:*":
+	case "read", "write", "metrics", "mcp", "mcp:read", "ext:*", RegionalReadScope:
 		return true
 	default:
 		_, _, ok := ParseExtensionScope(scope)

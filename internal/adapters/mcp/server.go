@@ -27,6 +27,7 @@ type principalKey struct{}
 type Reads struct {
 	Investigation *services.InvestigationService
 	HealthSummary *services.HealthSummaryService
+	Regions       *services.MonitorRegionsService
 	Access        *services.AccessService
 	Monitors      *services.MonitorService
 	Heartbeats    *services.HeartbeatService

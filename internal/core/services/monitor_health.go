@@ -211,7 +211,15 @@ func (s *MonitorHealthService) denyIfHidden(ctx context.Context, userID, monitor
 }
 
 func (s *MonitorHealthService) evaluate(ctx context.Context, monitorID int64, now time.Time) (*domain.CurrentMonitorHealth, error) {
-	monitor, set, freshFor, err := s.loadMonitorEvidence(ctx, monitorID)
+	monitor, set, err := s.loadMonitorAssignments(ctx, monitorID)
+	if err != nil {
+		return nil, err
+	}
+	return s.evaluateAssignments(ctx, monitorID, monitor, set, now)
+}
+
+func (s *MonitorHealthService) evaluateAssignments(ctx context.Context, monitorID int64, monitor *domain.Monitor, set *domain.MonitorProbeAssignments, now time.Time) (*domain.CurrentMonitorHealth, error) {
+	freshFor, err := RegionalFreshnessWindow(monitor.Interval, monitor.RetryInterval, monitor.Timeout)
 	if err != nil {
 		return nil, err
 	}
@@ -304,22 +312,9 @@ func (s *MonitorHealthService) reconstruct(ctx context.Context, monitorID int64,
 }
 
 func (s *MonitorHealthService) loadMonitorEvidence(ctx context.Context, monitorID int64) (*domain.Monitor, *domain.MonitorProbeAssignments, time.Duration, error) {
-	monitor, err := s.monitors.GetByID(ctx, monitorID)
+	monitor, set, err := s.loadMonitorAssignments(ctx, monitorID)
 	if err != nil {
-		if errors.Is(err, ports.ErrNotFound) {
-			return nil, nil, 0, ports.ErrNotFound
-		}
-		return nil, nil, 0, fmt.Errorf("load monitor: %w", err)
-	}
-	set, err := s.assignments.GetByMonitorID(ctx, monitorID)
-	if errors.Is(err, ports.ErrNotFound) {
-		set = &domain.MonitorProbeAssignments{
-			MonitorID:    monitorID,
-			HealthPolicy: domain.HealthPolicyAnyDown,
-			Assignments:  []domain.ProbeAssignment{{MonitorID: monitorID, ProbeID: domain.LocalProbeID, Generation: 1}},
-		}
-	} else if err != nil {
-		return nil, nil, 0, fmt.Errorf("load assignments: %w", err)
+		return nil, nil, 0, err
 	}
 	freshFor, err := RegionalFreshnessWindow(monitor.Interval, monitor.RetryInterval, monitor.Timeout)
 	if err != nil {

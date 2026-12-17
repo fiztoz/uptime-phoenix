@@ -102,8 +102,9 @@ func verifyMCPReadAPI(t *testing.T, engine string) {
 		summaries = mariadb.NewMonitorRepo(f.db)
 	}
 	reads.HealthSummary = services.NewHealthSummaryService(access, summaries)
+	reads.Regions = services.NewMonitorRegionsService(health, strings.Repeat("alias-test-", 4))
 	router := httppkg.NewRouter(handlers.NewHealthHandlers(func() bool { return true }), handlers.NewAuthHandlers(authSvc), nil, nil, nil,
-		nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, ext, authSvc, access, keys, nil, embed.FS{}, httppkg.RouterOptions{MCP: phoenixmcp.NewHandler(reads), Investigation: reads.Investigation, HealthSummary: reads.HealthSummary}, nil, "")
+		nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, ext, authSvc, access, keys, nil, embed.FS{}, httppkg.RouterOptions{MCP: phoenixmcp.NewHandler(reads), Investigation: reads.Investigation, HealthSummary: reads.HealthSummary, Regions: reads.Regions}, nil, "")
 	ts := httptest.NewServer(router)
 	defer ts.Close()
 	mint := func(id int64, scope string) string {
@@ -434,4 +435,120 @@ func verifyMCPReadAPI(t *testing.T, engine string) {
 	call(c, "get_monitor", args, true)
 	call(c, "investigate_monitor", args, true)
 	investigate(readKey, visible.ID, "", 404)
+
+	t.Run("regional opt-in", func(t *testing.T) {
+		const tool = "phoenix_get_monitor_regions"
+		path := fmt.Sprintf("/api/automation/v1/monitors/%d/regions", visible.ID)
+		get := func(credential, url string, status int) []byte {
+			t.Helper()
+			req := httptest.NewRequest(http.MethodGet, url, nil)
+			req.Header.Set("Authorization", credential)
+			rec := httptest.NewRecorder()
+			router.ServeHTTP(rec, req)
+			if rec.Code != status {
+				t.Fatalf("%s status %d want %d", url, rec.Code, status)
+			}
+			if status == 200 && rec.Header().Get("Cache-Control") != "no-store" {
+				t.Fatal("cacheable regional response")
+			}
+			return rec.Body.Bytes()
+		}
+		expires := time.Now().UTC().Add(time.Hour)
+		scopes := []string{"read", "mcp:read", "regional:read"}
+		if _, _, err := authSvc.CreateSelfServiceAPIKey(ctx, access, user.ID, "regional", scopes, &expires); err == nil {
+			t.Fatal("non-admin enrolled regional access")
+		}
+		if _, _, err := authSvc.CreateAPIKey(ctx, admin.ID, "regional", []string{"regional:read"}, &expires); err == nil {
+			t.Fatal("standalone regional scope issued")
+		}
+		get("Bearer "+session, path, 403)
+		get(mint(admin.ID, "read"), path, 403)
+		mcpOnly, _, err := authSvc.CreateAPIKey(ctx, admin.ID, "regional MCP", []string{"mcp:read", "regional:read"}, &expires)
+		if err != nil {
+			t.Fatal(err)
+		}
+		get("ApiKey "+mcpOnly, path, 401)
+		if _, err := a.CallTool(ctx, &sdk.CallToolParams{Name: tool, Arguments: args}); err == nil {
+			t.Fatal("ordinary admin key could resolve the regional tool")
+		}
+		raw, scoped, err := authSvc.CreateAPIKey(ctx, admin.ID, "regional", scopes, &expires)
+		if err != nil {
+			t.Fatal(err)
+		}
+		credential := "ApiKey " + raw
+		get(credential, path+"?probe_id=x", 400)
+		get(credential, "/api/automation/v1/monitors/0/regions", 400)
+		get(credential, "/api/automation/v1/monitors/99999999/regions", 404)
+		get(credential, fmt.Sprintf("/api/monitors/%d/health", visible.ID), 401)
+		session, err := connect(credential)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer func() { _ = session.Close() }()
+		listed := func() bool {
+			t.Helper()
+			list, err := session.ListTools(ctx, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			for _, item := range list.Tools {
+				if item.Name == tool {
+					return item.Annotations != nil && item.Annotations.ReadOnlyHint
+				}
+			}
+			return false
+		}
+		if !listed() {
+			t.Fatal("regional read tool not discoverable")
+		}
+		params := &sdk.CallToolParams{Name: tool, Arguments: map[string]any{"monitor_id": visible.ID}}
+		result, err := session.CallTool(ctx, params)
+		if err != nil || result.IsError {
+			t.Fatal("regional call failed", err)
+		}
+		body, err := json.Marshal(result.StructuredContent)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var first services.MonitorRegions
+		for i, wire := range [][]byte{body, get(credential, path, 200)} {
+			var got services.MonitorRegions
+			decoder := json.NewDecoder(strings.NewReader(string(wire)))
+			decoder.DisallowUnknownFields()
+			if err := decoder.Decode(&got); err != nil {
+				t.Fatal(err)
+			}
+			if got.MonitorID != visible.ID || got.Scope != "overall" || got.OverallStatus == nil || *got.OverallStatus != "unknown" || got.AsOf.IsZero() || got.TotalCount != 2 || len(got.Regions) != 2 || got.Truncated || got.FreshCount != 0 {
+				t.Fatal("incorrect missing evidence")
+			}
+			if strings.Contains(string(wire), probe.ID) || strings.Contains(string(wire), "mcp-region") || got.Regions[0].Region == got.Regions[1].Region {
+				t.Fatal("leaked or duplicate probe identity")
+			}
+			for _, r := range got.Regions {
+				if !strings.HasPrefix(r.Region, "region-") || r.Status != "unknown" || r.Freshness != "missing" {
+					t.Fatal("unexpected regional projection")
+				}
+			}
+			if i == 0 {
+				first = got
+			} else if !reflect.DeepEqual(first.Regions, got.Regions) {
+				t.Fatal("REST/MCP evidence mismatch")
+			}
+		}
+		// Leave read and mcp:read valid. Demotion must remove just the privileged add-on.
+		if _, err := f.db.ExecContext(ctx, "UPDATE users SET is_admin=0, can_create_api_keys=1, can_view_all_monitors=1 WHERE id=?", admin.ID); err != nil {
+			t.Fatal(err)
+		}
+		get(credential, path, 403)
+		if listed() {
+			t.Fatal("demoted owner retained regional tool")
+		}
+		if _, err := session.CallTool(ctx, params); err == nil {
+			t.Fatal("cached regional tool survived demotion")
+		}
+		if err := authSvc.RevokeAPIKey(ctx, admin.ID, scoped.ID); err != nil {
+			t.Fatal(err)
+		}
+		get(credential, path, 401)
+	})
 }

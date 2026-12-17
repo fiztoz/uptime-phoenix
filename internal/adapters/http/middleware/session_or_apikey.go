@@ -71,15 +71,18 @@ func authenticateAPIKey(c echo.Context, authSvc *services.AuthService, repo port
 	if !domain.APIKeyHasScope(scopes, scope) {
 		return c.JSON(http.StatusUnauthorized, map[string]string{"error": "required API key scope is missing"})
 	}
-	if scope == "mcp" {
+	if scope == "mcp" || (scope == "read" && domain.APIKeyHasScope(scopes, domain.RegionalReadScope)) {
 		expectedKeyID, expectedUserID := ak.ID, user.ID
-		ctx = context.WithValue(ctx, liveMCPKey{}, func(ctx context.Context, id string) bool {
+		ctx = context.WithValue(ctx, liveReadKey{}, func(ctx context.Context) []string {
 			current, owner := activeAPIKeyPrincipal(ctx, authSvc, repo, hash)
 			if current == nil || current.ID != expectedKeyID || owner.ID != expectedUserID {
-				return false
+				return nil
 			}
 			live, ok := effectiveAPIKeyScopes(current, owner)
-			return ok && domain.APIKeyHasScope(live, "mcp") && domain.APIKeyExtensionLevel(live, id).AtLeast(domain.ExtensionRead)
+			if !ok || !domain.APIKeyHasScope(live, scope) {
+				return nil
+			}
+			return live
 		})
 	}
 	c.SetRequest(c.Request().WithContext(services.WithLiveAccess(ctx)))
@@ -88,13 +91,26 @@ func authenticateAPIKey(c echo.Context, authSvc *services.AuthService, repo port
 	return next(c)
 }
 
-type liveMCPKey struct{}
+type liveReadKey struct{}
+
+func liveReadScopes(ctx context.Context) []string {
+	check, _ := ctx.Value(liveReadKey{}).(func(context.Context) []string)
+	if check == nil {
+		return nil
+	}
+	return check(ctx)
+}
+
+// RecheckRegionalKey verifies the initiating read surface and the live add-on scope.
+func RecheckRegionalKey(ctx context.Context) bool {
+	return domain.APIKeyHasScope(liveReadScopes(ctx), domain.RegionalReadScope)
+}
 
 // RecheckMCPExtensionKey reauthorizes the originating key after downstream
 // discovery, without passing its plaintext or fingerprint to the caller.
 func RecheckMCPExtensionKey(ctx context.Context, extensionID string) bool {
-	check, _ := ctx.Value(liveMCPKey{}).(func(context.Context, string) bool)
-	return check != nil && check(ctx, extensionID)
+	live := liveReadScopes(ctx)
+	return domain.APIKeyHasScope(live, "mcp") && domain.APIKeyExtensionLevel(live, extensionID).AtLeast(domain.ExtensionRead)
 }
 
 func effectiveAPIKeyScopes(ak *domain.APIKey, user *domain.User) ([]string, bool) {

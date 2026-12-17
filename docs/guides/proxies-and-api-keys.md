@@ -65,6 +65,7 @@ Administrators manage keys for the installation in **Settings → API Keys**. To
 |---|---|
 | `read` | Reads monitors, groups, heartbeat history, stats, [investigations](mcp.md#investigate-one-monitor), alerts, maintenance, insights and extension discovery within the owner's permissions. The installation-wide incident list retains its admin gate. |
 | `write` | Existing admin automation endpoints for user management, config-as-code and probe operations. |
+| `regional:read` | Admin-owned keys only. Adds [redacted regional health](mcp.md#read-regional-health) to `read` and/or `mcp:read` (also `mcp`) when probes are enabled. Not a standalone scope. |
 | `metrics` | Authenticates an administrative key to the Prometheus `/metrics` endpoint. |
 | `ext:<id>`, `ext:<id>:read`, `ext:*` | Call registered extension APIs through Phoenix. The read suffix caps the key's grant. The wildcard is administrative. |
 | `mcp`, `mcp:read` | [Phoenix MCP](mcp.md) only. Prefer `mcp:read` for read-only clients; full `mcp` on an administrator account also exposes five mutation tools. |

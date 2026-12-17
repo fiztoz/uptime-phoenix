@@ -878,10 +878,16 @@ func Run(cfg Config) error {
 		summaries = sqliterepo.NewMonitorRepo(db)
 	}
 	healthSummary := services.NewHealthSummaryService(accessSvc, summaries)
+	var regions *services.MonitorRegionsService
+	if cfg.ProbesEnabled {
+		regions = services.NewMonitorRegionsService(healthSvc, cfg.JWTSecret)
+	}
 	httpOpts := httppkg.RouterOptions{
 		Investigation: investigation,
 		HealthSummary: healthSummary,
+		Regions:       regions,
 		MCP: phoenixmcp.NewHandler(&phoenixmcp.Reads{
+			Regions:       regions,
 			Investigation: investigation, HealthSummary: healthSummary, Access: accessSvc, Monitors: monitorSvc,
 			Heartbeats: heartbeatSvc, Stats: monitorStatsSvc, Regional: regionalSvc, Alerts: alertSvc,
 			Federation: federation,
