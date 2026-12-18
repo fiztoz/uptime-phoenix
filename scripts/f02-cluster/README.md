@@ -81,8 +81,13 @@ Notes on two of the steps:
   - with a policy that admits only `role=good`, the good client still
     connects and the bad client is denied.
 
-Set `F02_KEEP=1` to leave the cluster running for debugging, then run
-`teardown-k3s-calico.sh` yourself. Evidence is copied to `WORK_DIR/evidence`
+Two environment variables change what `run.sh` does:
+
+- **`F02_MODES`** picks the modes to run. Set it to one mode, such as
+  `F02_MODES=split`, to run only that mode. Set it empty (`F02_MODES=`) to
+  provision the cluster and tear it down without deploying anything.
+- **`F02_KEEP=1`** leaves the cluster running for debugging. Run
+  `teardown-k3s-calico.sh` yourself afterwards. Evidence is copied to `WORK_DIR/evidence`
 on teardown.
 
 ## What `acceptance.py` checks
