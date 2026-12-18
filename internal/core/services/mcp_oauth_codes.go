@@ -30,7 +30,10 @@ type MCPOAuthTokens struct {
 	Access, Refresh string
 }
 
-const mcpCodePrefix = "mcpc_"
+const (
+	mcpCodePrefix    = "mcpc_"
+	mcpRefreshPrefix = "mcpr_"
+)
 
 func mcpOAuthDigest(value string) string {
 	sum := sha256.Sum256([]byte(value))
@@ -64,6 +67,39 @@ func (s *MCPOAuthCodes) Exchange(ctx context.Context, code string, req MCPOAuthE
 	if !ok || !canonicalBase64URL32(value) {
 		return MCPOAuthTokens{}, ErrMCPOAuthGrant
 	}
+	return issueMCPOAuthTokens(func(digests domain.MCPOAuthTokenDigests) error {
+		return s.store.Redeem(ctx, mcpOAuthDigest(code), digests, func(stored MCPOAuthBinding) error {
+			return s.policy.VerifyCodeBinding(stored, req)
+		})
+	})
+}
+
+// MCPOAuthRefreshRequest binds rotation to the original client and resource.
+// Omitting scope retains the consented read scope. No enlargement is allowed.
+type MCPOAuthRefreshRequest struct {
+	ClientID, Resource, Scope string
+}
+
+// Refresh replaces both tokens. Reusing a spent refresh token with matching
+// client and resource invalidates its entire grant, including newer tokens.
+func (s *MCPOAuthCodes) Refresh(ctx context.Context, refresh string, req MCPOAuthRefreshRequest) (MCPOAuthTokens, error) {
+	value, ok := strings.CutPrefix(refresh, mcpRefreshPrefix)
+	if !ok || !canonicalBase64URL32(value) {
+		return MCPOAuthTokens{}, ErrMCPOAuthGrant
+	}
+	return issueMCPOAuthTokens(func(digests domain.MCPOAuthTokenDigests) error {
+		return s.store.Rotate(ctx, mcpOAuthDigest(refresh), digests, func(stored MCPOAuthBinding) error {
+			if !s.policy.validBinding(stored) || req.ClientID != stored.ClientID ||
+				req.Resource != stored.Resource || (req.Scope != "" && req.Scope != stored.Scope) {
+				return ErrMCPOAuthGrant
+			}
+			return nil
+		})
+	})
+}
+
+// Plaintext never crosses the storage boundary and is returned only after commit.
+func issueMCPOAuthTokens(commit func(domain.MCPOAuthTokenDigests) error) (MCPOAuthTokens, error) {
 	access, err := randomToken()
 	if err != nil {
 		return MCPOAuthTokens{}, fmt.Errorf("generate MCP access token: %w", err)
@@ -72,18 +108,16 @@ func (s *MCPOAuthCodes) Exchange(ctx context.Context, code string, req MCPOAuthE
 	if err != nil {
 		return MCPOAuthTokens{}, fmt.Errorf("generate MCP refresh token: %w", err)
 	}
-	tokens := MCPOAuthTokens{Access: "mcpa_" + access, Refresh: "mcpr_" + refresh}
+	tokens := MCPOAuthTokens{Access: "mcpa_" + access, Refresh: mcpRefreshPrefix + refresh}
 	digests := domain.MCPOAuthTokenDigests{
 		Access: mcpOAuthDigest(tokens.Access), Refresh: mcpOAuthDigest(tokens.Refresh),
 	}
-	err = s.store.Redeem(ctx, mcpOAuthDigest(code), digests, func(stored MCPOAuthBinding) error {
-		return s.policy.VerifyCodeBinding(stored, req)
-	})
+	err = commit(digests)
 	if errors.Is(err, ports.ErrNotFound) || errors.Is(err, ErrMCPOAuthGrant) {
 		return MCPOAuthTokens{}, ErrMCPOAuthGrant
 	}
 	if err != nil {
-		return MCPOAuthTokens{}, fmt.Errorf("redeem MCP authorization code: %w", err)
+		return MCPOAuthTokens{}, fmt.Errorf("commit MCP credentials: %w", err)
 	}
 	return tokens, nil
 }

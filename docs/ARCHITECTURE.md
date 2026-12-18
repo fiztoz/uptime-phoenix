@@ -1682,10 +1682,26 @@ revokes the issued grant, even if the first response was lost. The denial
 is returned **after** that revocation commits. Incorrect proof does not
 revoke a grant. Owner deletion cascades to pending and issued rows.
 
+Refresh rotation adds a per-grant digest history (MariaDB 103, SQLite 104).
+It includes the initial refresh token and every replacement. Only the digest
+on the grant itself is current. A refresh must match the client, configured
+redirect, resource and read-only grant. An omitted scope retains that grant.
+An expired access token is not a barrier to refresh, but revocation, an
+inactive owner or the original 30-day deadline is. Rotation replaces both
+digests and inserts the history entry in one transaction. The new access
+deadline is the earlier of ten minutes from now or the grant deadline.
+
+Reusing any earlier refresh token with the correct binding revokes only
+its grant, including the latest pair. Concurrent refreshes can therefore
+yield one successful response whose credentials have already been revoked.
+Clients must serialize refresh and reauthorize after a lost response rather
+than retrying. Never prune individual entries from a live grant. Deleting a
+grant cascades to its history. Upgrade indexes pre-existing refresh digests;
+downgrade revokes rotated grants before discarding their replay history.
+
 Before enabling this flow: bind explicit consent to the signed-in browser
-and transaction, reject duplicate parameters, rotate refresh tokens with
-replay detection, prune expired records, and expose Connected Applications
-revocation. Recheck grant, registration and live owner on every MCP request.
+and transaction, reject duplicate parameters, prune expired records, limit
+refresh traffic, and expose Connected Applications revocation. Recheck grant, registration and live owner on every MCP request.
 Login and app consent are not approval for a sensitive operation.
 
 References: [MCP authorization (2025-11-25)](https://modelcontextprotocol.io/specification/2025-11-25/basic/authorization),
