@@ -22,7 +22,7 @@ The first work combines **A01** characterization and **A02** evidence, not a per
 | A03 | Fleet changes, timeline, regions and availability | P1 | A02, projection review | L / medium | Summary, changes, timeline, comparison, availability, and overlap shipped; [redacted regional detail](../docs/guides/mcp.md#read-regional-health) requires explicit opt-in |
 | W01 | Opt-in WebMCP context, navigation and reads | P1 | A02 | M / medium | Draft pilot updated; native browser verification pending |
 | O01 | [External MCP client and PKCE policy](../docs/ARCHITECTURE.md#external-mcp-authorization) | P0 for OAuth | A02 | S / high | Internal validation only; no runtime flow |
-| O02 | Durable one-time codes, grants, token rotation and revocation | P0 for OAuth | O01 | L / high | [Codes, grants and refresh rotation](../docs/TESTING.md#mcp-oauth-code-and-grant-storage) internal only; live bearer checks, cleanup and user revocation pending |
+| O02 | Durable one-time codes, grants, token rotation and revocation | P0 for OAuth | O01 | L / high | [Grant storage, rotation, live access and owner revocation](../docs/TESTING.md#mcp-oauth-code-and-grant-storage) internal only; cleanup and rate limits pending |
 | O03 | Session-bound browser consent, Connected Applications, read-only MCP bearer access and discovery | P0 for OAuth | O02 | L / high | Pending; no public endpoints until protections are in place |
 | P01 | Credential enrollment and legacy-write migration policy | P0 for writes | A01 + explicit policy decisions | M / high | Decision required |
 | P02 | Operation journal, idempotency, proof and transactional commit | P0 for writes | P01 | L / high | Proposed |

@@ -1718,9 +1718,26 @@ than retrying. Never prune individual entries from a live grant. Deleting a
 grant cascades to its history. Upgrade indexes pre-existing refresh digests;
 downgrade revokes rotated grants before discarding their replay history.
 
+`MCPOAuthAccess.Authenticate` accepts only the access credential type. It
+resolves the current digest, issued grant, both unexpired deadlines and
+active owner in one database statement, then validates the stored binding
+against the configured client and MCP audience. The resulting read-only
+identity contains only user ID, grant ID, client ID and scope. For each
+MCP request, authenticate anew and invoke the returned check before
+releasing evidence. Checking only the grant ID would miss rotation.
+
+`RevokeOwned` takes a **session-derived** owner and an issued grant ID.
+It serializes with rotation on the same user row. Even an admin cannot use
+this operation on another user's grant. Revocation does not require a
+working client registration or unexpired access token.
+
 Before enabling this flow: bind explicit consent to the signed-in browser
 and transaction, reject duplicate parameters, prune expired records, limit
-refresh traffic, and expose Connected Applications revocation. Recheck grant, registration and live owner on every MCP request.
+refresh traffic, and expose Connected Applications revocation. Wire OAuth
+as a distinct MCP principal, not a session or synthetic API key. In
+particular, a nil key currently implies session-level catalog access.
+Keep resource authorization in `AccessService`; do not infer rights from
+the owner's login or carry cached owner privileges across calls.
 Login and app consent are not approval for a sensitive operation.
 
 References: [MCP authorization (2025-11-25)](https://modelcontextprotocol.io/specification/2025-11-25/basic/authorization),

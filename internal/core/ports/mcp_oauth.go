@@ -6,6 +6,13 @@ import (
 	"github.com/fiztoz/uptime-phoenix/internal/core/domain"
 )
 
+// MCPOAuthAccessStore checks active owners, current tokens and grant lifetimes
+// against the database clock. RevokeOwned never authorizes cross-owner changes.
+type MCPOAuthAccessStore interface {
+	ActiveGrant(ctx context.Context, accessDigest string) (domain.MCPOAuthGrant, error)
+	RevokeOwned(ctx context.Context, userID, grantID int64) error
+}
+
 // MCPOAuthCodeStore serializes code redemption and refresh across replicas. Verify must be
 // pure: it runs against the stored binding under the owner's transaction lock.
 // A proven replay revokes the existing grant and commits before returning ErrNotFound.
