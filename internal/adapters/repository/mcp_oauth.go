@@ -99,10 +99,80 @@ func (s *MCPOAuthStore) Redeem(ctx context.Context, digest string, tokens domain
 		if err != nil {
 			return err
 		}
-		n, err := res.RowsAffected()
-		if err == nil && n != 1 {
+		if err := requireOneGrant(res); err != nil {
+			return err
+		}
+		res, err = tx.ExecContext(ctx, `INSERT INTO mcp_oauth_refresh_tokens (digest, grant_id)
+			SELECT refresh_digest, id FROM mcp_oauth_grants WHERE code_digest=? AND user_id=?`, digest, userID)
+		if err != nil {
+			return err
+		}
+		return requireOneGrant(res)
+	})
+	if err == nil && replay {
+		return ports.ErrNotFound
+	}
+	return err
+}
+
+func requireOneGrant(res sql.Result) error {
+	n, err := res.RowsAffected()
+	if err == nil && n != 1 {
+		return ports.ErrNotFound
+	}
+	return err
+}
+
+// Rotate consumes the current refresh token once. All its predecessors remain
+// bound to this grant until the grant is removed, so replay survives restarts.
+func (s *MCPOAuthStore) Rotate(ctx context.Context, digest string, tokens domain.MCPOAuthTokenDigests, verify func(domain.MCPOAuthBinding) error) error {
+	const lookup = ` FROM mcp_oauth_refresh_tokens r JOIN mcp_oauth_grants g ON g.id=r.grant_id WHERE r.digest=?`
+	var grantID, userID int64
+	err := s.db.NewRaw("SELECT g.id, g.user_id"+lookup, digest).Scan(ctx, &grantID, &userID)
+	if errors.Is(err, sql.ErrNoRows) {
+		return ports.ErrNotFound
+	}
+	if err != nil {
+		return err
+	}
+	var replay bool
+	err = s.db.RunInTx(ctx, nil, func(ctx context.Context, tx bun.Tx) error {
+		if err := lockMCPOAuthOwner(ctx, tx, userID); err != nil {
+			return err
+		}
+		var b domain.MCPOAuthBinding
+		err := tx.NewRaw(`SELECT g.client_id, g.redirect_uri, g.resource, g.scope, g.code_challenge,
+			g.refresh_digest <> r.digest`+lookup+` AND g.id=? AND g.user_id=? AND g.issued_at IS NOT NULL
+			AND g.revoked_at IS NULL AND g.expires_at > `+s.clock, digest, grantID, userID).
+			Scan(ctx, &b.ClientID, &b.RedirectURI, &b.Resource, &b.Scope, &b.CodeChallenge, &replay)
+		if errors.Is(err, sql.ErrNoRows) {
 			return ports.ErrNotFound
 		}
+		if err != nil {
+			return err
+		}
+		if err := verify(b); err != nil {
+			return err
+		}
+		if replay {
+			_, err := tx.ExecContext(ctx, `UPDATE mcp_oauth_grants SET revoked_at=`+s.clock+`
+				WHERE id=? AND user_id=? AND revoked_at IS NULL`, grantID, userID)
+			return err // Do not roll back the revocation when denying replay.
+		}
+
+		// Never extend the original grant. The replacement access token may
+		// have less than ten minutes left, even if the previous one expired.
+		res, err := tx.ExecContext(ctx, `UPDATE mcp_oauth_grants SET access_digest=?, refresh_digest=?,
+			access_expires_at=CASE WHEN expires_at < `+s.clock+` + 600 THEN expires_at ELSE `+s.clock+` + 600 END
+			WHERE id=? AND user_id=? AND refresh_digest=? AND revoked_at IS NULL AND expires_at > `+s.clock,
+			tokens.Access, tokens.Refresh, grantID, userID, digest)
+		if err != nil {
+			return err
+		}
+		if err := requireOneGrant(res); err != nil {
+			return err
+		}
+		_, err = tx.ExecContext(ctx, "INSERT INTO mcp_oauth_refresh_tokens (digest, grant_id) VALUES (?, ?)", tokens.Refresh, grantID)
 		return err
 	})
 	if err == nil && replay {

@@ -136,6 +136,7 @@ func verifyMCPOAuthCodes(t *testing.T, engine string) {
 		checkIssued(t, first, pair, false)
 		checkIssued(t, code, got, false)
 	})
+	verifyMCPOAuthRotations(t, f, policy, user.ID, binding, req)
 	t.Run("ExpiryAndOwner", func(t *testing.T) {
 		code := issue(t)
 		if _, err := f.db.ExecContext(ctx, "UPDATE mcp_oauth_grants SET code_expires_at=0 WHERE code_digest=?", digest(code)); err != nil {
@@ -158,12 +159,16 @@ func verifyMCPOAuthCodes(t *testing.T, engine string) {
 		if err := f.db.NewRaw("SELECT COUNT(*) FROM mcp_oauth_grants WHERE user_id=?", user.ID).Scan(ctx, &count); err != nil || count != 0 {
 			t.Fatal("owner deletion left grants:", err)
 		}
+		if err := f.db.NewRaw("SELECT COUNT(*) FROM mcp_oauth_refresh_tokens").Scan(ctx, &count); err != nil || count != 0 {
+			t.Fatal("owner deletion left refresh history:", err)
+		}
 	})
 	t.Run("MigrationDownUp", func(t *testing.T) {
 		name := "103_mcp_oauth_grants"
 		if engine == "mariadb" {
 			name = "102_mcp_oauth_grants"
 		}
+		refreshMigration(t, f, "down")
 		if err := runEngineMigration(t, f.db, engine, name, "down"); err != nil {
 			t.Fatal(err)
 		}
@@ -174,6 +179,7 @@ func verifyMCPOAuthCodes(t *testing.T, engine string) {
 		if err := runEngineMigration(t, f.db, engine, name, "up"); err != nil {
 			t.Fatal(err)
 		}
+		refreshMigration(t, f, "up")
 		if err := f.db.NewRaw("SELECT COUNT(*) FROM mcp_oauth_grants").Scan(ctx, &count); err != nil || count != 0 {
 			t.Fatal("up migration:", err)
 		}

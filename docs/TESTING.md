@@ -264,13 +264,18 @@ go test -race -count=1 -run '^TestMCPOAuth' ./internal/core/services
 go test -race -count=1 -v -run '^TestMCPOAuthCodeGrantContract$' ./internal/adapters/repository
 ```
 
-Require all five named cases on **each** of SQLite and MariaDB:
+Require all ten named cases on **each** of SQLite and MariaDB:
 `BindingAndReplay`, `ConcurrentRedemption`, `FailedActivation`,
-`ExpiryAndOwner`, and `MigrationDownUp`. The shard gate requires the
-MariaDB leaves explicitly. Two independent pools must produce one
+`ExpiryAndOwner`, `MigrationDownUp`, `RefreshReplay`, `ConcurrentRefresh`,
+`RefreshRollback`, `RefreshDeadlines`, and `RefreshMigration`. The shard
+gate requires the MariaDB leaves explicitly. Two independent pools must produce one
 successful exchange and one denial; the proven replay revokes the winner.
 A wrong verifier must leave the grant unchanged. The uniqueness failure
-must leave the original code usable. No skipped engine counts as a pass.
+must leave the original code usable. A refresh history collision must roll
+back both replacement digests. Replay two generations back must revoke the
+current grant without affecting an unrelated one. Verify the absolute
+deadline, owner deactivation, cascade cleanup, backfill and downgrade
+revocation. No skipped engine counts as a pass.
 
 ### TOTP replay protection (#123, migration 090)
 

@@ -206,7 +206,8 @@ REQUIRED |= {
     f"TestMCPOAuthCodeGrantContract/mariadb/{case}"
     for case in (
         "BindingAndReplay", "ConcurrentRedemption", "FailedActivation",
-        "ExpiryAndOwner", "MigrationDownUp",
+        "ExpiryAndOwner", "MigrationDownUp", "RefreshReplay", "ConcurrentRefresh",
+        "RefreshRollback", "RefreshDeadlines", "RefreshMigration",
     )
 }
 
