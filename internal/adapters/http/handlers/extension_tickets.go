@@ -108,6 +108,11 @@ func (h *ExtensionHandlers) ConfigureTicketLaunches(raw, publicOrigin, secretsDi
 }
 
 func (h *ExtensionHandlers) ticketTLS(r *http.Request) bool {
+	return trustedHTTPS(r, h.trustedProxies)
+}
+
+// trustedHTTPS honors forwarded protocol only from a configured direct peer.
+func trustedHTTPS(r *http.Request, trustedProxies []netip.Prefix) bool {
 	if r.TLS != nil {
 		return true
 	}
@@ -119,7 +124,7 @@ func (h *ExtensionHandlers) ticketTLS(r *http.Request) bool {
 	if err != nil {
 		return false
 	}
-	for _, prefix := range h.trustedProxies {
+	for _, prefix := range trustedProxies {
 		if prefix.Contains(addr.Unmap()) {
 			return true
 		}
