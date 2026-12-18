@@ -9,13 +9,14 @@
 #   ECS_CHECKOUT    clean ecs-phoenix-ext checkout at F02_ECS_REVISION
 #   KAFKA_CHECKOUT  clean kafka-phoenix-ext checkout at F02_KAFKA_REVISION
 # Environment: HELM (default: helm), F02_CLUSTER_NAME (default f02-385-<random>),
-#   F02_MODES (default "all split"), F02_KEEP=1 to skip teardown for debugging.
+#   F02_MODES (default "all split"; empty provisions and tears down only),
+#   F02_KEEP=1 to skip teardown for debugging.
 # Needs root on a DISPOSABLE host with a running Docker daemon, helm v3,
 # python3, curl and Go. See README.md in this directory before running.
 set -euo pipefail
 
 if [[ $# -ne 3 ]]; then
-  sed -n '2,15p' "$0" >&2
+  sed -n '2,16p' "$0" >&2
   exit 2
 fi
 here=$(cd -- "$(dirname -- "$0")" && pwd -P)
@@ -34,7 +35,7 @@ cleanup() {
   if [[ ${F02_KEEP:-0} == 1 ]]; then
     echo "F02_KEEP=1: cluster left running; tear down with: $here/teardown-k3s-calico.sh $run_dir $work/evidence" >&2
   elif [[ -d $run_dir ]]; then
-    "$here/teardown-k3s-calico.sh" "$run_dir" "$work/evidence" || rc=1
+    bash "$here/teardown-k3s-calico.sh" "$run_dir" "$work/evidence" || rc=1
   fi
   exit "$rc"
 }
@@ -49,7 +50,7 @@ mkdir -p "$work/images"
 [[ -f $work/images/images.tar ]] || "$here/build-images.sh" "$work/images" "$ecs" "$kafka"
 "$here/provision-k3s-calico.sh" "$run_dir" "$name" "$work/inputs/k3s" \
   "$work/inputs/k3s-airgap-images-amd64.tar.gz" "$work/inputs/calico-$F02_CALICO_VERSION.yaml"
-for mode in ${F02_MODES:-all split}; do
+for mode in ${F02_MODES-all split}; do
   "$here/deploy.sh" "$run_dir" "$work/images" "$mode"
   python3 -I "$here/acceptance.py" "$run_dir" "$mode" "$run_dir/evidence/$mode/acceptance.json" || status=1
 done
