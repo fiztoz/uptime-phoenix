@@ -1643,6 +1643,41 @@ export const realtime = createWsStore(`${location.protocol === 'https:' ? 'wss' 
    an already-open connection while ordinary grant changes refresh its snapshot.
 6. **API keys:** `GET /metrics` and external API access use API keys (hashed in DB, shown once at creation)
 
+### External MCP authorization
+
+**Internal policy only.** Phoenix does not yet advertise an OAuth server, issue
+MCP tokens or accept them at `/api/mcp`. Existing OIDC login makes Phoenix a
+relying party. It and passkeys establish a Phoenix browser session, not an
+external application's grant. Unattended API keys remain a separate path.
+
+`MCPOAuthPolicy` implements the initial validation rules:
+
+- Public clients are pre-registered by the operator. A client has one exact
+  callback and a trusted display name. No dynamic registration, wildcards,
+  client-supplied branding, query or fragment. This initial profile requires
+  HTTPS, except for fixed-port HTTP on literal `127.0.0.1` or `[::1]`.
+- The audience is the configured public origin plus `/api/mcp`, never an
+  inbound Host or forwarded header. Require that exact resource at both
+  authorization and exchange. The only permitted scope is `mcp:read`, even
+  for administrators. No REST, extension, regional or write scopes.
+- Require the code flow and S256 PKCE. Return no redirect on validation
+  failure. At exchange, match the original server-stored client, callback,
+  resource and challenge against both the request and current registration.
+  Never persist or log a verifier. No browser JWT or API key is exchanged.
+
+Before enabling the flow, reject duplicate parameters at the transport,
+bind the authorization transaction to the signed-in browser and user, and
+require explicit consent. Store only digests of high-entropy opaque codes
+and tokens. Consume a short-lived code and create its grant and credentials
+in one transaction. Test expiry, rollback and competing redemptions with
+SQLite and MariaDB. Rotate refresh tokens, detect replay, expose revocation
+in Connected Applications, and re-evaluate the grant and live owner on each
+request. Login and app consent are not approval for a sensitive operation.
+
+References: [MCP authorization (2025-11-25)](https://modelcontextprotocol.io/specification/2025-11-25/basic/authorization),
+[RFC 7636](https://www.rfc-editor.org/rfc/rfc7636.txt) and
+[RFC 9700](https://www.rfc-editor.org/rfc/rfc9700.txt).
+
 ### Factor-management step-up
 
 An ordinary session may list its passkeys, but it cannot add or delete a
