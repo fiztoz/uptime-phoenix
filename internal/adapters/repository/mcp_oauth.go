@@ -141,10 +141,11 @@ func (s *MCPOAuthStore) Rotate(ctx context.Context, digest string, tokens domain
 			return err
 		}
 		var b domain.MCPOAuthBinding
+		var scheduled, now int64
 		err := tx.NewRaw(`SELECT g.client_id, g.redirect_uri, g.resource, g.scope, g.code_challenge,
-			g.refresh_digest <> r.digest`+lookup+` AND g.id=? AND g.user_id=? AND g.issued_at IS NOT NULL
+			g.refresh_digest <> r.digest, g.refresh_scheduled_until, `+s.clock+lookup+` AND g.id=? AND g.user_id=? AND g.issued_at IS NOT NULL
 			AND g.revoked_at IS NULL AND g.expires_at > `+s.clock, digest, grantID, userID).
-			Scan(ctx, &b.ClientID, &b.RedirectURI, &b.Resource, &b.Scope, &b.CodeChallenge, &replay)
+			Scan(ctx, &b.ClientID, &b.RedirectURI, &b.Resource, &b.Scope, &b.CodeChallenge, &replay, &scheduled, &now)
 		if errors.Is(err, sql.ErrNoRows) {
 			return ports.ErrNotFound
 		}
@@ -160,12 +161,20 @@ func (s *MCPOAuthStore) Rotate(ctx context.Context, digest string, tokens domain
 			return err // Do not roll back the revocation when denying replay.
 		}
 
+		// Only a current, correctly bound token can spend a slot. A spent
+		// token must trigger replay revocation even with an exhausted budget.
+		next, err := domain.NextMCPRefreshSchedule(now, scheduled)
+		if err != nil {
+			return err
+		}
 		// Never extend the original grant. The replacement access token may
 		// have less than ten minutes left, even if the previous one expired.
 		res, err := tx.ExecContext(ctx, `UPDATE mcp_oauth_grants SET access_digest=?, refresh_digest=?,
-			access_expires_at=CASE WHEN expires_at < `+s.clock+` + 600 THEN expires_at ELSE `+s.clock+` + 600 END
-			WHERE id=? AND user_id=? AND refresh_digest=? AND revoked_at IS NULL AND expires_at > `+s.clock,
-			tokens.Access, tokens.Refresh, grantID, userID, digest)
+			access_expires_at=CASE WHEN expires_at < `+s.clock+` + 600 THEN expires_at ELSE `+s.clock+` + 600 END,
+			refresh_scheduled_until=?
+			WHERE id=? AND user_id=? AND refresh_digest=? AND refresh_scheduled_until=?
+			AND revoked_at IS NULL AND expires_at > `+s.clock,
+			tokens.Access, tokens.Refresh, next, grantID, userID, digest, scheduled)
 		if err != nil {
 			return err
 		}

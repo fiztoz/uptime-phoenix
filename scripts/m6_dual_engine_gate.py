@@ -201,6 +201,12 @@ REQUIRED |= {
 }
 
 
+# Grant-level throttling and expiry require real database clocks and cascades.
+REQUIRED |= {
+    f"TestMCPOAuthRetentionContract/mariadb/{case}"
+    for case in ("RotationBudget", "BudgetRollback", "PruneLifecycle", "PruneBounds")
+}
+
 # A passing parent alone does not prove cross-pool code redemption on InnoDB.
 REQUIRED |= {
     f"TestMCPOAuthCodeGrantContract/mariadb/{case}"

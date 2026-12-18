@@ -1682,6 +1682,25 @@ revokes the issued grant, even if the first response was lost. The denial
 is returned **after** that revocation commits. Incorrect proof does not
 revoke a grant. Owner deletion cascades to pending and issued rows.
 
+#### Refresh and retention limits
+
+MariaDB 104 and SQLite 105 add a persisted refresh schedule. Each grant
+can rotate three times in a burst, then once every five minutes. Successful
+rotation advances the schedule from the later of its current value and DB
+time. Invalid bindings never spend a slot. A rate-limited current token
+remains usable after the returned retry delay. A spent token with valid
+binding still revokes the grant even when its budget is exhausted. The
+schedule, both digests and refresh history commit or roll back together.
+This limits successful writes across replicas, **not** incoming requests:
+the eventual HTTP endpoints still need admission limits.
+
+One `MCPOAuthStore.PruneExpired` call removes up to 128 expired pending codes
+and four grants past their absolute deadline. The smaller issued batch
+accounts for cascading refresh history. Each delete rechecks state and
+database time. Expired access, a spent code, and revocation are not
+shortcuts for deleting issued grants. Schedule cleanup only with the
+OAuth runtime, not as a new always-on worker.
+
 Refresh rotation adds a per-grant digest history (MariaDB 103, SQLite 104).
 It includes the initial refresh token and every replacement. Only the digest
 on the grant itself is current. A refresh must match the client, configured
