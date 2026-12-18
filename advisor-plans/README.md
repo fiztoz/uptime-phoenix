@@ -21,6 +21,9 @@ The first work combines **A01** characterization and **A02** evidence, not a per
 | A02 | One investigation, REST + MCP | P0 | A01 | M / medium | Merged |
 | A03 | Fleet changes, timeline, regions and availability | P1 | A02, projection review | L / medium | Summary, changes, timeline, comparison, availability, and overlap shipped; [redacted regional detail](../docs/guides/mcp.md#read-regional-health) requires explicit opt-in |
 | W01 | Opt-in WebMCP context, navigation and reads | P1 | A02 | M / medium | Draft pilot updated; native browser verification pending |
+| O01 | [External MCP client and PKCE policy](../docs/ARCHITECTURE.md#external-mcp-authorization) | P0 for OAuth | A02 | S / high | Internal validation only; no runtime flow |
+| O02 | Durable one-time codes, grants, token rotation and revocation | P0 for OAuth | O01 | L / high | Next; verify on both engines |
+| O03 | Session-bound browser consent, Connected Applications, read-only MCP bearer access and discovery | P0 for OAuth | O02 | L / high | Pending; no public endpoints until protections are in place |
 | P01 | Credential enrollment and legacy-write migration policy | P0 for writes | A01 + explicit policy decisions | M / high | Decision required |
 | P02 | Operation journal, idempotency, proof and transactional commit | P0 for writes | P01 | L / high | Proposed |
 | L01 | First confirmed local paused create, REST + MCP + native review | P0 for writes | P02 | L / high | Proposed |
