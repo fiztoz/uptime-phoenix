@@ -1,0 +1,9 @@
+# Mode all: all-in-one pods. scaling.mode=multi leaves replicas to the
+# operator; deploy.sh scales the Deployment to two pods sharing MariaDB and
+# the Valkey event bus.
+mode: all
+scaling:
+  mode: multi
+image:
+  repository: f02.local/uptime-phoenix
+  pullPolicy: Never

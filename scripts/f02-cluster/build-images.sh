@@ -9,12 +9,12 @@
 # `-tags noweb`. Receivers are the pinned production muxes compiled as test
 # binaries with overlays from scripts/testdata/federation.
 #
-# Usage: build-images.sh RUN_DIR ECS_CHECKOUT KAFKA_CHECKOUT
-# Writes RUN_DIR/images.tar (docker save) and RUN_DIR/images.env.
+# Usage: build-images.sh OUT_DIR ECS_CHECKOUT KAFKA_CHECKOUT
+# Writes OUT_DIR/images.tar (docker save) and OUT_DIR/images.env.
 set -euo pipefail
 
 if [[ $# -ne 3 ]]; then
-  printf 'Usage: %s RUN_DIR /path/to/ecs-phoenix-ext /path/to/kafka-phoenix-ext\n' "$0" >&2
+  printf 'Usage: %s OUT_DIR /path/to/ecs-phoenix-ext /path/to/kafka-phoenix-ext\n' "$0" >&2
   exit 2
 fi
 here=$(cd -- "$(dirname -- "$0")" && pwd -P)
@@ -35,12 +35,15 @@ verify_revision() {
 }
 verify_revision "$ecs" "$F02_ECS_REVISION" ECS
 verify_revision "$kafka" "$F02_KAFKA_REVISION" Kafka
-[[ -d "$run_dir" ]] || { printf 'run directory %s does not exist\n' "$run_dir" >&2; exit 2; }
+[[ -d "$run_dir" ]] || { printf 'output directory %s does not exist\n' "$run_dir" >&2; exit 2; }
 command -v docker >/dev/null || { echo 'docker is required to package images' >&2; exit 2; }
 
 phoenix_rev=$(git -C "$root" rev-parse HEAD)
+# Only these paths reach the Phoenix binaries and the deployed chart.
+app_paths=(cmd internal web go.mod go.sum assets.go assets_noweb.go charts/uptime-phoenix)
 dirty=false
-[[ -z $(git -C "$root" status --porcelain -- . ':!web/dist') ]] || dirty=true
+[[ -z $(git -C "$root" status --porcelain -- "${app_paths[@]}") ]] || dirty=true
+app_tree=$(git -C "$root" ls-tree -r HEAD -- "${app_paths[@]}" | git -C "$root" hash-object --stdin)
 tag="f02-${phoenix_rev:0:12}"
 version="$tag"
 work=$(mktemp -d "${TMPDIR:-/tmp}/f02-images.XXXXXX")
@@ -133,6 +136,8 @@ docker save -o "$run_dir/images.tar" "${refs[@]}"
   printf 'F02_IMAGE_TAG=%q\n' "$tag"
   printf 'F02_PHOENIX_REVISION=%q\n' "$phoenix_rev"
   printf 'F02_PHOENIX_DIRTY=%q\n' "$dirty"
+  printf 'F02_PHOENIX_APP_TREE=%q\n' "$app_tree"
+  printf 'F02_FIXTURE_SHA256=%q\n' "$(cat "$root"/scripts/testdata/federation/*cluster_receiver_test.go | sha256sum | cut -c1-64)"
   printf 'F02_IMAGES=%q\n' "${refs[*]}"
 } > "$run_dir/images.env"
 # Evidence that the split API binary embeds the dashboard and the worker does not.

@@ -30,6 +30,7 @@ mkdir -p "$out"
 status=0
 log() { printf '%s\n' "$*" | tee -a "$out/teardown.log"; }
 
+# shellcheck disable=SC2153 # F02_K3S_BIN and F02_KUBECONFIG come from state.env above
 kc() { "$F02_K3S_BIN" kubectl --kubeconfig "$F02_KUBECONFIG" --request-timeout=20s "$@"; }
 # 1. Delete the run's workload namespaces while the CNI still runs, so pods
 #    are torn down through CNI DEL rather than by killing shims.
@@ -72,7 +73,7 @@ unmount_under "$run_dir"
 for p in /run/k3s /run/netns /var/run/netns "${created[@]}"; do
   case " ${created[*]} " in *" $p "*) unmount_under "$p" ;; esac
 done
-for m in $(awk '$2 ~ "^/(var/)?run/netns/cni-" {print $2}' /proc/mounts); do umount -l "$m" 2>/dev/null || true; rm -f -- "$m"; done
+while read -r m; do umount -l "$m" 2>/dev/null || true; rm -f -- "$m"; done < <(awk '$2 ~ "^/(var/)?run/netns/cni-" {print $2}' /proc/mounts)
 # Calico's init container mounts bpffs and a cgroup2 view only if absent before.
 if ! grep -qx '/sys/fs/bpf' <(sed -n '/^## mounts/,/^## /p' "$run_dir/evidence/inventory-before.txt"); then
   umount /sys/fs/bpf 2>/dev/null || true
@@ -86,6 +87,24 @@ for tool in iptables ip6tables; do
   fi
 done
 log "kube-proxy/CNI/Calico iptables rules removed"
+# iptables-nft leaves the built-in tables behind once their rules are gone.
+# Calico also writes its own calico-* tables (e.g. arp calico-arp). Delete a
+# table only if it was absent before the run and is now empty or Calico's.
+if command -v nft >/dev/null; then
+  before_tables=$(sed -n '/^## nft tables/,/^## /p' "$run_dir/evidence/inventory-before.txt")
+  while read -r _ family table; do
+    grep -qx "table $family $table" <<< "$before_tables" && continue
+    rules=$(nft list table "$family" "$table" | grep -v -E '^\s*(table|chain|type|policy|}|$)' | grep -c . || true)
+    if [[ $rules -eq 0 ]]; then
+      nft delete table "$family" "$table" && log "removed empty nft table $family $table"
+    elif [[ $table == calico-* ]]; then
+      nft delete table "$family" "$table" && log "removed Calico nft table $family $table ($rules rules)"
+    else
+      log "kept nft table $family $table: $rules rules, not recognised as this run's"
+      status=1
+    fi
+  done < <(nft list tables 2>/dev/null)
+fi
 
 # 5. Copy evidence out, then remove created host paths and the run directory.
 cp -a "$run_dir/evidence/." "$out/" 2>/dev/null || true

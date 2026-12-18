@@ -58,12 +58,34 @@ host_paths=(/run/k3s /etc/rancher /var/lib/rancher /var/log/pods /var/log/contai
 f02_inventory > "$run_dir/evidence/inventory-before.txt"
 
 cp -- "$airgap" "$data/agent/images/"
+# Hosts that withhold CAP_SYS_RESOURCE (some sandboxed VMs) cannot lower
+# oom_score_adj, so runc fails every sandbox kubelet asks to protect. Let
+# containerd clamp the request instead of failing. Recorded as evidence.
+if ! python3 -c 'import sys; sys.exit(0 if int(open("/proc/self/status").read().split("CapEff:")[1].split()[0], 16) >> 24 & 1 else 1)'; then
+  mkdir -p "$data/agent/etc/containerd/config-v3.toml.d"
+  printf "[plugins.'io.containerd.cri.v1.runtime']\n  restrict_oom_score_adj = true\n" \
+    > "$data/agent/etc/containerd/config-v3.toml.d/10-f02-restrict-oom.toml"
+  echo 'host_adjustment=containerd restrict_oom_score_adj (no CAP_SYS_RESOURCE)' >> "$run_dir/evidence/host-adjustments.txt"
+fi
 cgroup_args=()
 if [[ ! -f /sys/fs/cgroup/cgroup.controllers ]]; then
   # Kubernetes >= 1.35 refuses cgroup v1 unless the kubelet opts in.
   cgroup_args=(--kubelet-arg=fail-cgroupv1=false)
+  echo 'host_adjustment=kubelet fail-cgroupv1=false (cgroup v1 host)' >> "$run_dir/evidence/host-adjustments.txt"
 fi
+# Calico's ebpf-bootstrap init container only prepares the BPF dataplane and
+# needs Bidirectional propagation (shared / and /sys). This run uses the
+# iptables dataplane; drop it on hosts whose mounts are private rather than
+# changing the host's mount propagation.
+drop_ebpf_bootstrap=0
+for m in / /sys; do
+  awk -v m="$m" '$5 == m && /shared:/ {found=1} END {exit !found}' /proc/self/mountinfo || drop_ebpf_bootstrap=1
+done
+[[ $drop_ebpf_bootstrap -eq 0 ]] || echo 'host_adjustment=calico ebpf-bootstrap init container removed (private mounts, iptables dataplane)' >> "$run_dir/evidence/host-adjustments.txt"
 # Images are preloaded; keep the agent proxy (if any) away from cluster traffic.
+# k3s needs the conventional umask: containerd unpacks image snapshots with it,
+# and a 077 umask leaves every non-root container unable to read its rootfs.
+umask 022
 env -u HTTPS_PROXY -u HTTP_PROXY -u https_proxy -u http_proxy -u NO_PROXY -u no_proxy \
   setsid "$k3s_bin" server \
     --data-dir "$data" \
@@ -75,6 +97,7 @@ env -u HTTPS_PROXY -u HTTP_PROXY -u https_proxy -u http_proxy -u NO_PROXY -u no_
     "${cgroup_args[@]}" \
     > "$run_dir/logs/k3s.log" 2>&1 < /dev/null &
 echo $! > "$run_dir/k3s.pid"
+umask 077
 echo "F02_K3S_PID=$(cat "$run_dir/k3s.pid")" >> "$run_dir/state.env"
 
 kc() { "$k3s_bin" kubectl --kubeconfig "$kubeconfig" "$@"; }
@@ -85,12 +108,19 @@ done
 kc get --raw /readyz >/dev/null
 kc config rename-context default "$name" >/dev/null
 
-# Containerd config tells us where k3s expects CNI binaries and config.
-ctd="$data/agent/etc/containerd/config.toml"
-for _ in $(seq 1 60); do [[ -s $ctd ]] && break; sleep 1; done
-cni_bin=$(grep -m1 -E '^\s*bin_dirs?\s*=' "$ctd" | sed -E 's/.*=\s*\[?"([^"]+)".*/\1/')
-cni_conf=$(grep -m1 -E '^\s*conf_dir\s*=' "$ctd" | sed -E 's/.*=\s*"([^"]+)".*/\1/')
-[[ -n $cni_bin && -n $cni_conf ]] || { echo "could not read CNI dirs from $ctd" >&2; exit 1; }
+# Ask the CRI where it loads CNI binaries and config. With
+# --flannel-backend=none k3s writes no CNI section, so containerd keeps its
+# defaults (/opt/cni/bin, /etc/cni/net.d); do not assume either way.
+cri_info=""
+for _ in $(seq 1 60); do
+  cri_info=$("$k3s_bin" crictl --config "$data/agent/etc/crictl.yaml" info 2>/dev/null) && break
+  sleep 1
+done
+read -r cni_bin cni_conf < <(python3 -c 'import json, sys
+c = json.load(sys.stdin)["cniconfig"]
+print(c["PluginDirs"][0], c["PluginConfDir"])' <<< "$cri_info")
+[[ $cni_bin == /* && $cni_conf == /* ]] || { echo 'could not read CNI dirs from the CRI' >&2; exit 1; }
+echo "cni_bin_dir=$cni_bin cni_conf_dir=$cni_conf" > "$run_dir/evidence/cni-dirs.txt"
 mkdir -p "$cni_conf"
 
 ctr_import() { "$k3s_bin" ctr --address /run/k3s/containerd/containerd.sock -n k8s.io images import "$@"; }
@@ -106,13 +136,13 @@ fi
 
 # Calico: single node, no encapsulation (no IPIP/VXLAN needed), pool = k3s
 # cluster CIDR, CNI paths = the ones k3s's containerd reads.
-python3 - "$calico" "$run_dir/calico.yaml" "$cni_bin" "$cni_conf" "${F02_CALICO_REGISTRY:-}" <<'PY'
+python3 - "$calico" "$run_dir/calico.yaml" "$cni_bin" "$cni_conf" "${F02_CALICO_REGISTRY:-}" "$drop_ebpf_bootstrap" <<'PY'
 import re, sys
-src, dst, cni_bin, cni_conf, registry = sys.argv[1:]
+src, dst, cni_bin, cni_conf, registry, drop_ebpf = sys.argv[1:]
 text = open(src).read()
 def must(pattern, repl, count=1):
     global text
-    new, n = re.subn(pattern, repl, text, count=count)
+    new, n = re.subn(pattern, repl, text, count=count, flags=re.S)
     if n == 0:
         sys.exit(f"Calico manifest changed: {pattern!r} not found")
     text = new
@@ -120,8 +150,10 @@ must(r'(- name: CALICO_IPV4POOL_IPIP\n\s+value: )"Always"', r'\1"Never"')
 must(r'(- name: CALICO_IPV4POOL_VXLAN\n\s+value: )"[A-Za-z]+"', r'\1"Never"')
 must(r'# - name: CALICO_IPV4POOL_CIDR\n(\s+)#   value: "[^"]+"',
      r'- name: CALICO_IPV4POOL_CIDR\n\1  value: "10.42.0.0/16"')
-must(r'path: /opt/cni/bin\n', f'path: {cni_bin}\n')
-must(r'path: /etc/cni/net.d\n', f'path: {cni_conf}\n')
+must(r'path: /opt/cni/bin\n', f'path: {cni_bin}\n'.replace('\\', r'\\'))
+must(r'path: /etc/cni/net.d\n', f'path: {cni_conf}\n'.replace('\\', r'\\'))
+if drop_ebpf == "1":
+    must(r'\n        # This init container mounts the necessary filesystems needed by the BPF data plane\n.*?- name: "ebpf-bootstrap"\n.*?(?=\n      containers:\n)', '', count=1)
 if registry:
     text, n = re.subn(r'image: quay\.io/calico/', f'image: {registry}/', text)
     if n == 0:

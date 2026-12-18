@@ -1669,6 +1669,32 @@ required receiver ingress rule makes only that receiver unavailable. Repeat
 revocation across API pods and roll the pilot off while keeping both direct
 gateways available. Record versions and outcomes, not credentials or payloads.
 
+`scripts/f02-cluster/` automates that deployed acceptance (#385). Run it as
+root on a disposable host only:
+
+```bash
+sudo HELM=$(command -v helm) scripts/f02-cluster/run.sh /var/tmp/f02-work \
+  ../ecs-phoenix-ext ../kafka-phoenix-ext
+```
+
+The harness covers the following:
+
+- **Cluster.** It provisions a throwaway k3s cluster with Calico and a
+  private kubeconfig. It proves policy enforcement with positive and
+  negative controls before deploying.
+- **Deployment.** It installs the chart in modes `all` and `split`, with two
+  API pods and the pinned receiver handlers serving fixtures behind real
+  ClusterIP Services.
+- **Checks.** It runs `acceptance.py` against each mode. The script covers
+  federation, receiver claims, DNS, endpoints and traffic, a per-receiver
+  deny and restore, revocation across replicas (including in-flight), and
+  rollback.
+- **Cleanup.** It removes only what the run created.
+
+The fixtures are synthetic: this exercises the production handlers, not live
+ECS or Kafka backends. See `scripts/f02-cluster/README.md` for the safety
+model, host adjustments and the policy gaps the run reports.
+
 ## 3. Frontend Checks (Svelte)
 
 ### 3.1 Build

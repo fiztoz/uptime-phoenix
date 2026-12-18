@@ -1,0 +1,64 @@
+# Shared values for the F02 deployed-federation acceptance (#385). deploy.sh
+# adds image tags and a generated bootstrap password; nothing here is secret.
+networkPolicy:
+  enabled: true
+database:
+  engine: mariadb
+mariadb:
+  enabled: true
+valkey:
+  enabled: true
+bootstrap:
+  enabled: true
+  username: f02-admin
+ingress:
+  enabled: true
+  className: traefik
+  host: phoenix.f02.test
+  tls: false
+config:
+  env:
+    - name: MCP_ECS_FEDERATION_EXTENSION_ID
+      value: storage
+    - name: MCP_KAFKA_FEDERATION_EXTENSION_ID
+      value: queue
+# Both receivers are the pinned production handlers serving synthetic
+# fixtures (scripts/testdata/federation/*_cluster_receiver_test.go). Helm
+# generates each gateway's disposable identity key. ECS listens on 80, which
+# the core API egress rule already allows; Kafka listens on 8080, which only
+# the extension-gateway egress policy allows.
+extensions:
+  - id: storage
+    title: ECS storage (fixture)
+    path: /storage
+    image: f02.local/ecs-fixture:TAG
+    pullPolicy: Never
+    port: 80
+    readinessPath: /storage/health/ready
+    api:
+      enabled: true
+      mcpPath: /mcp
+    env:
+      - name: F02_LISTEN
+        value: ":80"
+      - name: F02_BASE_PATH
+        value: /storage
+      - name: F02_CONTROL_LISTEN
+        value: "127.0.0.1:9090"
+  - id: queue
+    title: Kafka storage (fixture)
+    path: /kafka
+    image: f02.local/kafka-fixture:TAG
+    pullPolicy: Never
+    port: 8080
+    readinessPath: /kafka/health/ready
+    api:
+      enabled: true
+      mcpPath: /mcp
+    env:
+      - name: F02_LISTEN
+        value: ":8080"
+      - name: F02_BASE_PATH
+        value: /kafka
+      - name: F02_CONTROL_LISTEN
+        value: "127.0.0.1:9090"
