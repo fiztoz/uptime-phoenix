@@ -208,6 +208,7 @@ REQUIRED |= {
         "BindingAndReplay", "ConcurrentRedemption", "FailedActivation",
         "ExpiryAndOwner", "MigrationDownUp", "RefreshReplay", "ConcurrentRefresh",
         "RefreshRollback", "RefreshDeadlines", "RefreshMigration",
+        "LiveAccess", "AccessDeadlines", "LiveOwner", "OwnerRevocation", "RevokeVersusRefresh",
     )
 }
 

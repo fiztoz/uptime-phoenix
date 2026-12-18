@@ -32,6 +32,7 @@ type MCPOAuthTokens struct {
 
 const (
 	mcpCodePrefix    = "mcpc_"
+	mcpAccessPrefix  = "mcpa_"
 	mcpRefreshPrefix = "mcpr_"
 )
 
@@ -108,7 +109,7 @@ func issueMCPOAuthTokens(commit func(domain.MCPOAuthTokenDigests) error) (MCPOAu
 	if err != nil {
 		return MCPOAuthTokens{}, fmt.Errorf("generate MCP refresh token: %w", err)
 	}
-	tokens := MCPOAuthTokens{Access: "mcpa_" + access, Refresh: mcpRefreshPrefix + refresh}
+	tokens := MCPOAuthTokens{Access: mcpAccessPrefix + access, Refresh: mcpRefreshPrefix + refresh}
 	digests := domain.MCPOAuthTokenDigests{
 		Access: mcpOAuthDigest(tokens.Access), Refresh: mcpOAuthDigest(tokens.Refresh),
 	}

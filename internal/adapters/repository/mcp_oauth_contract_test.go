@@ -136,6 +136,7 @@ func verifyMCPOAuthCodes(t *testing.T, engine string) {
 		checkIssued(t, first, pair, false)
 		checkIssued(t, code, got, false)
 	})
+	verifyMCPOAuthAccess(t, f, policy, user.ID, binding, req)
 	verifyMCPOAuthRotations(t, f, policy, user.ID, binding, req)
 	t.Run("ExpiryAndOwner", func(t *testing.T) {
 		code := issue(t)
