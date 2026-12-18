@@ -1645,8 +1645,8 @@ export const realtime = createWsStore(`${location.protocol === 'https:' ? 'wss' 
 
 ### External MCP authorization
 
-**Internal policy only.** Phoenix does not yet advertise an OAuth server, issue
-MCP tokens or accept them at `/api/mcp`. Existing OIDC login makes Phoenix a
+**Internal services only.** Phoenix does not yet advertise an OAuth server,
+expose token issuance or accept OAuth credentials at `/api/mcp`. Existing OIDC login makes Phoenix a
 relying party. It and passkeys establish a Phoenix browser session, not an
 external application's grant. Unattended API keys remain a separate path.
 
@@ -1665,14 +1665,28 @@ external application's grant. Unattended API keys remain a separate path.
   resource and challenge against both the request and current registration.
   Never persist or log a verifier. No browser JWT or API key is exchanged.
 
-Before enabling the flow, reject duplicate parameters at the transport,
-bind the authorization transaction to the signed-in browser and user, and
-require explicit consent. Store only digests of high-entropy opaque codes
-and tokens. Consume a short-lived code and create its grant and credentials
-in one transaction. Test expiry, rollback and competing redemptions with
-SQLite and MariaDB. Rotate refresh tokens, detect replay, expose revocation
-in Connected Applications, and re-evaluate the grant and live owner on each
-request. Login and app consent are not approval for a sensitive operation.
+`MCPOAuthCodes` starts **after** browser consent. Migration 102 (MariaDB)
+or 103 (SQLite) adds `mcp_oauth_grants`. One pending row records the subject,
+binding, code digest and a 60-second deadline. No token exists until an
+exchange commits. The repository locks the user before its first transaction
+read, checks the active owner and re-reads the binding. One conditional
+update consumes the unexpired code and stores both credential digests, with
+a 10-minute access lifetime and a 30-day absolute grant lifetime. All
+deadlines use database UTC epoch seconds. Codes and both token types have
+distinct prefixes and 32 random bytes each; only SHA-256 digests cross the
+storage boundary.
+
+A failed activation rolls back without spending the code. Presenting the
+same code with the correct client, redirect, resource and PKCE proof again
+revokes the issued grant, even if the first response was lost. The denial
+is returned **after** that revocation commits. Incorrect proof does not
+revoke a grant. Owner deletion cascades to pending and issued rows.
+
+Before enabling this flow: bind explicit consent to the signed-in browser
+and transaction, reject duplicate parameters, rotate refresh tokens with
+replay detection, prune expired records, and expose Connected Applications
+revocation. Recheck grant, registration and live owner on every MCP request.
+Login and app consent are not approval for a sensitive operation.
 
 References: [MCP authorization (2025-11-25)](https://modelcontextprotocol.io/specification/2025-11-25/basic/authorization),
 [RFC 7636](https://www.rfc-editor.org/rfc/rfc7636.txt) and

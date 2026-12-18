@@ -252,6 +252,26 @@ restore, damaged retained ciphertext, decoder refusal and final DB authorization
 These local regressions do not establish remote-edge compatibility or
 aggregate-delivery runtime acceptance.
 
+### MCP OAuth code and grant storage
+
+These are internal service and repository contracts, not a browser login test.
+The database fixture resets tables and exercises a down/up migration. Use
+**only an owned, disposable MariaDB database**.
+
+```sh
+go test -race -count=1 -run '^TestMCPOAuth' ./internal/core/services
+: "${TEST_MARIADB_DSN:?Set an owned disposable MariaDB test database}"
+go test -race -count=1 -v -run '^TestMCPOAuthCodeGrantContract$' ./internal/adapters/repository
+```
+
+Require all five named cases on **each** of SQLite and MariaDB:
+`BindingAndReplay`, `ConcurrentRedemption`, `FailedActivation`,
+`ExpiryAndOwner`, and `MigrationDownUp`. The shard gate requires the
+MariaDB leaves explicitly. Two independent pools must produce one
+successful exchange and one denial; the proven replay revokes the winner.
+A wrong verifier must leave the grant unchanged. The uniqueness failure
+must leave the original code usable. No skipped engine counts as a pass.
+
 ### TOTP replay protection (#123, migration 090)
 
 The service tests pin reuse across tickets, `LoginWith2FA`, the enrolment code,

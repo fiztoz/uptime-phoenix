@@ -12,6 +12,8 @@ import (
 	"strings"
 	"unicode"
 	"unicode/utf8"
+
+	"github.com/fiztoz/uptime-phoenix/internal/core/domain"
 )
 
 // Invalid requests are local failures. Never redirect to a caller-supplied URI
@@ -81,9 +83,7 @@ func mcpOAuthURL(raw string) (*url.URL, bool) {
 
 // MCPOAuthBinding is the immutable authorization-code binding. It holds no
 // browser state, user identity, plaintext code, client secret or verifier.
-type MCPOAuthBinding struct {
-	ClientID, RedirectURI, Resource, Scope, CodeChallenge string
-}
+type MCPOAuthBinding = domain.MCPOAuthBinding
 
 // ValidateAuthorization checks protocol parameters before displaying consent.
 // The caller must reject duplicate parameters and bind state to the browser
@@ -98,14 +98,15 @@ func (p *MCPOAuthPolicy) ValidateAuthorization(b MCPOAuthBinding, responseType, 
 func (p *MCPOAuthPolicy) validBinding(b MCPOAuthBinding) bool {
 	client, ok := p.clients[b.ClientID]
 	return ok && b.Scope == "mcp:read" && b.Resource == p.resource &&
-		b.RedirectURI == client.RedirectURI && validS256Challenge(b.CodeChallenge)
+		b.RedirectURI == client.RedirectURI && canonicalBase64URL32(b.CodeChallenge)
 }
 
-func validS256Challenge(challenge string) bool {
-	if len(challenge) != base64.RawURLEncoding.EncodedLen(sha256.Size) {
+// Both S256 challenges and the random portion of our codes encode 32 bytes.
+func canonicalBase64URL32(value string) bool {
+	if len(value) != base64.RawURLEncoding.EncodedLen(sha256.Size) {
 		return false
 	}
-	digest, err := base64.RawURLEncoding.Strict().DecodeString(challenge)
+	digest, err := base64.RawURLEncoding.Strict().DecodeString(value)
 	return err == nil && len(digest) == sha256.Size
 }
 
