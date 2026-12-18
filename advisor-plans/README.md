@@ -19,7 +19,7 @@ The first work combines **A01** characterization and **A02** evidence, not a per
 |---|---|---|---|---|---|
 | A01 | Capability inventory, authorization fixtures, public schemas | P0 | Current `#188` contracts | S / medium | Investigation schema shipped; credential enrollment still requires a decision |
 | A02 | One investigation, REST + MCP | P0 | A01 | M / medium | Merged |
-| A03 | Fleet changes, timeline, regions and availability | P1 | A02, projection review | L / medium | Summary, changes, timeline, comparison, availability, and overlap shipped; regional detail still needs an exposure review |
+| A03 | Fleet changes, timeline, regions and availability | P1 | A02, projection review | L / medium | Summary, changes, timeline, comparison, availability, and overlap shipped; [redacted regional detail](../docs/guides/mcp.md#read-regional-health) requires explicit opt-in |
 | W01 | Opt-in WebMCP context, navigation and reads | P1 | A02 | M / medium | Draft pilot updated; native browser verification pending |
 | P01 | Credential enrollment and legacy-write migration policy | P0 for writes | A01 + explicit policy decisions | M / high | Decision required |
 | P02 | Operation journal, idempotency, proof and transactional commit | P0 for writes | P01 | L / high | Proposed |
@@ -192,7 +192,7 @@ The combined MCP tool pairs one visible monitor with one or two explicitly selec
 | Maintainer / authorization | Approve an explicit credential enrollment model and a ceiling for old admin-owned keys? | P01, P02 and key writes |
 | Maintainer / authentication | Approve operation-bound human verification, handling for accounts without a supported factor and destructive confirmation rules? | P02, L01, W02, L04 |
 | Operators / API consumers | Which direct legacy MCP mutations must remain compatible, for how long, and when is strict mode the default? | Strict rollout and deprecation, not read-only work |
-| Monitoring / privacy | Which region, timing and related-resource fields may a read key see? | A03 regional detail |
+| Monitoring / privacy | Admin-owned keys must explicitly opt in to per-monitor aliases, health and freshness. No probe metadata or individual timestamps. | A03 regional detail |
 | Extension operators | Which extension IDs, exact tools, schema versions and deployment paths have been reviewed? | F01–F02 per extension |
 | Operations | What are the tested budgets, retention period, emergency disable owner and rollback procedure? | G01 for each affected release |
 

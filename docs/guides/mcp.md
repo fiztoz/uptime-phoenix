@@ -28,6 +28,7 @@ your personal configuration and revoke it in Phoenix when you remove access.
 | `phoenix_monitor_stats` | Current latency, mean positive ping over 24 hours, uptime over 24 hours and 30 days, and available TLS expiry |
 | `phoenix_get_health_changes` | Visible monitors with evidence since an RFC3339 instant. Hidden monitors are omitted. |
 | `phoenix_get_health_summary` | Counts of visible monitors by current health. Paused is separate from recorded status, and unknown is not up. |
+| `phoenix_get_monitor_regions` | [Redacted regional health](#read-regional-health) for one monitor; requires probes and an explicitly scoped admin-owned key. |
 | `phoenix_get_incident_timeline` | Up to 100 observation, alert, and maintenance boundaries for one visible monitor. Messages and titles are omitted. |
 | `phoenix_find_related_failures` | Visible monitors whose down evidence overlaps one monitor. This is time overlap, not a diagnosed cause. |
 | `phoenix_get_availability_report` | Existing 24-hour and 30-day sample uptime for one visible local monitor. Overall monitors do not reuse local samples. |
@@ -54,6 +55,30 @@ paused monitor is counted as paused rather than by its last check. Missing
 policy evidence remains `unknown` and is never counted as up or down. No monitor
 names or hidden counts are returned. A storage failure returns an error, not a
 healthy empty fleet.
+
+## Read regional health
+
+With probes enabled, an administrator can select `regional:read` in **Settings → API Keys**.
+It adds detail to a read surface; it does not grant one on its own. Prefer
+`mcp:read` plus `regional:read` for MCP, or `read` plus `regional:read` for
+REST. Full `mcp` also qualifies but includes separate admin mutations.
+Existing keys and session tokens do not acquire this tool. The session-only
+dashboard routes are unchanged. Demotion or revocation removes access.
+
+Call `phoenix_get_monitor_regions` with `{"monitor_id": 42}`, or send
+`GET /api/automation/v1/monitors/42/regions` without query parameters. Both
+return a current snapshot, not historical uptime. `overall_status` follows
+the monitor's policy. A local-only monitor has `scope: "local"`, no regions
+and a null overall status; use the investigation tool for local samples.
+
+Each assignment has a monitor-specific alias, a status and a freshness
+category: `fresh`, `stale`, `missing`, `incomplete` or `paused`. Missing,
+expired or invalidated samples never appear up. `fresh_count` and
+`total_count` cover the whole set, even if `truncated` limits the response
+to the first 100 aliases. Aliases stay stable across replicas and assignment
+reordering, but change on installation signing-secret rotation. Do not
+compare aliases across monitors or treat them as locations. No probe IDs,
+labels, individual timestamps, connection details or raw diagnostics are returned.
 
 ## Read one monitor timeline
 

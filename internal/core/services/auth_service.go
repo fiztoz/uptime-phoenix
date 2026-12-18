@@ -978,8 +978,17 @@ func (s *AuthService) DisableTOTP(ctx context.Context, userID int64, token strin
 // expiresAt is optional. When non-nil it is stored as UTC; middleware
 // rejects the key once clock.Now() is not before that instant.
 func (s *AuthService) CreateAPIKey(ctx context.Context, userID int64, name string, scopes []string, expiresAt *time.Time) (string, *domain.APIKey, error) {
-	if _, err := s.users.GetByID(ctx, userID); err != nil {
+	owner, err := s.users.GetByID(ctx, userID)
+	if err != nil {
 		return "", nil, fmt.Errorf("auth service: create api key: %w", err)
+	}
+	if domain.APIKeyHasScope(scopes, domain.RegionalReadScope) {
+		if owner == nil || !owner.IsAdmin {
+			return "", nil, domain.ErrUnauthorized
+		}
+		if !domain.APIKeyHasScope(scopes, "read") && !domain.APIKeyHasScope(scopes, "mcp") {
+			return "", nil, fmt.Errorf("%w: regional:read requires read, mcp:read or mcp", domain.ErrValidation)
+		}
 	}
 	if strings.TrimSpace(name) == "" {
 		name = defaultAPIKeyName

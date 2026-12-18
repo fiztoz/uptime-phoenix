@@ -6,7 +6,13 @@ import { api } from "./client";
 import type { Extension } from "./extensions";
 
 export type ApiKeyScope =
-  "read" | "write" | "metrics" | "mcp" | "mcp:read" | `ext:${string}`;
+  | "read"
+  | "write"
+  | "metrics"
+  | "mcp"
+  | "mcp:read"
+  | "regional:read"
+  | `ext:${string}`;
 
 /** Catalog levels already include wildcard grants and admin access. */
 export function availableKeyScopes(
@@ -14,7 +20,7 @@ export function availableKeyScopes(
   extensions: Extension[],
 ): ApiKeyScope[] {
   const scopes: ApiKeyScope[] = ["read", "mcp", "mcp:read"];
-  if (isAdmin) scopes.push("write", "metrics", "ext:*");
+  if (isAdmin) scopes.push("write", "metrics", "ext:*", "regional:read");
   for (const ext of extensions) {
     if (isAdmin || ext.level === "read" || ext.level === "write") {
       scopes.push(`ext:${ext.id}`, `ext:${ext.id}:read`);

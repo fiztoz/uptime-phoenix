@@ -7,6 +7,7 @@ import (
 
 	sdk "github.com/modelcontextprotocol/go-sdk/mcp"
 
+	"github.com/fiztoz/uptime-phoenix/internal/adapters/http/middleware"
 	"github.com/fiztoz/uptime-phoenix/internal/core/domain"
 	"github.com/fiztoz/uptime-phoenix/internal/core/ports"
 	"github.com/fiztoz/uptime-phoenix/internal/core/services"
@@ -96,6 +97,15 @@ func (r *Reads) checkMonitor(ctx context.Context, userID, id int64) error {
 	return err
 }
 func registerMonitors(s *sdk.Server, r *Reads, p principal) {
+	if r.Regions != nil && p.Key != nil && domain.APIKeyHasScope(p.Key.Scopes, domain.RegionalReadScope) {
+		readTool(s, "phoenix_get_monitor_regions", "Read current regional status and evidence freshness for one visible monitor. Aliases are local to this monitor. A local-only monitor has no regional result.", func(ctx context.Context, a monitorArgs) (*services.MonitorRegions, error) {
+			out, err := r.Regions.Current(ctx, p.UserID, a.MonitorID, time.Now())
+			if !middleware.RecheckRegionalKey(ctx) {
+				return nil, errDenied
+			}
+			return out, err
+		})
+	}
 	if r.HealthSummary != nil {
 		readTool(s, "phoenix_get_health_summary", "Count visible monitors by current health. Paused is separate from recorded status, and unknown is not up. This is not a page of monitor names.", func(ctx context.Context, _ struct{}) (*services.HealthSummary, error) {
 			return r.HealthSummary.Summarize(ctx, p.UserID, time.Now())

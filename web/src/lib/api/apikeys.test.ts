@@ -26,6 +26,7 @@ test("self-service scopes follow the current catalog level", () => {
     "write",
     "metrics",
     "ext:*",
+    "regional:read",
   ]);
 });
 
