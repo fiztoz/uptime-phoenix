@@ -201,6 +201,15 @@ REQUIRED |= {
 }
 
 
+# A passing parent alone does not prove cross-pool code redemption on InnoDB.
+REQUIRED |= {
+    f"TestMCPOAuthCodeGrantContract/mariadb/{case}"
+    for case in (
+        "BindingAndReplay", "ConcurrentRedemption", "FailedActivation",
+        "ExpiryAndOwner", "MigrationDownUp",
+    )
+}
+
 # TOTP replay protection (#123) is enforced by the database: each scenario
 # must pass on real MariaDB, not only on SQLite or a skipped parent.
 REQUIRED |= {

@@ -1,0 +1,89 @@
+package services
+
+import (
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"errors"
+	"fmt"
+	"strings"
+
+	"github.com/fiztoz/uptime-phoenix/internal/core/domain"
+	"github.com/fiztoz/uptime-phoenix/internal/core/ports"
+)
+
+// MCPOAuthCodes issues short-lived codes after consent and exchanges them once.
+// It neither authenticates the browser nor grants access to the MCP transport.
+type MCPOAuthCodes struct {
+	policy *MCPOAuthPolicy
+	store  ports.MCPOAuthCodeStore
+}
+
+// NewMCPOAuthCodes binds the trusted client policy to a shared code store.
+func NewMCPOAuthCodes(policy *MCPOAuthPolicy, store ports.MCPOAuthCodeStore) *MCPOAuthCodes {
+	return &MCPOAuthCodes{policy: policy, store: store}
+}
+
+// MCPOAuthTokens contains one-time plaintext results, not a wire DTO.
+// Never persist or log it.
+type MCPOAuthTokens struct {
+	Access, Refresh string
+}
+
+const mcpCodePrefix = "mcpc_"
+
+func mcpOAuthDigest(value string) string {
+	sum := sha256.Sum256([]byte(value))
+	return hex.EncodeToString(sum[:])
+}
+
+// IssueAfterConsent accepts only the approved server-side transaction and
+// session subject. The caller must have authenticated and consumed the consent.
+func (s *MCPOAuthCodes) IssueAfterConsent(ctx context.Context, userID int64, binding MCPOAuthBinding) (string, error) {
+	if userID <= 0 || !s.policy.validBinding(binding) {
+		return "", ErrMCPOAuthRequest
+	}
+	value, err := randomToken()
+	if err != nil {
+		return "", fmt.Errorf("generate MCP authorization code: %w", err)
+	}
+	code := mcpCodePrefix + value
+	if err := s.store.CreatePending(ctx, userID, mcpOAuthDigest(code), binding); err != nil {
+		if errors.Is(err, ports.ErrNotFound) {
+			return "", ErrMCPOAuthRequest
+		}
+		return "", fmt.Errorf("store MCP authorization code: %w", err)
+	}
+	return code, nil
+}
+
+// Exchange returns a credential pair only after the transaction commits.
+// Codes and both token types have disjoint prefixes, including from API keys.
+func (s *MCPOAuthCodes) Exchange(ctx context.Context, code string, req MCPOAuthExchange) (MCPOAuthTokens, error) {
+	value, ok := strings.CutPrefix(code, mcpCodePrefix)
+	if !ok || !canonicalBase64URL32(value) {
+		return MCPOAuthTokens{}, ErrMCPOAuthGrant
+	}
+	access, err := randomToken()
+	if err != nil {
+		return MCPOAuthTokens{}, fmt.Errorf("generate MCP access token: %w", err)
+	}
+	refresh, err := randomToken()
+	if err != nil {
+		return MCPOAuthTokens{}, fmt.Errorf("generate MCP refresh token: %w", err)
+	}
+	tokens := MCPOAuthTokens{Access: "mcpa_" + access, Refresh: "mcpr_" + refresh}
+	digests := domain.MCPOAuthTokenDigests{
+		Access: mcpOAuthDigest(tokens.Access), Refresh: mcpOAuthDigest(tokens.Refresh),
+	}
+	err = s.store.Redeem(ctx, mcpOAuthDigest(code), digests, func(stored MCPOAuthBinding) error {
+		return s.policy.VerifyCodeBinding(stored, req)
+	})
+	if errors.Is(err, ports.ErrNotFound) || errors.Is(err, ErrMCPOAuthGrant) {
+		return MCPOAuthTokens{}, ErrMCPOAuthGrant
+	}
+	if err != nil {
+		return MCPOAuthTokens{}, fmt.Errorf("redeem MCP authorization code: %w", err)
+	}
+	return tokens, nil
+}
