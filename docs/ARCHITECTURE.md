@@ -1665,6 +1665,32 @@ external application's grant. Unattended API keys remain a separate path.
   resource and challenge against both the request and current registration.
   Never persist or log a verifier. No browser JWT or API key is exchanged.
 
+**Browser request and review (test router only).** The initial profile
+requires the eight singleton fields `client_id`, `redirect_uri`, `resource`,
+`scope`, `response_type`, `code_challenge`, `code_challenge_method` and
+`state` (1–512 printable ASCII bytes). Reject malformed, extra or repeated
+fields, even if percent-encoded. Require the configured HTTPS origin and
+accept forwarded HTTPS only from an explicitly trusted direct peer. The
+loopback exception for a client callback does not apply to Phoenix here.
+
+`MCPOAuthBrowser` encrypts an unapproved request in a ten-minute Secure,
+HttpOnly, SameSite=Lax host-only cookie. Replicas use a domain-separated
+installation key, randomized AES-GCM and the MCP audience as associated
+data. Pin the exact registration, including the trusted display name.
+Redirect only to `/oauth/consent`, never to user input. The SPA must resume
+only that fixed path after sign-in, not carry client parameters through login.
+The same-origin, session-only review POST accepts no query or body. It
+returns the subject, trusted client and grant details, plus an HMAC review
+ID bound to that cookie, subject and exact session credential. A new request
+replaces the cookie and invalidates a stale tab's review ID for that browser.
+
+**Review can repeat; it is not consent.** A future decision must revalidate
+the session and request, compare the review ID, and atomically consume the
+request once across replicas for either allow or deny. Key consumption by
+the original request, not its session-specific review ID. Cookie deletion
+alone is not replay protection. Keep routes unmounted until then. Do not log
+request queries, cookies, review IDs or authorization responses at any layer.
+
 `MCPOAuthCodes` starts **after** browser consent. Migration 102 (MariaDB)
 or 103 (SQLite) adds `mcp_oauth_grants`. One pending row records the subject,
 binding, code digest and a 60-second deadline. No token exists until an

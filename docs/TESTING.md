@@ -319,6 +319,22 @@ cannot revoke the grant. Racing refresh with owner revocation must leave
 neither generation usable, regardless of which operation committed first.
 No skipped engine counts as a pass.
 
+### MCP OAuth browser handoff (test router only)
+
+```sh
+go test -race -count=1 -v -run '^Test(MCPOAuthBrowserHandoff|MCPOAuthBrowserHTTP|ExtensionTicketHTTP)$' \
+  ./internal/core/services ./internal/adapters/http/handlers
+```
+
+Require all three named passes. The service test uses independent replicas
+and a controlled clock to check cookie integrity, expiry, changed registration,
+audience, account, session and replacement requests. The HTTP fixture uses
+real Phoenix login and session middleware. Assert the fixed redirect, proxy
+trust boundary, host-only cookie, duplicate/malformed query rejection,
+same-origin review, no private state in the response, and denial after account
+deactivation. The extension test protects the shared HTTPS check. These are
+not browser, consent-decision, token exchange or public discovery acceptance.
+
 ### TOTP replay protection (#123, migration 090)
 
 The service tests pin reuse across tickets, `LoginWith2FA`, the enrolment code,
@@ -1710,6 +1726,32 @@ Services with the intended egress and ingress rules, and that removing a
 required receiver ingress rule makes only that receiver unavailable. Repeat
 revocation across API pods and roll the pilot off while keeping both direct
 gateways available. Record versions and outcomes, not credentials or payloads.
+
+`scripts/f02-cluster/` automates that deployed acceptance (#385). Run it as
+root on a disposable host only:
+
+```bash
+sudo HELM=$(command -v helm) scripts/f02-cluster/run.sh /var/tmp/f02-work \
+  ../ecs-phoenix-ext ../kafka-phoenix-ext
+```
+
+The harness covers the following:
+
+- **Cluster.** It provisions a throwaway k3s cluster with Calico and a
+  private kubeconfig. It proves policy enforcement with positive and
+  negative controls before deploying.
+- **Deployment.** It installs the chart in modes `all` and `split`, with two
+  API pods and the pinned receiver handlers serving fixtures behind real
+  ClusterIP Services.
+- **Checks.** It runs `acceptance.py` against each mode. The script covers
+  federation, receiver claims, DNS, endpoints and traffic, a per-receiver
+  deny and restore, revocation across replicas (including in-flight), and
+  rollback.
+- **Cleanup.** It removes only what the run created.
+
+The fixtures are synthetic: this exercises the production handlers, not live
+ECS or Kafka backends. See `scripts/f02-cluster/README.md` for the safety
+model, host adjustments and the policy gaps the run reports.
 
 ## 3. Frontend Checks (Svelte)
 
