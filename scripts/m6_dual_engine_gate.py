@@ -206,7 +206,7 @@ REQUIRED |= {
     f"TestMCPOAuthDecisionContract/mariadb/{case}"
     for case in (
         "ApproveAndExchange", "DenyAndReplay", "ConcurrentDecisions",
-        "FailedInsert", "DeadlineAndOwner", "PruneDecisions", "DecisionMigration",
+        "FailedInsert", "DeadlineAndOwner", "PruneDecisions", "BrowserChoice", "DecisionMigration",
     )
 }
 

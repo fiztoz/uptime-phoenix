@@ -1,6 +1,7 @@
 package handlers_test
 
 import (
+	"context"
 	"crypto/rand"
 	"crypto/sha256"
 	"encoding/base64"
@@ -16,8 +17,20 @@ import (
 
 	"github.com/fiztoz/uptime-phoenix/internal/adapters/http/handlers"
 	"github.com/fiztoz/uptime-phoenix/internal/adapters/http/middleware"
+	"github.com/fiztoz/uptime-phoenix/internal/core/domain"
+	"github.com/fiztoz/uptime-phoenix/internal/core/ports"
 	"github.com/fiztoz/uptime-phoenix/internal/core/services"
 )
+
+type httpDecisionStore struct {
+	calls int
+	err   error
+}
+
+func (s *httpDecisionStore) ConsumeDecision(_ context.Context, _ domain.MCPOAuthDecision) error {
+	s.calls++
+	return s.err
+}
 
 func TestMCPOAuthBrowserHTTP(t *testing.T) {
 	const origin = "https://phoenix.example"
@@ -35,15 +48,16 @@ func TestMCPOAuthBrowserHTTP(t *testing.T) {
 		t.Fatal(err)
 	}
 	installation := rand.Text() + rand.Text()
+	store := new(httpDecisionStore)
 	hub := func() *handlers.MCPOAuthBrowserHandlers {
 		t.Helper()
-		browser, err := services.NewMCPOAuthBrowser(policy, installation)
+		browser, err := services.NewMCPOAuthBrowser(policy, installation, store)
 		if err != nil {
 			t.Fatal(err)
 		}
 		return handlers.NewMCPOAuthBrowserHandlers(browser, []netip.Prefix{netip.MustParsePrefix("192.0.2.0/24")})
 	}
-	// Only this test router mounts the two handlers, on independent replicas.
+	// Only this test router mounts the handlers, on independent replicas.
 	h.router.GET("/oauth/authorize", hub().Begin)
 	sum := sha256.Sum256([]byte(rand.Text()))
 	q := url.Values{"client_id": {client.ID}, "redirect_uri": {client.RedirectURI}, "response_type": {"code"}, "resource": {origin + "/api/mcp"},
@@ -145,6 +159,39 @@ func TestMCPOAuthBrowserHTTP(t *testing.T) {
 			t.Fatal("private authorization data escaped")
 		}
 	}
+	const decide = origin + "/api/auth/mcp-consent/decision"
+	h.router.POST("/api/auth/mcp-consent/decision", hub().Decide, browserHeaders, middleware.AuthMiddleware(h.svc))
+	post := func(path string, body any, want int) *httptest.ResponseRecorder {
+		t.Helper()
+		w := h.do(t, http.MethodPost, path, body, login)
+		if w.Code != want || w.Header().Get("Location") != "" || (want != 200 && (w.Body.Len() != 0 || w.Header().Get("Set-Cookie") != "")) {
+			t.Fatalf("unsafe decision response or wrong status %d, want %d", w.Code, want)
+		}
+		return w
+	}
+	body := map[string]string{"review_id": id, "decision": "deny"}
+	from = "https://other.example"
+	post(decide, body, 403)
+	from = origin
+	post(decide+"?decision=allow", body, 400)
+	post(decide, map[string]string{"review_id": id, "decision": "allow", "user_id": "1"}, 400)
+	post(decide, map[string]string{"review_id": id, "Decision": "allow"}, 400)
+	post(decide, map[string]string{"review_id": id}, 400)
+	post(decide, map[string]string{"review_id": id, "decision": "yes"}, 400)
+	post(decide, map[string]string{"review_id": strings.Repeat("a", 600), "decision": "deny"}, 400)
+	post(decide, json.RawMessage(`{"review_id":"`+id+`","decision":"deny","decis\u0069on":"allow"}`), 400)
+	if store.calls != 0 {
+		t.Fatal("invalid decision reached storage")
+	}
+	store.err = context.DeadlineExceeded
+	post(decide, body, 503)
+	store.err = ports.ErrNotFound
+	post(decide, body, 400)
+	store.err = nil
+	responseBody := post(decide, body, 200)
+	if store.calls != 3 || responseBody.Header().Get("Cache-Control") != "no-store" || !strings.Contains(responseBody.Header().Get("Set-Cookie"), "Max-Age=0") || !strings.Contains(responseBody.Body.String(), "access_denied") {
+		t.Fatal("missing committed denial or cookie cleanup")
+	}
 	user, err := h.users.GetByID(t.Context(), uid)
 	if err != nil {
 		t.Fatal(err)
@@ -154,4 +201,7 @@ func TestMCPOAuthBrowserHTTP(t *testing.T) {
 		t.Fatal(err)
 	}
 	check(review, 401)
+	if got := h.do(t, http.MethodPost, decide, body, login); got.Code != 401 || store.calls != 3 {
+		t.Fatal("inactive user reached decision storage")
+	}
 }

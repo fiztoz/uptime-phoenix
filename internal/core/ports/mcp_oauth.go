@@ -6,6 +6,12 @@ import (
 	"github.com/fiztoz/uptime-phoenix/internal/core/domain"
 )
 
+// MCPOAuthDecisionStore consumes the original request once, whether approved
+// or denied. Any pending code must commit atomically with the decision.
+type MCPOAuthDecisionStore interface {
+	ConsumeDecision(ctx context.Context, decision domain.MCPOAuthDecision) error
+}
+
 // MCPOAuthAccessStore checks active owners, current tokens and grant lifetimes
 // against the database clock. RevokeOwned never authorizes cross-owner changes.
 type MCPOAuthAccessStore interface {
