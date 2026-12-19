@@ -165,6 +165,16 @@ func testRotationLateReceipt(t *testing.T, f rotationFixture) {
 		t.Fatal(t.Context().Err())
 	}
 	f.commands = repository.NewProbeCommandStore(f.f.db, f.protector, probe.AcknowledgementCodec{}, f.protector, probe.CredentialCommandCodec{}, probe.CertificateCommandCodec{})
+	// The rotation deadline and the connector's 60-second lease are independent.
+	// Reconnect after the wait: a suspended runner may have outlived both.
+	lease, err := f.connections.AcquireConnector(t.Context(), f.session.ProbeID, f.session.OwnerID)
+	if err != nil {
+		t.Fatal("reacquire connector for late receipt", err)
+	}
+	if _, err := f.commands.SelectCredentialConnection(t.Context(), f.session); !errors.Is(err, ports.ErrConflict) {
+		t.Fatal("previous generation selected a credential after reconnect", err)
+	}
+	f.session.ConnectionGeneration = lease.Generation
 	selected, err := f.commands.SelectCredentialConnection(t.Context(), f.session)
 	if err != nil || selected.Candidate == nil || selected.Current.CredentialVersion != 1 {
 		t.Fatal("expired pending rotation discarded recovery candidate", err)
