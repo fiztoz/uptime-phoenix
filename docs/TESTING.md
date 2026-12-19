@@ -340,6 +340,31 @@ Check that the previous in-flight read and refresh both stop working on a
 separate pool, while a second grant for the same client stays usable.
 This is not UI, public OAuth endpoint or bearer-transport acceptance.
 
+### MCP OAuth grant activity
+
+Use an **owned disposable database only**; these fixtures reset tables.
+
+```sh
+go test -race -count=1 -run '^TestMCPOAuth(AccessRecheck|Applications)$' ./internal/core/services
+: "${TEST_MARIADB_DSN:?Set an owned disposable MariaDB test database}"
+go test -race -count=1 -v -run '^TestMCPOAuth(Activity|Applications|CodeGrant)Contract$' ./internal/adapters/repository
+```
+
+Require `NoInferredUse`, `RecordedUse`, `OwnerLockOrder`,
+`ConcurrentRefresh` and `ActivityMigration` on **each** engine. Only an
+accepted, current access token records use: issuance, refresh, expiry,
+revocation, a superseded token, an inactive owner and a pending code must
+leave `last_used_at` null. Check database time bounds, the 60-second write
+interval, no rewind after a backward clock, the listing and a down/up
+migration without backfill. The service test requires one record per
+acceptance, none from the recheck, and denial when the write fails.
+
+`OwnerLockOrder` is the regression guard for an InnoDB deadlock (`Error
+1213`) between recording and refresh. A lock-free update reproduced it
+only after hundreds of races, so repetition cannot guard it. The case holds
+the owner row and requires a due write to wait. SQLite serializes all
+writers and cannot distinguish the orders; only the MariaDB leaf counts.
+
 ### MCP OAuth browser handoff (test router only)
 
 ```sh

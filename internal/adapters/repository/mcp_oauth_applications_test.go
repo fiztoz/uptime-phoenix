@@ -110,15 +110,18 @@ func verifyOwnedApps(t *testing.T, f totpReplayFixture, scenario string) {
 			t.Fatal("missing application list")
 		}
 		for _, item := range got.Apps {
-			if len(item) != 6 || item["client_id"] != binding.ClientID {
+			if len(item) != 7 || item["client_id"] != binding.ClientID {
 				t.Fatal("unexpected grant projection")
 			}
-			for _, field := range []string{"grant_id", "client_name", "effective_scope", "issued_at", "expires_at"} {
+			for _, field := range []string{"grant_id", "client_name", "effective_scope", "issued_at", "expires_at", "last_used_at"} {
 				if _, ok := item[field]; !ok {
 					t.Fatalf("missing %s", field)
 				}
 			}
-			for _, field := range []string{"issued_at", "expires_at"} {
+			for _, field := range []string{"issued_at", "expires_at", "last_used_at"} {
+				if field == "last_used_at" && item[field] == nil {
+					continue // Never used: null, not the epoch or the issue date.
+				}
 				raw, _ := item[field].(string)
 				stamp, err := time.Parse(time.RFC3339, raw)
 				if err != nil || stamp.Location() != time.UTC {
@@ -144,10 +147,15 @@ func verifyOwnedApps(t *testing.T, f totpReplayFixture, scenario string) {
 		}
 		_, err = f.db.ExecContext(ctx, "UPDATE mcp_oauth_grants SET access_expires_at=0 WHERE id=?", ids[50])
 		must(err)
+		_, err = f.db.ExecContext(ctx, "UPDATE mcp_oauth_grants SET last_used_at=NULL WHERE id=?", ids[49])
+		must(err)
 		_, _ = issue(adminID)
 		first := list(owner, "")
 		if len(first.Apps) != 50 || first.Before != ids[1] {
 			t.Fatal("page boundary or ownership mismatch")
+		}
+		if first.Apps[0]["last_used_at"] == nil || first.Apps[1]["last_used_at"] != nil {
+			t.Fatal("last use missing after accepted access, or invented without one")
 		}
 		for i, item := range first.Apps {
 			if item["grant_id"] != ids[50-i] || item["client_name"] != "Desktop" || item["effective_scope"] != "mcp:read" {

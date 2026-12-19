@@ -18,6 +18,13 @@ type oauthAccessFixture struct {
 	owned         []domain.MCPOAuthIssuedGrant
 	owner, before int64
 	limit         int
+	uses          []string
+	useFailure    error
+}
+
+func (f *oauthAccessFixture) RecordUse(_ context.Context, digest string) error {
+	f.uses = append(f.uses, digest)
+	return f.useFailure
 }
 
 func (f *oauthAccessFixture) ListOwned(_ context.Context, uid, before int64, limit int) ([]domain.MCPOAuthIssuedGrant, error) {
@@ -68,6 +75,9 @@ func TestMCPOAuthAccessRecheck(t *testing.T) {
 		t.Fatal("wrong credential type or syntax reached storage")
 	}
 	deny(mcpAccessPrefix+strings.Repeat("B", 42)+"A", ErrMCPOAuthGrant)
+	if len(store.uses) != 0 {
+		t.Fatal("a refused credential was recorded as activity")
+	}
 	first, cancel := context.WithCancel(ctx)
 	principal, recheck, err := svc.Authenticate(first, raw)
 	cancel()
@@ -79,6 +89,9 @@ func TestMCPOAuthAccessRecheck(t *testing.T) {
 	}
 	if err := recheck(first); !errors.Is(err, context.Canceled) {
 		t.Fatal("recheck ignored caller cancellation")
+	}
+	if len(store.uses) != 1 || store.uses[0] != mcpOAuthDigest(raw) {
+		t.Fatal("acceptance must record exactly one use, and rechecks none:", len(store.uses))
 	}
 	for _, change := range []func(*domain.MCPOAuthGrant){
 		func(g *domain.MCPOAuthGrant) { g.ID++ },
@@ -95,8 +108,14 @@ func TestMCPOAuthAccessRecheck(t *testing.T) {
 		}
 	}
 	store.grant = original
+	store.useFailure = errors.New("activity write failed")
+	deny(raw, store.useFailure)
+	store.useFailure, store.uses = nil, nil
 	store.failure = errors.New("storage offline")
 	deny(raw, store.failure)
+	if len(store.uses) != 0 {
+		t.Fatal("an unresolved credential was recorded as activity")
+	}
 	if !errors.Is(recheck(ctx), store.failure) || !errors.Is(svc.RevokeOwned(ctx, 7, 5), store.failure) {
 		t.Fatal("storage error was masked")
 	}
@@ -105,7 +124,7 @@ func TestMCPOAuthAccessRecheck(t *testing.T) {
 		t.Fatal(err)
 	}
 	deny(raw, ErrMCPOAuthGrant)
-	if !errors.Is(recheck(ctx), ErrMCPOAuthGrant) {
-		t.Fatal("revocation did not invalidate recheck")
+	if !errors.Is(recheck(ctx), ErrMCPOAuthGrant) || len(store.uses) != 0 {
+		t.Fatal("revocation did not invalidate recheck, or a revoked grant recorded use")
 	}
 }

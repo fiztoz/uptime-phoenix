@@ -31,11 +31,18 @@ type MCPOAuthGrant struct {
 }
 
 // MCPOAuthIssuedGrant is an owner's outstanding authorization, independent
-// of the shorter access-token lifetime. Both dates are UTC epoch seconds.
+// of the shorter access-token lifetime. All dates are UTC epoch seconds.
+// LastUsedAt is zero until an access token is accepted; see
+// MCPOAuthActivityIntervalSeconds. Issuance, refresh and expiry never set it.
 type MCPOAuthIssuedGrant struct {
 	MCPOAuthGrant
-	IssuedAt, ExpiresAt int64
+	IssuedAt, ExpiresAt, LastUsedAt int64
 }
+
+// MCPOAuthActivityIntervalSeconds bounds activity writes. A grant's last use
+// advances only when the stored value is at least this old, so it may trail
+// the most recent accepted access token by up to this interval.
+const MCPOAuthActivityIntervalSeconds = 60
 
 // MCPOAuthTokenDigests are the only token representations allowed across the storage boundary.
 type MCPOAuthTokenDigests struct {
