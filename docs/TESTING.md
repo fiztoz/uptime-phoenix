@@ -338,7 +338,27 @@ continuation across an insert, refreshable grants with expired access,
 admin isolation, origin checks, and revocation after a callback change.
 Check that the previous in-flight read and refresh both stop working on a
 separate pool, while a second grant for the same client stays usable.
-This is not UI, public OAuth endpoint or bearer-transport acceptance.
+This is not public OAuth endpoint or bearer-transport acceptance.
+
+The settings section has its own tests (rebuild the frontend first; the
+Playwright server serves `web/dist`):
+
+```sh
+cd web && bun test src/lib/oauth/applications.test.ts
+bun run build && bun run test:e2e e2e/15-connected-apps.spec.ts
+```
+
+The unit tests pin canonical int64 grant IDs, strict page parsing (name and
+scope only together, strictly descending IDs below the cursor, and a cursor
+only on a full page and equal to its last ID), and the status mapping. They
+also check one GET or DELETE per call, with no request for a malformed ID.
+The browser spec's first case runs against the real server: the probe gets
+404 and settings shows no section and no jump-nav entry. The others stub
+just the list and revoke endpoints. They check paging by the exact cursor,
+the "no longer configured" row, that cancelling sends nothing, and that one
+confirmed disconnect removes only that connection. They also check that an
+unclear answer keeps the row and sends no second request until the user
+retries, and that the retry treats a 404 as already disconnected.
 
 ### MCP OAuth grant activity
 
@@ -2144,6 +2164,7 @@ npx playwright test --config=tests/e2e.config.ts --headed
 | `01-auth.spec.ts` | Login flow, JWT, 2FA challenge |
 | `02-monitor-crud.spec.ts` | Create/edit/delete monitors |
 | `14-oauth-consent.spec.ts` | MCP app consent page: fixed sign-in continuation, not-enabled state on the real server, and (with only the two consent endpoints stubbed) one exact decision, no resend after an unclear answer, expiry and another tab's account change |
+| `15-connected-apps.spec.ts` | Settings "Connected apps": hidden while the backend is disabled (real server), exact-cursor paging, unavailable registrations, one confirmed DELETE per disconnect, no automatic resend |
 
 ### 8.4 Writing New E2E Tests
 
