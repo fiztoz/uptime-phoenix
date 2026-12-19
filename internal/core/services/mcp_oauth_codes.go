@@ -24,6 +24,9 @@ func NewMCPOAuthCodes(policy *MCPOAuthPolicy, store ports.MCPOAuthCodeStore) *MC
 	return &MCPOAuthCodes{policy: policy, store: store}
 }
 
+// Origin returns the trusted public origin that serves the token endpoint.
+func (s *MCPOAuthCodes) Origin() string { return s.policy.origin() }
+
 // MCPOAuthTokens contains one-time plaintext results, not a wire DTO.
 // Never persist or log it.
 type MCPOAuthTokens struct {

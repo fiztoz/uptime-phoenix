@@ -385,6 +385,38 @@ only after hundreds of races, so repetition cannot guard it. The case holds
 the owner row and requires a due write to wait. SQLite serializes all
 writers and cannot distinguish the orders; only the MariaDB leaf counts.
 
+### MCP OAuth token endpoint (test router only)
+
+```sh
+go test -race -count=1 -v -run '^TestMCPOAuthTokenHTTP$' ./internal/adapters/http/handlers
+go test -race -count=1 -v -run '^TestMCPOAuthTokenAdmission$' ./internal/adapters/http/middleware
+# Destructive repository fixtures: use ONLY an owned disposable MariaDB database.
+: "${TEST_MARIADB_DSN:?Set an owned disposable MariaDB test database}"
+go test -race -count=1 -v -run '^TestMCPOAuthDecisionContract$' ./internal/adapters/repository
+```
+
+The handler test proves every malformed request is rejected before storage:
+- a query string, or a wrong or repeated content type or charset
+- content encoding, an oversized body or too many parameters
+- a semicolon separator, or a duplicate parameter (also after
+  percent-decoding)
+- client authentication of any kind
+- a missing or empty required field, or an unsupported grant
+
+It also checks the HTTPS and host checks for both direct TLS and a trusted
+proxy, the exact success and error shapes, and that `invalid_grant`, 503
+and 429 come with `Retry-After` only for the rotation budget.
+
+The admission test checks that failures also spend the per-IP budget, and
+that a forwarded header from an untrusted peer cannot move it.
+
+`TokenTransport` runs the whole flow over HTTP on two replicas: authorize,
+consent, exchange and refresh. It requires that a code works once on either
+replica, and that rotation supersedes the old pair. Replaying the spent
+code, or reusing a superseded refresh token, must revoke the grant's newest
+pair. The fourth rotation in a burst gets 429 with `Retry-After` and leaves
+the token current. The MariaDB gate requires this case.
+
 ### MCP OAuth browser handoff (test router only)
 
 ```sh
