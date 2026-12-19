@@ -24,6 +24,7 @@
     SlidersHorizontal,
   } from "@lucide/svelte";
   import UserPermissionEditor from "#lib/components/settings/UserPermissionEditor.svelte";
+  import ConnectedApplications from "#lib/components/settings/ConnectedApplications.svelte";
   import EmptyState from "#lib/components/EmptyState.svelte";
   import Skeleton from "#lib/components/Skeleton.svelte";
   import { confirmAction } from "#lib/stores/confirm.svelte.js";
@@ -144,6 +145,9 @@
   const maxKeyAgeDays = $derived(user?.api_key_max_age_days ?? 90);
   const allowedScopes = $derived(availableKeyScopes(isAdmin, keyCatalog));
 
+  // Set by the section itself: shown only where the backend serves it.
+  let connectedAppsShown = $state(false);
+
   // Anchors for the jump nav. Section ids double as scroll targets.
   const navSections = $derived([
     { id: "profile", label: "Profile" },
@@ -157,6 +161,7 @@
           { id: "proxies", label: "Proxies" },
         ]
       : []),
+    ...(connectedAppsShown ? [{ id: "connected-apps", label: m.connected_apps_title() }] : []),
     ...(canManageKeys ? [{ id: "api-keys", label: isAdmin ? "API Keys" : m.access_my_keys() }] : []),
   ]);
 
@@ -1918,6 +1923,8 @@
       {/if}
     </section>
   {/if}
+
+  <ConnectedApplications onavailable={(shown) => (connectedAppsShown = shown)} />
 
   {#if canManageKeys}
     <!-- API Keys -->

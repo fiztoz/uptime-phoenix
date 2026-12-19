@@ -1847,9 +1847,25 @@ It serializes with rotation on the same user row. Even an admin cannot use
 this operation on another user's grant. Revocation does not require a
 working client registration or unexpired access token.
 
-Before enabling this flow: add the browser consent UI, reject duplicate
-token parameters, schedule cleanup, limit incoming requests and expose
-Connected Applications revocation. Wire OAuth
+**Connected apps settings section.** Settings probes the list endpoint once
+and renders the section, and its jump-nav entry, only when the endpoint
+exists. A 404 or 405 (the production router today) hides both, so nothing
+links to a disabled feature and enabling the backend needs no UI change.
+Every user sees only their own connections; admin status adds nothing.
+Pages load only on an explicit "Show more". The client rejects a page
+unless IDs strictly decrease below the requested cursor and any next cursor
+equals the last ID of a full 50-item page, so a bad answer cannot repeat
+rows or page forever. A connection whose registration no longer matches
+shows its client ID and a "no longer configured" label, and stays
+disconnectable. Each disconnect needs its own confirmation and sends one
+DELETE. An unclear answer keeps the row and reports the failure; nothing is
+resent automatically. A manual retry is safe, because a repeat returns 404
+and the row is then removed as already disconnected.
+
+Before enabling this flow: reject duplicate token parameters, schedule
+cleanup and limit incoming requests. (The consent page and the Connected
+apps settings section already exist and appear only once the backend
+does.) Wire OAuth
 as a distinct MCP principal, not a session or synthetic API key. In
 particular, a nil key currently implies session-level catalog access.
 Keep resource authorization in `AccessService`; do not infer rights from
