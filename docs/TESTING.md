@@ -380,8 +380,23 @@ trust boundary, host-only cookie, duplicate/malformed query rejection,
 same-origin review, no private state in the response, and denial after account
 deactivation. Check that malformed or duplicate decision fields, a stale
 review and storage errors cannot release a callback. The extension test
-protects the shared HTTPS check. These checks do not exercise an actual
-browser UI, public token endpoint, MCP bearer access or discovery.
+protects the shared HTTPS check. These checks do not exercise a public
+token endpoint, MCP bearer access or discovery.
+
+The consent page has its own tests:
+
+```sh
+cd web && bun test src/lib/oauth && bun run test:e2e e2e/14-oauth-consent.spec.ts
+```
+
+The unit tests pin the single continuation, the SSO marker's lifetime and
+format, strict review parsing, status mapping (5xx and network failures are
+"unknown", never retried), the callback-prefix check and the exact decision
+body. The browser spec runs against a real server. Its first case proves
+sign-in returns only to `/oauth/consent` and that the server still reports
+the endpoints as not enabled. The others stub just the two consent endpoints.
+They check one exact decision, no resend after an unclear answer, expiry,
+and another tab's account change.
 
 ### TOTP replay protection (#123, migration 090)
 
@@ -2128,6 +2143,7 @@ npx playwright test --config=tests/e2e.config.ts --headed
 |---|---|
 | `01-auth.spec.ts` | Login flow, JWT, 2FA challenge |
 | `02-monitor-crud.spec.ts` | Create/edit/delete monitors |
+| `14-oauth-consent.spec.ts` | MCP app consent page: fixed sign-in continuation, not-enabled state on the real server, and (with only the two consent endpoints stubbed) one exact decision, no resend after an unclear answer, expiry and another tab's account change |
 
 ### 8.4 Writing New E2E Tests
 

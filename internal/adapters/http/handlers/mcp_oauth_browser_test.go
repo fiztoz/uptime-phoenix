@@ -148,7 +148,8 @@ func TestMCPOAuthBrowserHTTP(t *testing.T) {
 		t.Fatal(err)
 	}
 	id, _ := view["review_id"].(string)
-	if len(view) != 7 || view["client_id"] != client.ID || view["client_name"] != client.Name ||
+	left, _ := view["expires_in"].(float64)
+	if len(view) != 8 || left < 1 || left > 600 || left != float64(int64(left)) || view["client_id"] != client.ID || view["client_name"] != client.Name ||
 		view["redirect_uri"] != client.RedirectURI || view["scope"] != "mcp:read" ||
 		view["resource"] != origin+"/api/mcp" || view["user_id"] != float64(uid) ||
 		len(id) != 43 || result.Header().Get("Cache-Control") != "no-store" {

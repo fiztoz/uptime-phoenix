@@ -140,8 +140,11 @@ func (s *MCPOAuthBrowser) reviewID(cookie string, userID int64, session string) 
 
 // MCPOAuthReview contains only facts for the consent screen. The ID correlates
 // the displayed request with a particular browser session, not authorization.
+// ExpiresIn is the request's remaining lifetime in whole seconds (at least 1),
+// relative so the browser can count down without trusting its own clock.
 type MCPOAuthReview struct {
 	ID, ClientID, Name, RedirectURI, Resource, Scope string
+	ExpiresIn                                        int64
 }
 
 // Review binds the exact cookie to the verified Phoenix session and subject.
@@ -154,9 +157,14 @@ func (s *MCPOAuthBrowser) Review(cookie string, userID int64, session string) (M
 	if err != nil {
 		return MCPOAuthReview{}, err
 	}
+	left := domain.MCPOAuthRequestLifetimeSeconds - (s.now().Unix() - req.IssuedAt)
+	if left <= 0 {
+		return MCPOAuthReview{}, ErrMCPOAuthRequest
+	}
 	client := s.policy.clients[req.ClientID]
 	return MCPOAuthReview{
 		ID: s.reviewID(cookie, userID, session), ClientID: client.ID, Name: client.Name,
 		RedirectURI: client.RedirectURI, Resource: s.policy.resource, Scope: req.Scope,
+		ExpiresIn: left,
 	}, nil
 }
