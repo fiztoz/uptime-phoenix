@@ -41,17 +41,24 @@ func mcpOAuthDigest(value string) string {
 	return hex.EncodeToString(sum[:])
 }
 
-// IssueAfterConsent accepts only the approved server-side transaction and
-// session subject. The caller must have authenticated and consumed the consent.
-func (s *MCPOAuthCodes) IssueAfterConsent(ctx context.Context, userID int64, binding MCPOAuthBinding) (string, error) {
-	if userID <= 0 || !s.policy.validBinding(binding) {
-		return "", ErrMCPOAuthRequest
-	}
+func newMCPOAuthCode() (string, error) {
 	value, err := randomToken()
 	if err != nil {
 		return "", fmt.Errorf("generate MCP authorization code: %w", err)
 	}
-	code := mcpCodePrefix + value
+	return mcpCodePrefix + value, nil
+}
+
+// IssueAfterConsent accepts only an already consumed server-side transaction.
+// Browser decisions must instead commit the code and consumption together via Decide.
+func (s *MCPOAuthCodes) IssueAfterConsent(ctx context.Context, userID int64, binding MCPOAuthBinding) (string, error) {
+	if userID <= 0 || !s.policy.validBinding(binding) {
+		return "", ErrMCPOAuthRequest
+	}
+	code, err := newMCPOAuthCode()
+	if err != nil {
+		return "", err
+	}
 	if err := s.store.CreatePending(ctx, userID, mcpOAuthDigest(code), binding); err != nil {
 		if errors.Is(err, ports.ErrNotFound) {
 			return "", ErrMCPOAuthRequest

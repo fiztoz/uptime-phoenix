@@ -252,6 +252,27 @@ restore, damaged retained ciphertext, decoder refusal and final DB authorization
 These local regressions do not establish remote-edge compatibility or
 aggregate-delivery runtime acceptance.
 
+### MCP OAuth browser decision storage
+
+Run only on an **owned disposable MariaDB database**: the fixture resets
+tables and exercises down/up migrations.
+
+```sh
+: "${TEST_MARIADB_DSN:?Set an owned disposable MariaDB test database}"
+go test -race -count=1 -v -run '^TestMCPOAuthDecisionContract$' ./internal/adapters/repository
+```
+
+Require all eight decision cases on **each** of SQLite and MariaDB: `ApproveAndExchange`,
+`DenyAndReplay`, `ConcurrentDecisions`, `FailedInsert`, `DeadlineAndOwner`,
+`PruneDecisions`, `BrowserChoice`, and `DecisionMigration`. Different active users on separate
+pools must not both claim one request. Verify the winning code can be exchanged,
+denial issues nothing, code insertion failure rolls back consumption, and
+deleting the owner or pruning a pending code cannot reopen a request.
+`BrowserChoice` uses two Echo test routers, independent pools and real
+session middleware. Check both choices, switched users, replay from a
+second review and a copied cookie, then exchange only the approved code
+through the service and verify the resulting read-only principal.
+
 ### MCP OAuth retention and rotation budget
 
 Use an **owned disposable database only**; these fixtures reset tables.
@@ -322,18 +343,20 @@ This is not UI, public OAuth endpoint or bearer-transport acceptance.
 ### MCP OAuth browser handoff (test router only)
 
 ```sh
-go test -race -count=1 -v -run '^Test(MCPOAuthBrowserHandoff|MCPOAuthBrowserHTTP|ExtensionTicketHTTP)$' \
+go test -race -count=1 -v -run '^Test(MCPOAuthBrowserHandoff|MCPOAuthBrowserDecision|MCPOAuthBrowserHTTP|ExtensionTicketHTTP)$' \
   ./internal/core/services ./internal/adapters/http/handlers
 ```
 
-Require all three named passes. The service test uses independent replicas
+Require all four named passes. The service tests use independent replicas
 and a controlled clock to check cookie integrity, expiry, changed registration,
 audience, account, session and replacement requests. The HTTP fixture uses
 real Phoenix login and session middleware. Assert the fixed redirect, proxy
 trust boundary, host-only cookie, duplicate/malformed query rejection,
 same-origin review, no private state in the response, and denial after account
-deactivation. The extension test protects the shared HTTPS check. These are
-not browser, consent-decision, token exchange or public discovery acceptance.
+deactivation. Check that malformed or duplicate decision fields, a stale
+review and storage errors cannot release a callback. The extension test
+protects the shared HTTPS check. These checks do not exercise an actual
+browser UI, public token endpoint, MCP bearer access or discovery.
 
 ### TOTP replay protection (#123, migration 090)
 

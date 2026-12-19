@@ -1684,12 +1684,22 @@ returns the subject, trusted client and grant details, plus an HMAC review
 ID bound to that cookie, subject and exact session credential. A new request
 replaces the cookie and invalidates a stale tab's review ID for that browser.
 
-**Review can repeat; it is not consent.** A future decision must revalidate
-the session and request, compare the review ID, and atomically consume the
-request once across replicas for either allow or deny. Key consumption by
-the original request, not its session-specific review ID. Cookie deletion
-alone is not replay protection. Keep routes unmounted until then. Do not log
-request queries, cookies, review IDs or authorization responses at any layer.
+**Review can repeat; it is not consent.** In the test router only,
+`POST /api/auth/mcp-consent/decision` accepts one JSON object (at most
+512 bytes) containing exactly `review_id` and `decision` (`allow` or
+`deny`). Require the same HTTPS, exact Origin, single handoff cookie and
+session-only middleware as review. Reopen the sealed request against current
+policy and compare the session-bound review ID in constant time. Neither
+the subject nor any OAuth parameters come from the JSON body.
+
+After a successful one-use commit, expire the cookie and return only a
+no-store JSON `redirect_uri` for the SPA to navigate to, never an HTTP
+redirect followed by a credentialed fetch. The exact registered callback
+gets the original opaque `state`, the trusted origin as `iss`, and either
+a code or `error=access_denied`. Invalid decisions, replay and storage
+errors return no callback. The SPA must never retry an ambiguous decision.
+Do not log request queries, cookies, review IDs or authorization responses
+at any layer. No production route is registered.
 
 `MCPOAuthCodes` starts **after** browser consent. Migration 102 (MariaDB)
 or 103 (SQLite) adds `mcp_oauth_grants`. One pending row records the subject,
@@ -1720,8 +1730,30 @@ schedule, both digests and refresh history commit or roll back together.
 This limits successful writes across replicas, **not** incoming requests:
 the eventual HTTP endpoints still need admission limits.
 
-One `MCPOAuthStore.PruneExpired` call removes up to 128 expired pending codes
-and four grants past their absolute deadline. The smaller issued batch
+**One-use browser decisions.** Migration 105 (MariaDB) or
+106 (SQLite) adds `mcp_oauth_decisions`. After verifying the session,
+explicit choice, registration and review, the caller must pass the SHA-256
+digest of the original sealed request, its original issuance second and the
+session subject to `MCPOAuthStore.ConsumeDecision`. Never key the decision
+by user, review ID or client state. Switching accounts or reviewing again
+must not create a new opportunity to approve the same request.
+
+Both choices lock the active owner and claim the globally unique request
+digest. Approval inserts the pending code in that transaction; denial
+inserts no code. Check database time after waiting for locks: the request
+must be at least zero and strictly less than 600 seconds old. A failed
+insert or invalid deadline rolls back both writes. Return credentials only
+after commit; a lost response requires a fresh request. No separate call
+to `CreatePending` belongs in that browser flow.
+
+The decision row contains only a surrogate ID, digest and expiry. It has
+no cascading link to a user or grant: code cleanup, account deletion and
+grant revocation must not erase a live replay guard. Before downgrading
+this migration, disable the flow on every replica and let outstanding
+requests expire; dropping the table discards replay history.
+
+One `MCPOAuthStore.PruneExpired` call removes up to 128 expired decisions,
+128 expired pending codes and four grants past their absolute deadline. The smaller issued batch
 accounts for cascading refresh history. Each delete rechecks state and
 database time. Expired access, a spent code, and revocation are not
 shortcuts for deleting issued grants. Schedule cleanup only with the
@@ -1777,9 +1809,9 @@ It serializes with rotation on the same user row. Even an admin cannot use
 this operation on another user's grant. Revocation does not require a
 working client registration or unexpired access token.
 
-Before enabling this flow: bind explicit consent to the signed-in browser
-and transaction, reject duplicate parameters, prune expired records, limit
-refresh traffic, and expose Connected Applications revocation. Wire OAuth
+Before enabling this flow: add the browser consent UI, reject duplicate
+token parameters, schedule cleanup, limit incoming requests and expose
+Connected Applications revocation. Wire OAuth
 as a distinct MCP principal, not a session or synthetic API key. In
 particular, a nil key currently implies session-level catalog access.
 Keep resource authorization in `AccessService`; do not infer rights from

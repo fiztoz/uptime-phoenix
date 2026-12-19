@@ -11,14 +11,18 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/fiztoz/uptime-phoenix/internal/core/domain"
+	"github.com/fiztoz/uptime-phoenix/internal/core/ports"
 )
 
 // MCPOAuthBrowserTTL limits the complete sign-in and review handoff.
-const MCPOAuthBrowserTTL = 10 * time.Minute
+const MCPOAuthBrowserTTL = domain.MCPOAuthRequestLifetimeSeconds * time.Second
 
-// MCPOAuthBrowser carries an unapproved request through browser sign-in. It has
-// no grant store and cannot mint credentials. Replicas share installation keys.
+// MCPOAuthBrowser carries an unapproved request through sign-in and review.
+// Only an explicit, session-bound choice may consume the original request.
 type MCPOAuthBrowser struct {
+	decisions ports.MCPOAuthDecisionStore
 	policy    *MCPOAuthPolicy
 	seal      cipher.AEAD
 	reviewKey []byte
@@ -27,7 +31,10 @@ type MCPOAuthBrowser struct {
 
 // NewMCPOAuthBrowser derives separate cookie and review keys, never using the
 // signing secret directly as an encryption key. The browser requires HTTPS.
-func NewMCPOAuthBrowser(policy *MCPOAuthPolicy, installationSecret string) (*MCPOAuthBrowser, error) {
+func NewMCPOAuthBrowser(policy *MCPOAuthPolicy, installationSecret string, decisions ports.MCPOAuthDecisionStore) (*MCPOAuthBrowser, error) {
+	if decisions == nil {
+		return nil, errors.New("MCP browser authorization requires a decision store")
+	}
 	if policy == nil || !strings.HasPrefix(policy.resource, "https://") || len(installationSecret) < 32 {
 		return nil, errors.New("MCP browser authorization requires HTTPS and a strong installation key")
 	}
@@ -44,7 +51,7 @@ func NewMCPOAuthBrowser(policy *MCPOAuthPolicy, installationSecret string) (*MCP
 	if err != nil {
 		return nil, err
 	}
-	return &MCPOAuthBrowser{policy: policy, seal: seal, reviewKey: derive("review"), now: time.Now}, nil
+	return &MCPOAuthBrowser{policy: policy, decisions: decisions, seal: seal, reviewKey: derive("review"), now: time.Now}, nil
 }
 
 // Origin returns the configured Phoenix origin, independent of request headers.
@@ -111,15 +118,24 @@ func (s *MCPOAuthBrowser) open(cookie string) (mcpBrowserRequest, error) {
 	}
 	now := s.now().Unix()
 	client := s.policy.clients[req.ClientID]
-	b := MCPOAuthBinding{
-		ClientID: req.ClientID, RedirectURI: client.RedirectURI, Resource: s.policy.resource,
-		Scope: req.Scope, CodeChallenge: req.Challenge,
-	}
-	if req.IssuedAt > now || now-req.IssuedAt >= int64(MCPOAuthBrowserTTL/time.Second) ||
-		!s.policy.validBinding(b) || browserRegistration(client) != req.Registration {
+	if req.IssuedAt > now || now-req.IssuedAt >= domain.MCPOAuthRequestLifetimeSeconds ||
+		!s.policy.validBinding(s.binding(req)) || browserRegistration(client) != req.Registration {
 		return mcpBrowserRequest{}, ErrMCPOAuthRequest
 	}
 	return req, nil
+}
+
+func (s *MCPOAuthBrowser) binding(req mcpBrowserRequest) MCPOAuthBinding {
+	return MCPOAuthBinding{
+		ClientID: req.ClientID, RedirectURI: s.policy.clients[req.ClientID].RedirectURI,
+		Resource: s.policy.resource, Scope: req.Scope, CodeChallenge: req.Challenge,
+	}
+}
+
+func (s *MCPOAuthBrowser) reviewID(cookie string, userID int64, session string) string {
+	mac := hmac.New(sha256.New, s.reviewKey)
+	mac.Write([]byte(strconv.FormatInt(userID, 10) + "\x00" + cookie + "\x00" + session))
+	return base64.RawURLEncoding.EncodeToString(mac.Sum(nil))
 }
 
 // MCPOAuthReview contains only facts for the consent screen. The ID correlates
@@ -129,8 +145,7 @@ type MCPOAuthReview struct {
 }
 
 // Review binds the exact cookie to the verified Phoenix session and subject.
-// The browser must never supply the user ID. A later decision must atomically
-// consume the transaction; neither this ID nor possession of a cookie approves it.
+// Neither this ID nor possession of a cookie approves the request.
 func (s *MCPOAuthBrowser) Review(cookie string, userID int64, session string) (MCPOAuthReview, error) {
 	if userID <= 0 || session == "" {
 		return MCPOAuthReview{}, ErrMCPOAuthRequest
@@ -139,11 +154,9 @@ func (s *MCPOAuthBrowser) Review(cookie string, userID int64, session string) (M
 	if err != nil {
 		return MCPOAuthReview{}, err
 	}
-	mac := hmac.New(sha256.New, s.reviewKey)
-	mac.Write([]byte(strconv.FormatInt(userID, 10) + "\x00" + cookie + "\x00" + session))
 	client := s.policy.clients[req.ClientID]
 	return MCPOAuthReview{
-		ID: base64.RawURLEncoding.EncodeToString(mac.Sum(nil)), ClientID: client.ID, Name: client.Name,
+		ID: s.reviewID(cookie, userID, session), ClientID: client.ID, Name: client.Name,
 		RedirectURI: client.RedirectURI, Resource: s.policy.resource, Scope: req.Scope,
 	}, nil
 }

@@ -201,6 +201,15 @@ REQUIRED |= {
 }
 
 
+# A decision must be consumed exactly once even across different active owners.
+REQUIRED |= {
+    f"TestMCPOAuthDecisionContract/mariadb/{case}"
+    for case in (
+        "ApproveAndExchange", "DenyAndReplay", "ConcurrentDecisions",
+        "FailedInsert", "DeadlineAndOwner", "PruneDecisions", "BrowserChoice", "DecisionMigration",
+    )
+}
+
 # Grant-level throttling and expiry require real database clocks and cascades.
 REQUIRED |= {
     f"TestMCPOAuthRetentionContract/mariadb/{case}"

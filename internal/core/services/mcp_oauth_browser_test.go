@@ -17,14 +17,14 @@ func TestMCPOAuthBrowserHandoff(t *testing.T) {
 		return value
 	}
 	installation, login := random(), random()
-	if _, err := NewMCPOAuthBrowser(p, ""); err == nil {
+	if _, err := NewMCPOAuthBrowser(p, "", &decisionRecorder{}); err == nil {
 		t.Fatal("empty key accepted")
 	}
 	start := time.Unix(1700000000, 0)
 	at := start
 	newBrowser := func(policy *MCPOAuthPolicy, key string) *MCPOAuthBrowser {
 		t.Helper()
-		s, err := NewMCPOAuthBrowser(policy, key)
+		s, err := NewMCPOAuthBrowser(policy, key, &decisionRecorder{})
 		if err != nil {
 			t.Fatal(err)
 		}
