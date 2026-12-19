@@ -14,8 +14,8 @@ import (
 
 const mcpRequestCookie = "__Host-phoenix_mcp_request"
 
-// MCPOAuthBrowserHandlers handles the request and review steps only. It has no
-// credential issuer. Do not mount in production until one-use decisions exist.
+// MCPOAuthBrowserHandlers handles the browser portion of the code flow.
+// Keep it off the production router until the full OAuth runtime is ready.
 type MCPOAuthBrowserHandlers struct {
 	browser *services.MCPOAuthBrowser
 	trusted []netip.Prefix
@@ -75,9 +75,9 @@ type mcpConsentView struct {
 	Scope       string `json:"scope"`
 }
 
-// Review requires the session-only AuthMiddleware. It accepts no replacement
-// parameters from the SPA and never returns the client state or PKCE challenge.
-func (h *MCPOAuthBrowserHandlers) Review(c echo.Context) error {
+// Both review and decision require session-only AuthMiddleware. Neither
+// accepts authorization parameters or account selection via the query.
+func (h *MCPOAuthBrowserHandlers) withSession(c echo.Context, next func(string, int64, string) error) error {
 	if !h.secure(c) {
 		return c.NoContent(http.StatusForbidden)
 	}
@@ -85,7 +85,7 @@ func (h *MCPOAuthBrowserHandlers) Review(c echo.Context) error {
 	if len(r.Header.Values("Origin")) != 1 || r.Header.Get("Origin") != h.browser.Origin() {
 		return c.NoContent(http.StatusForbidden)
 	}
-	if r.Method != http.MethodPost || r.URL.RawQuery != "" || r.ContentLength != 0 {
+	if r.Method != http.MethodPost || r.URL.RawQuery != "" {
 		return c.NoContent(http.StatusBadRequest)
 	}
 	uid, ok := userIDFromContext(c)
@@ -97,10 +97,21 @@ func (h *MCPOAuthBrowserHandlers) Review(c echo.Context) error {
 	if len(cookies) != 1 {
 		return c.NoContent(http.StatusBadRequest)
 	}
-	review, err := h.browser.Review(cookies[0].Value, uid, strings.TrimSpace(session))
-	if err != nil {
-		return c.NoContent(http.StatusBadRequest)
-	}
-	return c.JSON(http.StatusOK, mcpConsentView{ReviewID: review.ID, UserID: uid, ClientID: review.ClientID,
-		ClientName: review.Name, RedirectURI: review.RedirectURI, Resource: review.Resource, Scope: review.Scope})
+	return next(cookies[0].Value, uid, strings.TrimSpace(session))
+}
+
+// Review accepts no replacement parameters from the SPA and never returns
+// the client state or PKCE challenge.
+func (h *MCPOAuthBrowserHandlers) Review(c echo.Context) error {
+	return h.withSession(c, func(cookie string, uid int64, session string) error {
+		if c.Request().ContentLength != 0 {
+			return c.NoContent(http.StatusBadRequest)
+		}
+		review, err := h.browser.Review(cookie, uid, session)
+		if err != nil {
+			return c.NoContent(http.StatusBadRequest)
+		}
+		return c.JSON(http.StatusOK, mcpConsentView{ReviewID: review.ID, UserID: uid, ClientID: review.ClientID,
+			ClientName: review.Name, RedirectURI: review.RedirectURI, Resource: review.Resource, Scope: review.Scope})
+	})
 }
