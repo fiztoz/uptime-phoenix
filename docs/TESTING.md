@@ -301,6 +301,22 @@ cannot revoke the grant. Racing refresh with owner revocation must leave
 neither generation usable, regardless of which operation committed first.
 No skipped engine counts as a pass.
 
+### MCP OAuth browser handoff (test router only)
+
+```sh
+go test -race -count=1 -v -run '^Test(MCPOAuthBrowserHandoff|MCPOAuthBrowserHTTP|ExtensionTicketHTTP)$' \
+  ./internal/core/services ./internal/adapters/http/handlers
+```
+
+Require all three named passes. The service test uses independent replicas
+and a controlled clock to check cookie integrity, expiry, changed registration,
+audience, account, session and replacement requests. The HTTP fixture uses
+real Phoenix login and session middleware. Assert the fixed redirect, proxy
+trust boundary, host-only cookie, duplicate/malformed query rejection,
+same-origin review, no private state in the response, and denial after account
+deactivation. The extension test protects the shared HTTPS check. These are
+not browser, consent-decision, token exchange or public discovery acceptance.
+
 ### TOTP replay protection (#123, migration 090)
 
 The service tests pin reuse across tickets, `LoginWith2FA`, the enrolment code,
