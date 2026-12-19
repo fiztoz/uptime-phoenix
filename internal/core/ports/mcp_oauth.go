@@ -10,6 +10,9 @@ import (
 // against the database clock. RevokeOwned never authorizes cross-owner changes.
 type MCPOAuthAccessStore interface {
 	ActiveGrant(ctx context.Context, accessDigest string) (domain.MCPOAuthGrant, error)
+	// ListOwned returns issued, unrevoked, unexpired grants by descending ID.
+	// A positive beforeID is exclusive. Zero starts at the newest grant.
+	ListOwned(ctx context.Context, userID, beforeID int64, limit int) ([]domain.MCPOAuthIssuedGrant, error)
 	RevokeOwned(ctx context.Context, userID, grantID int64) error
 }
 

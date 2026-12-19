@@ -59,6 +59,10 @@ func NewMCPOAuthPolicy(publicOrigin string, clients []MCPOAuthClient) (*MCPOAuth
 	return p, nil
 }
 
+func (p *MCPOAuthPolicy) origin() string {
+	return strings.TrimSuffix(p.resource, "/api/mcp")
+}
+
 var mcpClientID = regexp.MustCompile(`^[A-Za-z0-9._~-]{1,128}$`)
 
 // Registration accepts only simple absolute HTTPS URLs, or fixed-port HTTP

@@ -11,6 +11,13 @@ type MCPOAuthGrant struct {
 	Binding    MCPOAuthBinding
 }
 
+// MCPOAuthIssuedGrant is an owner's outstanding authorization, independent
+// of the shorter access-token lifetime. Both dates are UTC epoch seconds.
+type MCPOAuthIssuedGrant struct {
+	MCPOAuthGrant
+	IssuedAt, ExpiresAt int64
+}
+
 // MCPOAuthTokenDigests are the only token representations allowed across the storage boundary.
 type MCPOAuthTokenDigests struct {
 	Access, Refresh string

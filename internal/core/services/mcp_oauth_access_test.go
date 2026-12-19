@@ -11,10 +11,18 @@ import (
 )
 
 type oauthAccessFixture struct {
-	digest  string
-	grant   domain.MCPOAuthGrant
-	failure error
-	lookups int
+	digest        string
+	grant         domain.MCPOAuthGrant
+	failure       error
+	lookups       int
+	owned         []domain.MCPOAuthIssuedGrant
+	owner, before int64
+	limit         int
+}
+
+func (f *oauthAccessFixture) ListOwned(_ context.Context, uid, before int64, limit int) ([]domain.MCPOAuthIssuedGrant, error) {
+	f.owner, f.before, f.limit = uid, before, limit
+	return f.owned, f.failure
 }
 
 func (f *oauthAccessFixture) ActiveGrant(ctx context.Context, digest string) (domain.MCPOAuthGrant, error) {
