@@ -322,6 +322,24 @@ cannot revoke the grant. Racing refresh with owner revocation must leave
 neither generation usable, regardless of which operation committed first.
 No skipped engine counts as a pass.
 
+### MCP OAuth connected applications (test router only)
+
+Use an **owned disposable database only**; these fixtures reset tables.
+
+```sh
+go test -race -count=1 -run '^TestMCPOAuthApplications$' ./internal/core/services
+: "${TEST_MARIADB_DSN:?Set an owned disposable MariaDB test database}"
+go test -race -count=1 -v -run '^TestMCPOAuthApplicationsContract$' ./internal/adapters/repository
+```
+
+Require `OwnedPage`, `RevokeSession` and `StaleRegistration` on **each**
+engine. Exercise the session middleware, closed response shape, cursor
+continuation across an insert, refreshable grants with expired access,
+admin isolation, origin checks, and revocation after a callback change.
+Check that the previous in-flight read and refresh both stop working on a
+separate pool, while a second grant for the same client stays usable.
+This is not UI, public OAuth endpoint or bearer-transport acceptance.
+
 ### MCP OAuth browser handoff (test router only)
 
 ```sh

@@ -227,6 +227,12 @@ REQUIRED |= {
     )
 }
 
+# The browser's grant manager must enforce owner isolation on real InnoDB.
+REQUIRED |= {
+    f"TestMCPOAuthApplicationsContract/mariadb/{case}"
+    for case in ("OwnedPage", "RevokeSession", "StaleRegistration")
+}
+
 # TOTP replay protection (#123) is enforced by the database: each scenario
 # must pass on real MariaDB, not only on SQLite or a skipped parent.
 REQUIRED |= {

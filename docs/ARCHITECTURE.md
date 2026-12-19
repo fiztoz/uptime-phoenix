@@ -1784,6 +1784,26 @@ identity contains only user ID, grant ID, client ID and scope. For each
 MCP request, authenticate anew and invoke the returned check before
 releasing evidence. Checking only the grant ID would miss rotation.
 
+**Connected Applications (test router only).** A Phoenix session can list
+its own issued, unrevoked grants before their absolute expiry with
+`GET /api/auth/connected-applications`. This includes grants whose access
+token expired but excludes pending codes. Each connection is separate, even
+for the same client. Order by descending grant ID; return up to 50 in
+`applications`. When present, send `next_before_id` as the next exclusive
+`before_id`. IDs are decimal strings to avoid rounding a revoke target in JS.
+
+Each item has `grant_id`, `client_id`, `client_name`, `effective_scope`,
+`issued_at` and `expires_at`. Dates are UTC; they describe the grant, not
+last use. Names come from operator configuration. If the original binding
+no longer matches current policy, the name and effective scope are null;
+the owner can still disconnect it. Never expose a callback, challenge,
+digest or raw credential. Do not infer activity from a token deadline.
+
+`DELETE /api/auth/connected-applications/:id` requires the exact trusted
+Origin. Both operations require session-only middleware and HTTPS on the
+configured host, never a bearer OAuth token or API key. A successful delete
+returns 204; foreign, missing or already revoked grants return 404.
+
 `RevokeOwned` takes a **session-derived** owner and an issued grant ID.
 It serializes with rotation on the same user row. Even an admin cannot use
 this operation on another user's grant. Revocation does not require a

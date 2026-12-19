@@ -56,7 +56,7 @@ func NewMCPOAuthBrowser(policy *MCPOAuthPolicy, installationSecret string, decis
 
 // Origin returns the configured Phoenix origin, independent of request headers.
 func (s *MCPOAuthBrowser) Origin() string {
-	return strings.TrimSuffix(s.policy.resource, "/api/mcp")
+	return s.policy.origin()
 }
 
 // Keep client state opaque. The sealed request is not a consent decision.
