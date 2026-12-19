@@ -1682,6 +1682,25 @@ revokes the issued grant, even if the first response was lost. The denial
 is returned **after** that revocation commits. Incorrect proof does not
 revoke a grant. Owner deletion cascades to pending and issued rows.
 
+#### Refresh and retention limits
+
+MariaDB 104 and SQLite 105 add a persisted refresh schedule. Each grant
+can rotate three times in a burst, then once every five minutes. Successful
+rotation advances the schedule from the later of its current value and DB
+time. Invalid bindings never spend a slot. A rate-limited current token
+remains usable after the returned retry delay. A spent token with valid
+binding still revokes the grant even when its budget is exhausted. The
+schedule, both digests and refresh history commit or roll back together.
+This limits successful writes across replicas, **not** incoming requests:
+the eventual HTTP endpoints still need admission limits.
+
+One `MCPOAuthStore.PruneExpired` call removes up to 128 expired pending codes
+and four grants past their absolute deadline. The smaller issued batch
+accounts for cascading refresh history. Each delete rechecks state and
+database time. Expired access, a spent code, and revocation are not
+shortcuts for deleting issued grants. Schedule cleanup only with the
+OAuth runtime, not as a new always-on worker.
+
 Refresh rotation adds a per-grant digest history (MariaDB 103, SQLite 104).
 It includes the initial refresh token and every replacement. Only the digest
 on the grant itself is current. A refresh must match the client, configured
@@ -1699,9 +1718,26 @@ than retrying. Never prune individual entries from a live grant. Deleting a
 grant cascades to its history. Upgrade indexes pre-existing refresh digests;
 downgrade revokes rotated grants before discarding their replay history.
 
+`MCPOAuthAccess.Authenticate` accepts only the access credential type. It
+resolves the current digest, issued grant, both unexpired deadlines and
+active owner in one database statement, then validates the stored binding
+against the configured client and MCP audience. The resulting read-only
+identity contains only user ID, grant ID, client ID and scope. For each
+MCP request, authenticate anew and invoke the returned check before
+releasing evidence. Checking only the grant ID would miss rotation.
+
+`RevokeOwned` takes a **session-derived** owner and an issued grant ID.
+It serializes with rotation on the same user row. Even an admin cannot use
+this operation on another user's grant. Revocation does not require a
+working client registration or unexpired access token.
+
 Before enabling this flow: bind explicit consent to the signed-in browser
 and transaction, reject duplicate parameters, prune expired records, limit
-refresh traffic, and expose Connected Applications revocation. Recheck grant, registration and live owner on every MCP request.
+refresh traffic, and expose Connected Applications revocation. Wire OAuth
+as a distinct MCP principal, not a session or synthetic API key. In
+particular, a nil key currently implies session-level catalog access.
+Keep resource authorization in `AccessService`; do not infer rights from
+the owner's login or carry cached owner privileges across calls.
 Login and app consent are not approval for a sensitive operation.
 
 References: [MCP authorization (2025-11-25)](https://modelcontextprotocol.io/specification/2025-11-25/basic/authorization),

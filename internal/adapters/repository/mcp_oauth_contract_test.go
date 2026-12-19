@@ -19,13 +19,8 @@ func TestMCPOAuthCodeGrantContract(t *testing.T) {
 	}
 }
 
-func verifyMCPOAuthCodes(t *testing.T, engine string) {
-	ctx := t.Context()
-	f := newTOTPReplayFixture(t, engine)
-	user := &domain.User{Username: "oauth-member", Active: true, Timezone: "UTC"}
-	if err := f.users(f.db).Create(ctx, user); err != nil {
-		t.Fatal(err)
-	}
+func oauthContractPolicy(t *testing.T) (*services.MCPOAuthPolicy, services.MCPOAuthBinding, services.MCPOAuthExchange) {
+	t.Helper()
 	client := services.MCPOAuthClient{ID: "desktop", Name: "Desktop", RedirectURI: "http://127.0.0.1:8001/callback"}
 	policy, err := services.NewMCPOAuthPolicy("https://phoenix.example", []services.MCPOAuthClient{client})
 	if err != nil {
@@ -36,6 +31,17 @@ func verifyMCPOAuthCodes(t *testing.T, engine string) {
 	sum := sha256.Sum256([]byte(req.Verifier))
 	binding := services.MCPOAuthBinding{ClientID: client.ID, RedirectURI: client.RedirectURI,
 		Resource: req.Resource, Scope: "mcp:read", CodeChallenge: base64.RawURLEncoding.EncodeToString(sum[:])}
+	return policy, binding, req
+}
+
+func verifyMCPOAuthCodes(t *testing.T, engine string) {
+	ctx := t.Context()
+	f := newTOTPReplayFixture(t, engine)
+	user := &domain.User{Username: "oauth-member", Active: true, Timezone: "UTC"}
+	if err := f.users(f.db).Create(ctx, user); err != nil {
+		t.Fatal(err)
+	}
+	policy, binding, req := oauthContractPolicy(t)
 	store := repository.NewMCPOAuthStore(f.open(t))
 	a := services.NewMCPOAuthCodes(policy, store)
 	b := services.NewMCPOAuthCodes(policy, repository.NewMCPOAuthStore(f.open(t)))
@@ -65,7 +71,7 @@ func verifyMCPOAuthCodes(t *testing.T, engine string) {
 			AND client_id=? AND scope='mcp:read' AND resource=? AND redirect_uri=? AND code_challenge=?
 			AND access_digest=? AND refresh_digest=? AND access_expires_at-issued_at=600
 			AND expires_at-issued_at=2592000 AND (revoked_at IS NOT NULL)=?`,
-			digest(code), user.ID, client.ID, binding.Resource, binding.RedirectURI, binding.CodeChallenge,
+			digest(code), user.ID, binding.ClientID, binding.Resource, binding.RedirectURI, binding.CodeChallenge,
 			digest(tokens.Access), digest(tokens.Refresh), revoked).Scan(ctx, &count)
 		if err != nil || count != 1 || tokens.Access == "" || tokens.Refresh == "" || tokens.Access == tokens.Refresh {
 			t.Fatal("unexpected persisted grant or digests:", err)
@@ -136,6 +142,7 @@ func verifyMCPOAuthCodes(t *testing.T, engine string) {
 		checkIssued(t, first, pair, false)
 		checkIssued(t, code, got, false)
 	})
+	verifyMCPOAuthAccess(t, f, policy, user.ID, binding, req)
 	verifyMCPOAuthRotations(t, f, policy, user.ID, binding, req)
 	t.Run("ExpiryAndOwner", func(t *testing.T) {
 		code := issue(t)
@@ -169,6 +176,7 @@ func verifyMCPOAuthCodes(t *testing.T, engine string) {
 			name = "102_mcp_oauth_grants"
 		}
 		refreshMigration(t, f, "down")
+		retentionMigration(t, f, "down")
 		if err := runEngineMigration(t, f.db, engine, name, "down"); err != nil {
 			t.Fatal(err)
 		}
@@ -180,6 +188,7 @@ func verifyMCPOAuthCodes(t *testing.T, engine string) {
 			t.Fatal(err)
 		}
 		refreshMigration(t, f, "up")
+		retentionMigration(t, f, "up")
 		if err := f.db.NewRaw("SELECT COUNT(*) FROM mcp_oauth_grants").Scan(ctx, &count); err != nil || count != 0 {
 			t.Fatal("up migration:", err)
 		}
