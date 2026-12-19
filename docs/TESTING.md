@@ -252,6 +252,24 @@ restore, damaged retained ciphertext, decoder refusal and final DB authorization
 These local regressions do not establish remote-edge compatibility or
 aggregate-delivery runtime acceptance.
 
+### MCP OAuth browser decision storage
+
+Run only on an **owned disposable MariaDB database**: the fixture resets
+tables and exercises down/up migrations.
+
+```sh
+: "${TEST_MARIADB_DSN:?Set an owned disposable MariaDB test database}"
+go test -race -count=1 -v -run '^TestMCPOAuthDecisionContract$' ./internal/adapters/repository
+```
+
+Require all seven cases on **each** of SQLite and MariaDB: `ApproveAndExchange`,
+`DenyAndReplay`, `ConcurrentDecisions`, `FailedInsert`, `DeadlineAndOwner`,
+`PruneDecisions`, and `DecisionMigration`. Different active users on separate
+pools must not both claim one request. Verify the winning code can be exchanged,
+denial issues nothing, code insertion failure rolls back consumption, and
+deleting the owner or pruning a pending code cannot reopen a request.
+This gate covers persistence, not session authentication or the browser UI.
+
 ### MCP OAuth retention and rotation budget
 
 Use an **owned disposable database only**; these fixtures reset tables.

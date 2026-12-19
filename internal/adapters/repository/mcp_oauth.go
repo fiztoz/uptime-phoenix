@@ -48,12 +48,17 @@ func (s *MCPOAuthStore) CreatePending(ctx context.Context, userID int64, digest 
 		if err := lockMCPOAuthOwner(ctx, tx, userID); err != nil {
 			return err
 		}
-		_, err := tx.ExecContext(ctx, `INSERT INTO mcp_oauth_grants
-			(user_id, client_id, redirect_uri, resource, scope, code_challenge, code_digest, code_expires_at)
-			VALUES (?, ?, ?, ?, ?, ?, ?, `+s.clock+` + 60)`,
-			userID, b.ClientID, b.RedirectURI, b.Resource, b.Scope, b.CodeChallenge, digest)
-		return err
+		return s.insertPending(ctx, tx, userID, digest, b)
 	})
+}
+
+// The caller holds the active owner lock for the duration of this transaction.
+func (s *MCPOAuthStore) insertPending(ctx context.Context, tx bun.Tx, userID int64, digest string, b domain.MCPOAuthBinding) error {
+	_, err := tx.ExecContext(ctx, `INSERT INTO mcp_oauth_grants
+		(user_id, client_id, redirect_uri, resource, scope, code_challenge, code_digest, code_expires_at)
+		VALUES (?, ?, ?, ?, ?, ?, ?, `+s.clock+` + 60)`,
+		userID, b.ClientID, b.RedirectURI, b.Resource, b.Scope, b.CodeChallenge, digest)
+	return err
 }
 
 // Redeem atomically activates a pending grant or revokes a previously issued
