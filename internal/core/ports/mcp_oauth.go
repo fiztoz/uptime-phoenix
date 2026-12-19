@@ -16,6 +16,10 @@ type MCPOAuthDecisionStore interface {
 // against the database clock. RevokeOwned never authorizes cross-owner changes.
 type MCPOAuthAccessStore interface {
 	ActiveGrant(ctx context.Context, accessDigest string) (domain.MCPOAuthGrant, error)
+	// RecordUse stamps the database time on the grant whose current, unexpired
+	// access digest this is, at most once per activity interval. A stale,
+	// revoked or ownerless credential records nothing and is not an error.
+	RecordUse(ctx context.Context, accessDigest string) error
 	// ListOwned returns issued, unrevoked, unexpired grants by descending ID.
 	// A positive beforeID is exclusive. Zero starts at the newest grant.
 	ListOwned(ctx context.Context, userID, beforeID int64, limit int) ([]domain.MCPOAuthIssuedGrant, error)

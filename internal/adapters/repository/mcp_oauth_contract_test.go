@@ -175,6 +175,7 @@ func verifyMCPOAuthCodes(t *testing.T, engine string) {
 		if engine == "mariadb" {
 			name = "102_mcp_oauth_grants"
 		}
+		activityMigration(t, f, "down")
 		refreshMigration(t, f, "down")
 		retentionMigration(t, f, "down")
 		if err := runEngineMigration(t, f.db, engine, name, "down"); err != nil {
@@ -189,6 +190,7 @@ func verifyMCPOAuthCodes(t *testing.T, engine string) {
 		}
 		refreshMigration(t, f, "up")
 		retentionMigration(t, f, "up")
+		activityMigration(t, f, "up")
 		if err := f.db.NewRaw("SELECT COUNT(*) FROM mcp_oauth_grants").Scan(ctx, &count); err != nil || count != 0 {
 			t.Fatal("up migration:", err)
 		}

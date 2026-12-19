@@ -32,6 +32,10 @@ func NewMCPOAuthAccess(policy *MCPOAuthPolicy, store ports.MCPOAuthAccessStore) 
 // before releasing evidence: a concurrent refresh can supersede the token
 // without changing the owner or grant ID. The closure retains only the digest
 // and the non-secret identity, not the plaintext token or original context.
+//
+// Acceptance is the grant's only activity event, recorded once per call and
+// never by the recheck. A failed write denies the call rather than leave an
+// accepted credential unrecorded.
 func (s *MCPOAuthAccess) Authenticate(ctx context.Context, raw string) (MCPOAuthPrincipal, func(context.Context) error, error) {
 	value, ok := strings.CutPrefix(raw, mcpAccessPrefix)
 	if !ok || !canonicalBase64URL32(value) {
@@ -41,6 +45,9 @@ func (s *MCPOAuthAccess) Authenticate(ctx context.Context, raw string) (MCPOAuth
 	original, err := s.resolve(ctx, digest)
 	if err != nil {
 		return MCPOAuthPrincipal{}, nil, err
+	}
+	if err := s.store.RecordUse(ctx, digest); err != nil {
+		return MCPOAuthPrincipal{}, nil, fmt.Errorf("record MCP access: %w", err)
 	}
 	return original, func(ctx context.Context) error {
 		current, err := s.resolve(ctx, digest)

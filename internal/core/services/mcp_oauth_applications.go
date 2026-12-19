@@ -12,10 +12,11 @@ const mcpApplicationsPageSize = 50
 // MCPOAuthApplication is one revocable connection, not a client-wide grant.
 // A missing current binding suppresses the name and effective scope, not the
 // ability to revoke. No callback, challenge or credential leaves this service.
+// LastUsedAt is zero until an access token for this grant is accepted.
 type MCPOAuthApplication struct {
 	GrantID                              int64
 	ClientID, ClientName, EffectiveScope string
-	IssuedAt, ExpiresAt                  time.Time
+	IssuedAt, ExpiresAt, LastUsedAt      time.Time
 }
 
 // MCPOAuthApplicationPage uses an exclusive grant ID cursor. Zero ends paging.
@@ -52,6 +53,9 @@ func (s *MCPOAuthAccess) ListOwned(ctx context.Context, userID, beforeID int64) 
 		app := MCPOAuthApplication{
 			GrantID: g.ID, ClientID: g.Binding.ClientID,
 			IssuedAt: time.Unix(g.IssuedAt, 0).UTC(), ExpiresAt: time.Unix(g.ExpiresAt, 0).UTC(),
+		}
+		if g.LastUsedAt > 0 {
+			app.LastUsedAt = time.Unix(g.LastUsedAt, 0).UTC()
 		}
 		if s.policy.validBinding(g.Binding) {
 			app.ClientName = s.policy.clients[g.Binding.ClientID].Name

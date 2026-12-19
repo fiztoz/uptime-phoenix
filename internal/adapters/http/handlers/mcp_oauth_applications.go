@@ -29,12 +29,13 @@ func NewMCPOAuthApplicationHandlers(access *services.MCPOAuthAccess, trusted []n
 
 // Keep IDs exact through browser JSON parsing, including the revoke target.
 type mcpApplicationView struct {
-	GrantID        string    `json:"grant_id"`
-	ClientID       string    `json:"client_id"`
-	ClientName     *string   `json:"client_name"`
-	EffectiveScope *string   `json:"effective_scope"`
-	IssuedAt       time.Time `json:"issued_at"`
-	ExpiresAt      time.Time `json:"expires_at"`
+	GrantID        string     `json:"grant_id"`
+	ClientID       string     `json:"client_id"`
+	ClientName     *string    `json:"client_name"`
+	EffectiveScope *string    `json:"effective_scope"`
+	IssuedAt       time.Time  `json:"issued_at"`
+	ExpiresAt      time.Time  `json:"expires_at"`
+	LastUsedAt     *time.Time `json:"last_used_at"`
 }
 
 type mcpApplicationsView struct {
@@ -94,6 +95,9 @@ func (h *MCPOAuthApplicationHandlers) List(c echo.Context) error {
 	view := mcpApplicationsView{Applications: make([]mcpApplicationView, 0, len(page.Applications))}
 	for _, app := range page.Applications {
 		item := mcpApplicationView{GrantID: strconv.FormatInt(app.GrantID, 10), ClientID: app.ClientID, IssuedAt: app.IssuedAt, ExpiresAt: app.ExpiresAt}
+		if !app.LastUsedAt.IsZero() {
+			item.LastUsedAt = &app.LastUsedAt
+		}
 		if app.EffectiveScope != "" {
 			item.ClientName = &app.ClientName
 			item.EffectiveScope = &app.EffectiveScope

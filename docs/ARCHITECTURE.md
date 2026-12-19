@@ -1793,11 +1793,30 @@ for the same client. Order by descending grant ID; return up to 50 in
 `before_id`. IDs are decimal strings to avoid rounding a revoke target in JS.
 
 Each item has `grant_id`, `client_id`, `client_name`, `effective_scope`,
-`issued_at` and `expires_at`. Dates are UTC; they describe the grant, not
-last use. Names come from operator configuration. If the original binding
+`issued_at`, `expires_at` and `last_used_at`. Dates are UTC. The first two
+describe the grant; `last_used_at` is `null` until the grant is used (see
+below). Names come from operator configuration. If the original binding
 no longer matches current policy, the name and effective scope are null;
 the owner can still disconnect it. Never expose a callback, challenge,
 digest or raw credential. Do not infer activity from a token deadline.
+
+**Grant activity.** MariaDB 106 and SQLite 107 add a nullable
+`last_used_at` (database UTC epoch seconds) to each grant. The only event
+that sets it is `MCPOAuthAccess.Authenticate` accepting the grant's
+current, unexpired access token for an active owner. Code issuance,
+exchange, refresh, expiry, revocation, a refused or superseded token, and
+the in-flight recheck never record use. The upgrade does not backfill:
+`null` means no use was recorded, not that the grant was never used before
+the upgrade. A value is written only when the stored one is at least 60
+seconds old (`MCPOAuthActivityIntervalSeconds`), so it may trail the latest
+use by up to a minute and never moves backward if the database clock does.
+Recording locks the owner row before writing the grant, the order used by
+redemption, rotation and revocation. Updating the grant row first
+deadlocks InnoDB against a concurrent refresh (`Error 1213`). A read-only
+check skips the transaction when no write is due. If the write fails,
+`Authenticate` denies the call instead of leaving an accepted credential
+unrecorded. Nothing calls `Authenticate` in production until bearer access
+to `/api/mcp` is enabled.
 
 `DELETE /api/auth/connected-applications/:id` requires the exact trusted
 Origin. Both operations require session-only middleware and HTTPS on the

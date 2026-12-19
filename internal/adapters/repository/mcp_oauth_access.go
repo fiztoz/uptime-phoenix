@@ -30,11 +30,42 @@ func (s *MCPOAuthStore) ActiveGrant(ctx context.Context, digest string) (domain.
 	return g, nil
 }
 
+// RecordUse writes only under the owner lock, the order used by redemption,
+// rotation and revocation. Updating the grant row first deadlocked InnoDB
+// against a concurrent refresh (Error 1213). The unlocked read merely skips the
+// transaction when no write is due; the update re-evaluates every condition.
+func (s *MCPOAuthStore) RecordUse(ctx context.Context, digest string) error {
+	due := `access_digest=? AND issued_at IS NOT NULL AND revoked_at IS NULL
+		AND access_expires_at > ` + s.clock + ` AND expires_at > ` + s.clock + `
+		AND (last_used_at IS NULL OR last_used_at <= ` + s.clock + ` - ?)`
+	var userID int64
+	err := s.db.NewRaw("SELECT user_id FROM mcp_oauth_grants WHERE "+due,
+		digest, domain.MCPOAuthActivityIntervalSeconds).Scan(ctx, &userID)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil // Stale credential, or use already recorded within the interval.
+	}
+	if err != nil {
+		return err
+	}
+	err = s.db.RunInTx(ctx, nil, func(ctx context.Context, tx bun.Tx) error {
+		if err := lockMCPOAuthOwner(ctx, tx, userID); err != nil {
+			return err
+		}
+		_, err := tx.ExecContext(ctx, "UPDATE mcp_oauth_grants SET last_used_at="+s.clock+" WHERE user_id=? AND "+due,
+			userID, digest, domain.MCPOAuthActivityIntervalSeconds)
+		return err
+	})
+	if errors.Is(err, ports.ErrNotFound) {
+		return nil // The owner was deactivated or deleted after the lookup.
+	}
+	return err
+}
+
 // ListOwned excludes pending codes and revoked or expired grants. Access expiry
 // is deliberately not a filter: a refreshable app must still be revocable.
 func (s *MCPOAuthStore) ListOwned(ctx context.Context, userID, beforeID int64, limit int) ([]domain.MCPOAuthIssuedGrant, error) {
 	query := `SELECT g.id, g.user_id, g.client_id, g.redirect_uri, g.resource, g.scope,
-		g.code_challenge, g.issued_at, g.expires_at
+		g.code_challenge, g.issued_at, g.expires_at, COALESCE(g.last_used_at, 0)
 		FROM mcp_oauth_grants g JOIN users u ON u.id=g.user_id
 		WHERE g.user_id=? AND u.active=1 AND g.issued_at IS NOT NULL
 		AND g.revoked_at IS NULL AND g.expires_at > ` + s.clock
@@ -53,7 +84,7 @@ func (s *MCPOAuthStore) ListOwned(ctx context.Context, userID, beforeID int64, l
 		var g domain.MCPOAuthIssuedGrant
 		b := &g.Binding
 		if err := rows.Scan(&g.ID, &g.UserID, &b.ClientID, &b.RedirectURI, &b.Resource,
-			&b.Scope, &b.CodeChallenge, &g.IssuedAt, &g.ExpiresAt); err != nil {
+			&b.Scope, &b.CodeChallenge, &g.IssuedAt, &g.ExpiresAt, &g.LastUsedAt); err != nil {
 			return nil, err
 		}
 		grants = append(grants, g)

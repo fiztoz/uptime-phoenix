@@ -210,6 +210,15 @@ REQUIRED |= {
     )
 }
 
+# Activity must follow the owner-first lock order that only InnoDB can show.
+REQUIRED |= {
+    f"TestMCPOAuthActivityContract/mariadb/{case}"
+    for case in (
+        "NoInferredUse", "RecordedUse", "OwnerLockOrder",
+        "ConcurrentRefresh", "ActivityMigration",
+    )
+}
+
 # Grant-level throttling and expiry require real database clocks and cascades.
 REQUIRED |= {
     f"TestMCPOAuthRetentionContract/mariadb/{case}"
