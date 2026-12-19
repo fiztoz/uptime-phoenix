@@ -1,0 +1,14 @@
+# Mode split: two API pods and one worker sharing MariaDB and Valkey. The
+# dashboard is served by the API binary (web.split=false), built like
+# Dockerfile.split's api target, which embeds web/dist.
+mode: split
+api:
+  replicas: 2
+  image:
+    repository: f02.local/uptime-phoenix-api
+    pullPolicy: Never
+worker:
+  replicas: 1
+  image:
+    repository: f02.local/uptime-phoenix-worker
+    pullPolicy: Never
