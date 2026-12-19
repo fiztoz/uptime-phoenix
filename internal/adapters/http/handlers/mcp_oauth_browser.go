@@ -73,6 +73,7 @@ type mcpConsentView struct {
 	RedirectURI string `json:"redirect_uri"`
 	Resource    string `json:"resource"`
 	Scope       string `json:"scope"`
+	ExpiresIn   int64  `json:"expires_in"`
 }
 
 // Both review and decision require session-only AuthMiddleware. Neither
@@ -112,6 +113,7 @@ func (h *MCPOAuthBrowserHandlers) Review(c echo.Context) error {
 			return c.NoContent(http.StatusBadRequest)
 		}
 		return c.JSON(http.StatusOK, mcpConsentView{ReviewID: review.ID, UserID: uid, ClientID: review.ClientID,
-			ClientName: review.Name, RedirectURI: review.RedirectURI, Resource: review.Resource, Scope: review.Scope})
+			ClientName: review.Name, RedirectURI: review.RedirectURI, Resource: review.Resource, Scope: review.Scope,
+			ExpiresIn: review.ExpiresIn})
 	})
 }

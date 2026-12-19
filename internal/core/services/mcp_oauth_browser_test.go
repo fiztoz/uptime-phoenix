@@ -74,6 +74,9 @@ func TestMCPOAuthBrowserHandoff(t *testing.T) {
 		}
 		return got
 	}
+	if got := review(issuer, first, 1, login).ExpiresIn; got != int64(MCPOAuthBrowserTTL/time.Second) {
+		t.Fatal("fresh request must report its full lifetime:", got)
+	}
 	id := review(issuer, first, 1, login).ID
 	if review(replica, first, 1, login).ID != id || review(replica, first, 2, login).ID == id || review(replica, first, 1, random()).ID == id || review(replica, second, 1, login).ID == id {
 		t.Fatal("review not bound to exact request, account and session")
@@ -108,7 +111,9 @@ func TestMCPOAuthBrowserHandoff(t *testing.T) {
 	at = start.Add(-time.Second)
 	deny(replica, first)
 	at = start.Add(MCPOAuthBrowserTTL - time.Second)
-	review(replica, first, 1, login)
+	if got := review(replica, first, 1, login).ExpiresIn; got != 1 {
+		t.Fatal("remaining lifetime must count from issuance, not review:", got)
+	}
 	at = start.Add(MCPOAuthBrowserTTL)
 	deny(replica, first)
 }
