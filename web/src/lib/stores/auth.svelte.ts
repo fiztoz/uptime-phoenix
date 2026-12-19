@@ -16,6 +16,7 @@ import { dashboardInsights } from "#lib/api/insights.js";
 import { clearMonitorSnapshotCache } from "#lib/monitor-snapshot-cache.js";
 import { webauthnApi } from "#lib/api/webauthn.js";
 import { toast } from "svelte-sonner";
+import { CONSENT_LOGIN_PATH } from "#lib/oauth/consent.js";
 
 function createAuthStore() {
   let user = $state<User | null>(null);
@@ -115,7 +116,11 @@ function createAuthStore() {
     toast.success("Signed in with SSO");
   }
 
-  function logout(): void {
+  /**
+   * `after === "consent"` returns to sign-in with the fixed app-authorization
+   * continuation, for switching accounts mid-review. Nothing else is accepted.
+   */
+  function logout(after?: "consent"): void {
     user = null;
     jwt = null;
     api.clearAuthHeader();
@@ -124,7 +129,9 @@ function createAuthStore() {
     tagsCatalog.clear();
     dashboardInsights.clear();
     toast.info("Logged out");
-    goto("/login", { replace: true });
+    goto(after === "consent" ? CONSENT_LOGIN_PATH : "/login", {
+      replace: true,
+    });
   }
 
   async function loadUser(): Promise<void> {

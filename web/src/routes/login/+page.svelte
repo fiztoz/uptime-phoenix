@@ -9,6 +9,15 @@
 	import * as m from '#lib/paraglide/messages.js';
 	import { isWebAuthnSupported } from '#lib/api/webauthn.js';
 	import { KeyRound, Building2 } from '@lucide/svelte';
+	import {
+		CONSENT_LOGIN_PATH,
+		afterSignIn,
+		forgetConsent,
+		hasConsentMarker,
+		rememberConsent,
+		takeConsentMarker,
+		wantsConsent
+	} from '#lib/oauth/consent.js';
 
 	let username = $state('');
 	let password = $state('');
@@ -20,6 +29,14 @@
 	let error = $state('');
 	let hasUsers = $state(true);
 	let oidcEnabled = $state(false);
+	// The only continuation a sign-in can take: the fixed app-authorization
+	// page. Never a return URL; the pending request stays in an HttpOnly cookie.
+	let consent = $state(false);
+
+	function startSSO() {
+		if (consent) rememberConsent(sessionStorage);
+		else forgetConsent(sessionStorage);
+	}
 
 	function oidcErrorMessage(code: string): string {
 		switch (code) {
@@ -40,11 +57,12 @@
 		const oidcErr = page.url.searchParams.get('oidc_error');
 		if (oidcToken) {
 			loading = true;
+			consent = takeConsentMarker(sessionStorage);
 			try {
 				await auth.completeOIDC(oidcToken);
 				// Strip token from the address bar before navigating.
 				history.replaceState(null, '', '/login');
-				goto('/dashboard', { replace: true });
+				goto(afterSignIn(consent), { replace: true });
 				return;
 			} catch (e: any) {
 				error = e?.message || m.login_sso_error();
@@ -54,11 +72,16 @@
 			}
 		} else if (oidcErr) {
 			error = oidcErrorMessage(oidcErr);
-			history.replaceState(null, '', '/login');
+			// A failed SSO attempt keeps the pending authorization's continuation.
+			consent = hasConsentMarker(sessionStorage);
+			history.replaceState(null, '', consent ? CONSENT_LOGIN_PATH : '/login');
+		} else {
+			consent = wantsConsent(page.url);
+			if (!consent) forgetConsent(sessionStorage);
 		}
 
 		if (auth.isAuthenticated) {
-			goto('/dashboard', { replace: true });
+			goto(afterSignIn(consent), { replace: true });
 			return;
 		}
 		try {
@@ -88,7 +111,7 @@
 				requires2FA = true;
 				ticket = res.ticket || '';
 			} else {
-				goto('/dashboard', { replace: true });
+				goto(afterSignIn(consent), { replace: true });
 			}
 		} catch (e: any) {
 			error = e?.message || 'Login failed';
@@ -106,7 +129,7 @@
 		error = '';
 		try {
 			await auth.verify2FA(ticket, otp);
-			goto('/dashboard', { replace: true });
+			goto(afterSignIn(consent), { replace: true });
 		} catch (e: any) {
 			error = e?.message || 'Verification failed';
 		} finally {
@@ -123,7 +146,7 @@
 		error = '';
 		try {
 			await auth.passkeyLogin(username);
-			goto('/dashboard', { replace: true });
+			goto(afterSignIn(consent), { replace: true });
 		} catch (e: any) {
 			error = e?.message || 'Passkey sign-in failed';
 		} finally {
@@ -176,7 +199,12 @@
 		<!-- Card -->
 		<div class="rounded-xl border border-border bg-card p-8">
 			{#if !requires2FA}
-				{#if hasUsers}
+				{#if hasUsers && consent}
+					<div class="mb-6 border-b border-border pb-3">
+						<h2 class="text-lg font-semibold tracking-tight">{m.login_consent_title()}</h2>
+						<p class="mt-1 text-sm text-muted-foreground">{m.login_consent_hint()}</p>
+					</div>
+				{:else if hasUsers}
 					<div class="mb-6 border-b border-border pb-3">
 						<h2 class="text-lg font-semibold tracking-tight">Sign in</h2>
 						<p class="mt-1 text-sm text-muted-foreground">Welcome back.</p>
@@ -273,6 +301,7 @@
 					{#if oidcEnabled}
 						<a
 							href={authApi.oidcLoginURL()}
+							onclick={startSSO}
 							class="flex w-full items-center justify-center gap-2 rounded-lg border border-border bg-surface py-2.5 text-sm font-medium transition-colors hover:bg-accent hover:text-accent-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
 						>
 							<Building2 class="h-4 w-4" />

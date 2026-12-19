@@ -4,6 +4,8 @@
  * 401 clears auth and redirects to login. Structured error handling.
  */
 
+import { loginPathFor } from "#lib/oauth/consent.js";
+
 const API_BASE = import.meta.env.VITE_API_BASE || "/api";
 
 interface ApiError {
@@ -61,7 +63,8 @@ class ApiClient {
           typeof window !== "undefined" &&
           !location.pathname.startsWith("/login")
         ) {
-          location.href = "/login";
+          // Keep a pending app authorization on its fixed continuation.
+          location.href = loginPathFor(location.pathname);
         }
       }
       throw err;
