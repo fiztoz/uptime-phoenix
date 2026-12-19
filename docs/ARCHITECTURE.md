@@ -1720,8 +1720,30 @@ schedule, both digests and refresh history commit or roll back together.
 This limits successful writes across replicas, **not** incoming requests:
 the eventual HTTP endpoints still need admission limits.
 
-One `MCPOAuthStore.PruneExpired` call removes up to 128 expired pending codes
-and four grants past their absolute deadline. The smaller issued batch
+**One-use browser decisions (storage only).** Migration 105 (MariaDB) or
+106 (SQLite) adds `mcp_oauth_decisions`. After verifying the session,
+explicit choice, registration and review, the caller must pass the SHA-256
+digest of the original sealed request, its original issuance second and the
+session subject to `MCPOAuthStore.ConsumeDecision`. Never key the decision
+by user, review ID or client state. Switching accounts or reviewing again
+must not create a new opportunity to approve the same request.
+
+Both choices lock the active owner and claim the globally unique request
+digest. Approval inserts the pending code in that transaction; denial
+inserts no code. Check database time after waiting for locks: the request
+must be at least zero and strictly less than 600 seconds old. A failed
+insert or invalid deadline rolls back both writes. Return credentials only
+after commit; a lost response requires a fresh request. No separate call
+to `CreatePending` belongs in that browser flow.
+
+The decision row contains only a surrogate ID, digest and expiry. It has
+no cascading link to a user or grant: code cleanup, account deletion and
+grant revocation must not erase a live replay guard. Before downgrading
+this migration, disable the flow on every replica and let outstanding
+requests expire; dropping the table discards replay history.
+
+One `MCPOAuthStore.PruneExpired` call removes up to 128 expired decisions,
+128 expired pending codes and four grants past their absolute deadline. The smaller issued batch
 accounts for cascading refresh history. Each delete rechecks state and
 database time. Expired access, a spent code, and revocation are not
 shortcuts for deleting issued grants. Schedule cleanup only with the
