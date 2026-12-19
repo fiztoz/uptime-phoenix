@@ -252,6 +252,23 @@ restore, damaged retained ciphertext, decoder refusal and final DB authorization
 These local regressions do not establish remote-edge compatibility or
 aggregate-delivery runtime acceptance.
 
+### MCP OAuth retention and rotation budget
+
+Use an **owned disposable database only**; these fixtures reset tables.
+The repository suite also tests down/up migrations with the code-grant suite.
+
+```sh
+go test -race -count=1 -run '^TestMCPRefreshSchedule$' ./internal/core/domain
+: "${TEST_MARIADB_DSN:?Set an owned disposable MariaDB test database}"
+go test -race -count=1 -v -run '^TestMCPOAuth(Retention|CodeGrant)Contract$' ./internal/adapters/repository
+```
+
+Require `RotationBudget`, `BudgetRollback`, `PruneLifecycle`, and `PruneBounds`
+on **both** engines, in addition to the code-grant cases below. Check separate
+pools and restarts against one budget, replay when throttled, rollback of a
+failed rotation, and independent cleanup batches. An expired access token
+must not cost an issued grant its refresh or replay protection.
+
 ### MCP OAuth code and grant storage
 
 These are internal service and repository contracts, not a browser login test.
