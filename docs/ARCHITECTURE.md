@@ -1683,6 +1683,25 @@ The same-origin, session-only review POST accepts no query or body. It
 returns the subject, trusted client and grant details, plus an HMAC review
 ID bound to that cookie, subject and exact session credential. A new request
 replaces the cookie and invalidates a stale tab's review ID for that browser.
+It also returns `expires_in`: the whole seconds left on the request (1–600),
+relative so the page never trusts the browser's clock. An expired request
+fails review like any other unusable one.
+
+**Consent page (`web/src/routes/oauth/consent`).** Sign-in has exactly one
+continuation: `/login?continue=oauth-consent` returns to `/oauth/consent`,
+and every other login still lands on `/dashboard`. There is no return-URL
+parameter. Single sign-on (SSO) through OIDC carries the continuation across
+the identity provider as a ten-minute `sessionStorage` marker, never in the
+URL. A session that expires on the consent page signs in again to the same
+continuation. The page shows the signed-in account, client name and ID,
+exact callback, resource, scope and the request's remaining time. It
+re-checks the session before deciding. It locks after one click, and treats
+an account change in another tab as a reason to review again, not to decide.
+An expired, replaced, rejected or unclear decision is a final page with no
+automatic retry. An unclear one (any 5xx or network failure) offers no retry
+at all, because the decision may already have committed. A successful
+decision navigates only to a `redirect_uri` that starts with the reviewed
+callback followed by `?`.
 
 **Review can repeat; it is not consent.** In the test router only,
 `POST /api/auth/mcp-consent/decision` accepts one JSON object (at most

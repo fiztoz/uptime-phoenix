@@ -2128,6 +2128,7 @@ npx playwright test --config=tests/e2e.config.ts --headed
 |---|---|
 | `01-auth.spec.ts` | Login flow, JWT, 2FA challenge |
 | `02-monitor-crud.spec.ts` | Create/edit/delete monitors |
+| `14-oauth-consent.spec.ts` | MCP app consent page: fixed sign-in continuation, not-enabled state on the real server, and (with only the two consent endpoints stubbed) one exact decision, no resend after an unclear answer, expiry and another tab's account change |
 
 ### 8.4 Writing New E2E Tests
 
