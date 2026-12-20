@@ -136,8 +136,20 @@ Never expose raw response bodies, authorization headers, full query strings, sec
 | Newly authorized automation credential | Only explicitly permitted surface(s) | Only enrolled actions, bounded targets and live owner rights | No |
 | Authenticated Phoenix UI | Live user permissions | Session operations allowed by current product policy; first rollout admin-only for agent writes | Only matching initiating account with a valid bound review and required human proof |
 | Extension identity or dashboard launch ticket | Its existing purpose only | No Phoenix command | No |
+| OAuth application (O03, read-only bearer) | `mcp:read` reads only | No, including for admins | No |
 
-**Proposed credential enrollment, pending explicit policy approval.** Do not change the meaning of `mcp`, `write`, `read` or `ext:*`. Require an explicit per-key opt-in for new automation operations plus the corresponding transport scope (`mcp` for MCP; REST `write` for REST proposals). Default off; server-managed action allowlist, bounded target/group selection and expiry, no implicit “all future actions”. An admin must see effective actions and targets at enrollment. Read-only keys stay read-only. No self-enrollment by a key, no implicit widening on owner promotion and no deriving authority from key names. If this is not approved, **ship reads only for keys**. Do not smuggle in an RBAC dimension. Evaluate a separate tightly scoped credential class before encouraging the use of broad existing `write` keys, which can already reach unrelated admin APIs.
+**Ratified credential enrollment (P01, 2026-12-20).** The maintainer chose the enrollment record on a dedicated new key. The rules below are recorded in code as `domain.AuthorizeProposal` and `domain.ValidateAutomationEnrollment` (`internal/core/domain/automation_policy.go`), which nothing calls yet, so no credential gains a power from this decision.
+
+- Do not change the meaning of `mcp`, `write`, `read` or `ext:*`. Existing keys, including an administrator's full `mcp` or REST `write` key, keep exactly their current contract and can never be enrolled. A proposal needs an enrollment plus the full transport scope (`mcp` for MCP; REST `write` for REST proposals); `mcp:read` and `read` never qualify.
+- **Self-enrollment by the owner.** The owner creates a new key and its enrollment together in the signed-in UI and confirms with a passkey. Nobody enrolls another person's key, a key cannot enroll itself, and an enrollment names the key, its owner and who enrolled it, which must be the owner.
+- **Bounds.** A closed action list (`monitor.create`, `monitor.clone`, `monitor.update`, `monitor.pause`, `monitor.resume`, `monitor.delete`) with no wildcard and no implied future actions; at least one action; explicit monitors or groups the owner can edit at enrollment and still can at proposal time. A create targets its destination group, so a top-level create is outside every enrollment until a separate decision says otherwise.
+- **Lifetime.** The pilot allows at most 30 days. Revocation or expiry ends the enrollment.
+- **Pilot.** Administrators only. Later, owners who can edit monitors enroll for those monitors under the same rules, using the current creator, placement and type checks.
+- **Role changes.** Each enrollment records the owner's privilege revision. Any role or capability change, including promotion, demotion and later re-promotion, changes that revision and ends every enrollment the owner holds. P02 must store the revision and bump it on each such change.
+- **Callers that never propose.** Signed-in sessions approve rather than propose. OAuth applications stay read-only even for administrators and even if an enrollment exists. Extension identities have no Phoenix command.
+- **Legacy direct tools.** The five admin tools listed below are outside this policy. They follow the owner's live admin flag today, so an existing full `mcp` key gains them on promotion and loses them on demotion; `internal/adapters/mcp/write_policy_test.go` records that. The strict mode and deprecation timeline remain an open decision.
+
+If a later decision withdraws this, **ship reads only for keys**. Do not smuggle in an RBAC dimension.
 
 ### Administrator precautions
 
@@ -264,7 +276,7 @@ Retain the existing [extension gateway](../internal/adapters/http/extension_gate
 
 | Decision | Recommended default | If not approved |
 |---|---|---|
-| Extra per-key action/target enrollment and credential lifetime | Explicit, short-lived and opt-in; prohibit automatic privilege growth | No new key-driven lifecycle writes |
+| Extra per-key action/target enrollment and credential lifetime | **Ratified 2026-12-20 (P01):** enrollment record on a new key, owner self-enrollment with a passkey, at most 30 days, administrators only in the pilot, no automatic privilege growth | No new key-driven lifecycle writes |
 | Review assurance and account recovery | Same account, action-bound user-verified passkey for every agent write; destructive action also requires target confirmation | Manual native workflow only; do not weaken proof for accounts without passkeys |
 | Existing five direct MCP mutation tools | Offer strict disable policy, document compatibility and migrate deliberately | Keep current behavior and explicitly document the exception |
 | Delegated creators using new automation writes | Admin-only initial pilot; later use current creator, placement and type checks, never contact text | Keep delegated users on existing native workflows |
