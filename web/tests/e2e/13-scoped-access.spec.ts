@@ -108,7 +108,13 @@ test("an admin grants personal key access, reviews its owner and revokes the key
       .getByTestId("api-key-row")
       .filter({ hasText: keyName });
     await expect(adminKey.getByTestId("api-key-owner")).toContainText(username);
-    await expect(adminKey.locator("time")).toBeVisible();
+    await expect(
+      adminKey.getByTestId("api-key-expiry").locator("time"),
+    ).toBeVisible();
+    // The accepted read above is the key's recorded last use.
+    await expect(
+      adminKey.getByTestId("api-key-last-used").locator("time"),
+    ).toBeVisible();
     await adminKey.getByRole("button", { name: "Revoke" }).click();
     await page.getByRole("button", { name: "Revoke key", exact: true }).click();
     await expect(adminKey).toHaveCount(0);

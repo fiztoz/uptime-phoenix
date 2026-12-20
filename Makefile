@@ -422,6 +422,20 @@ helm-validate: ## Assert the MariaDB topology renders its workload and the guard
 		| python3 -B scripts/helm-networkpolicy-check.py
 	@helm template uptime-phoenix charts/uptime-phoenix --set networkPolicy.enabled=true \
 		| python3 -B scripts/helm-networkpolicy-check.py
+	@echo "==> split mode lets worker pods reach the API on TCP 3000 for wait-for-api; other modes do not render it"
+	@helm template uptime-phoenix charts/uptime-phoenix -f charts/uptime-phoenix/values-production-split.yaml \
+		--set mariadbExternal.password=ci \
+		| python3 -B scripts/helm-networkpolicy-check.py --expect-worker-api
+	@helm template uptime-phoenix charts/uptime-phoenix --set mode=split --set web.split=false \
+		--set cloudflareTunnel.enabled=false --set networkPolicy.enabled=true \
+		| python3 -B scripts/helm-networkpolicy-check.py --expect-worker-api
+	@helm template uptime-phoenix charts/uptime-phoenix --set mode=split --set web.split=true \
+		--set cloudflareTunnel.enabled=true --set cloudflareTunnel.token=ci --set networkPolicy.enabled=true \
+		| python3 -B scripts/helm-networkpolicy-check.py --expect-worker-api
+	@helm template uptime-phoenix charts/uptime-phoenix --set mode=all --set networkPolicy.enabled=true \
+		| python3 -B scripts/helm-networkpolicy-check.py --forbid-worker-api
+	@helm template uptime-phoenix charts/uptime-phoenix --set mode=worker --set networkPolicy.enabled=true \
+		| python3 -B scripts/helm-networkpolicy-check.py --forbid-worker-api
 	@echo "==> the read-only web pod keeps nginx's writable paths (stock and unprivileged images)"
 	@for p in /tmp /run /var/cache/nginx; do \
 		helm template uptime-phoenix charts/uptime-phoenix --set web.split=true --show-only templates/deployment-web.yaml \

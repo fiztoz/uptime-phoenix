@@ -201,6 +201,58 @@ REQUIRED |= {
 }
 
 
+# A decision must be consumed exactly once even across different active owners.
+REQUIRED |= {
+    f"TestMCPOAuthDecisionContract/mariadb/{case}"
+    for case in (
+        "ApproveAndExchange", "DenyAndReplay", "ConcurrentDecisions",
+        "FailedInsert", "DeadlineAndOwner", "PruneDecisions", "BrowserChoice", "TokenTransport",
+        "DecisionMigration",
+    )
+}
+
+# Activity must follow the owner-first lock order that only InnoDB can show.
+REQUIRED |= {
+    f"TestMCPOAuthActivityContract/mariadb/{case}"
+    for case in (
+        "NoInferredUse", "RecordedUse", "OwnerLockOrder",
+        "ConcurrentRefresh", "ActivityMigration",
+    )
+}
+
+# Grant-level throttling and expiry require real database clocks and cascades.
+REQUIRED |= {
+    f"TestMCPOAuthRetentionContract/mariadb/{case}"
+    for case in ("RotationBudget", "BudgetRollback", "PruneLifecycle", "PruneBounds")
+}
+
+# A passing parent alone does not prove cross-pool code redemption on InnoDB.
+REQUIRED |= {
+    f"TestMCPOAuthCodeGrantContract/mariadb/{case}"
+    for case in (
+        "BindingAndReplay", "ConcurrentRedemption", "FailedActivation",
+        "ExpiryAndOwner", "MigrationDownUp", "RefreshReplay", "ConcurrentRefresh",
+        "RefreshRollback", "RefreshDeadlines", "RefreshMigration",
+        "LiveAccess", "AccessDeadlines", "LiveOwner", "OwnerRevocation", "RevokeVersusRefresh",
+    )
+}
+
+# The browser's grant manager must enforce owner isolation on real InnoDB.
+REQUIRED |= {
+    f"TestMCPOAuthApplicationsContract/mariadb/{case}"
+    for case in ("OwnedPage", "RevokeSession", "StaleRegistration")
+}
+
+# OAuth access tokens at /api/mcp: a distinct read-only principal whose grant,
+# owner and visibility are re-read from InnoDB on every call and replica.
+REQUIRED |= {
+    f"TestMCPOAuthBearerContract/mariadb/{case}"
+    for case in (
+        "ReadOnlyTools", "LiveVisibility", "FailedRefreshKeepsToken", "RefreshSupersedes",
+        "ReplayRevokesEverywhere", "OwnerRevocation", "SessionAndKeyUnchanged", "InactiveOwner",
+    )
+}
+
 # TOTP replay protection (#123) is enforced by the database: each scenario
 # must pass on real MariaDB, not only on SQLite or a skipped parent.
 REQUIRED |= {
@@ -213,6 +265,20 @@ REQUIRED |= {
     )
 }
 
+
+# API key last use must hold on InnoDB TIMESTAMP columns: UTC seconds, the
+# interval re-checked in the UPDATE, and never moved backward.
+REQUIRED |= {
+    f"TestAPIKeyLastUsedContract/mariadb/{case}"
+    for case in (
+        "NeverUsedIsNull", "FirstUse", "WithinInterval", "NeverBackward",
+        "AfterInterval", "MissingKey", "ProductionMiddleware",
+    )
+}
+
+# Delivery claims must survive MariaDB 11.6.2+ snapshot isolation: concurrent
+# commits to rows the locking scan passes raise Error 1020 unless retried.
+REQUIRED |= {"TestDeliveryClaimSnapshotConflict/mariadb"}
 
 # The probe watchdog settings API (#120) must hold its auth, validation,
 # revision and no-receipt contract on real MariaDB through the production router.
@@ -254,6 +320,14 @@ REQUIRED |= {
 }
 
 REQUIRED |= {"TestOperativeAggregateBoundedRetry/mariadb"}
+
+# Aggregate claims must survive MariaDB 11.6.2+ snapshot isolation and
+# concurrent hub workers: churn on deliveries a claim never takes must not
+# abort it, a stale choice carries no authority, and replicas claim distinct rows.
+REQUIRED |= {
+    f"TestAggregateClaim{case}/mariadb"
+    for case in ("SnapshotConflict", "SkipsInFlight", "RechecksUnderLock", "ConcurrentWorkers")
+}
 
 # #219: migration 094 settles grants an rc.4 hub left in_flight under a
 # terminal delivery, on real MariaDB.

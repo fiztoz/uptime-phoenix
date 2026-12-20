@@ -29,9 +29,14 @@ const (
 
 // RouterOptions configures global HTTP middleware (Phase 3 hardening).
 type RouterOptions struct {
-	MCP           echo.HandlerFunc
+	MCP echo.HandlerFunc
+	// MCPOAuth lets /api/mcp accept OAuth access tokens as a distinct read-only
+	// principal. Nil (every release that does not enable OAuth) leaves the
+	// route on session and API-key authentication only.
+	MCPOAuth      *services.MCPOAuthAccess
 	Investigation *services.InvestigationService
 	HealthSummary *services.HealthSummaryService
+	Regions       *services.MonitorRegionsService
 	// RegionalMonitors is the M5 read surface. A nil handler keeps the routes
 	// registered but unavailable, so staged builds never serve SPA HTML as data.
 	RegionalMonitors *handlers.MonitorRegionalHandlers
@@ -228,11 +233,14 @@ func NewRouter(
 	if opts.Investigation != nil && accessSvc != nil && authSvc != nil {
 		e.GET("/api/automation/v1/health/changes", handlers.HealthChanges(accessSvc, opts.Investigation), readAuth)
 	}
+	if opts.Regions != nil && authSvc != nil {
+		e.GET("/api/automation/v1/monitors/:id/regions", handlers.MonitorRegions(opts.Regions, middleware.RecheckRegionalKey), readAuth)
+	}
 	if opts.HealthSummary != nil && authSvc != nil {
 		e.GET("/api/automation/v1/health/summary", handlers.HealthSummary(opts.HealthSummary), readAuth)
 	}
 	if opts.MCP != nil && authSvc != nil {
-		e.POST("/api/mcp", opts.MCP, middleware.SessionOrAPIKey(authSvc, apiKeyRepo, "mcp"))
+		e.POST("/api/mcp", opts.MCP, middleware.MCPCredential(authSvc, apiKeyRepo, opts.MCPOAuth))
 		// The GET wildcard serves the SPA. Keep unsupported MCP methods on
 		// the protocol route with an explicit HTTP response.
 		e.GET("/api/mcp", func(c echo.Context) error {

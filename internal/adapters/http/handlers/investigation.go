@@ -1,6 +1,7 @@
 package handlers
 
 import (
+	"context"
 	"errors"
 	"net/http"
 	"net/url"
@@ -115,6 +116,34 @@ func HealthSummary(svc *services.HealthSummaryService) echo.HandlerFunc {
 			return c.JSON(http.StatusServiceUnavailable, errorBody("source_unavailable"))
 		}
 		return c.JSON(http.StatusOK, out)
+	}
+}
+
+// MonitorRegions serves current, redacted evidence only to explicitly enrolled keys.
+func MonitorRegions(svc *services.MonitorRegionsService, recheck func(context.Context) bool) echo.HandlerFunc {
+	return func(c echo.Context) error {
+		c.Response().Header().Set("Cache-Control", "no-store")
+		key, ok := c.Get(ContextAPIKeyKey).(domain.APIKeyPrincipal)
+		if !ok || !domain.APIKeyHasScope(key.Scopes, domain.RegionalReadScope) {
+			return c.JSON(http.StatusForbidden, errorBody("permission_denied"))
+		}
+		if c.Request().URL.RawQuery != "" {
+			return badRequest(c, "invalid_argument")
+		}
+		userID, ok := userIDFromContext(c)
+		if !ok {
+			return unauthenticated(c)
+		}
+		id, err := strconv.ParseInt(c.Param("id"), 10, 64)
+		if err != nil || id < 1 {
+			return badRequest(c, "invalid_argument")
+		}
+		ctx := c.Request().Context()
+		out, err := svc.Current(ctx, userID, id, time.Now())
+		if !recheck(ctx) {
+			return c.JSON(http.StatusForbidden, errorBody("permission_denied"))
+		}
+		return investigationResult(c, out, err)
 	}
 }
 

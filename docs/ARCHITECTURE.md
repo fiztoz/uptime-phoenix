@@ -1641,7 +1641,355 @@ export const realtime = createWsStore(`${location.protocol === 'https:' ? 'wss' 
    expiry and close at that deadline. They also revalidate periodically and when
    `access.invalidate` reports a user change, so deactivation or deletion closes
    an already-open connection while ordinary grant changes refresh its snapshot.
-6. **API keys:** `GET /metrics` and external API access use API keys (hashed in DB, shown once at creation)
+6. **API keys:** `GET /metrics` and external API access use API keys (hashed in DB, shown once at creation).
+   A request accepted with a key (active, unexpired, active owner, required scope) records
+   `last_used_at`, in UTC whole seconds, at most once per `domain.APIKeyActivityInterval` (one minute).
+   The middleware skips the write when the value it just read is recent; `RecordUse` re-checks the
+   interval in its `UPDATE`, so replicas with skewed clocks never move it backward. A refused request
+   records nothing. The write is bookkeeping: a failure is logged and the authorized request proceeds.
+   Keys used before this was added show no recorded use until their next request.
+
+### External MCP authorization
+
+**Internal services only.** Phoenix does not yet advertise an OAuth server,
+expose token issuance or accept OAuth credentials at `/api/mcp`. Existing OIDC login makes Phoenix a
+relying party. It and passkeys establish a Phoenix browser session, not an
+external application's grant. Unattended API keys remain a separate path.
+
+`MCPOAuthPolicy` implements the initial validation rules:
+
+- Public clients are pre-registered by the operator. A client has one exact
+  callback and a trusted display name. No dynamic registration, wildcards,
+  client-supplied branding, query or fragment. This initial profile requires
+  HTTPS, except for fixed-port HTTP on literal `127.0.0.1` or `[::1]`.
+- The audience is the configured public origin plus `/api/mcp`, never an
+  inbound Host or forwarded header. Require that exact resource at both
+  authorization and exchange. The only permitted scope is `mcp:read`, even
+  for administrators. No REST, extension, regional or write scopes.
+- Require the code flow and S256 PKCE. Return no redirect on validation
+  failure. At exchange, match the original server-stored client, callback,
+  resource and challenge against both the request and current registration.
+  Never persist or log a verifier. No browser JWT or API key is exchanged.
+
+**Browser request and review (test router only).** The initial profile
+requires the eight singleton fields `client_id`, `redirect_uri`, `resource`,
+`scope`, `response_type`, `code_challenge`, `code_challenge_method` and
+`state` (1–512 printable ASCII bytes). Reject malformed, extra or repeated
+fields, even if percent-encoded. Require the configured HTTPS origin and
+accept forwarded HTTPS only from an explicitly trusted direct peer. The
+loopback exception for a client callback does not apply to Phoenix here.
+
+`MCPOAuthBrowser` encrypts an unapproved request in a ten-minute Secure,
+HttpOnly, SameSite=Lax host-only cookie. Replicas use a domain-separated
+installation key, randomized AES-GCM and the MCP audience as associated
+data. Pin the exact registration, including the trusted display name.
+Redirect only to `/oauth/consent`, never to user input. The SPA must resume
+only that fixed path after sign-in, not carry client parameters through login.
+The same-origin, session-only review POST accepts no query or body. It
+returns the subject, trusted client and grant details, plus an HMAC review
+ID bound to that cookie, subject and exact session credential. A new request
+replaces the cookie and invalidates a stale tab's review ID for that browser.
+It also returns `expires_in`: the whole seconds left on the request (1–600),
+relative so the page never trusts the browser's clock. An expired request
+fails review like any other unusable one.
+
+**Consent page (`web/src/routes/oauth/consent`).** Sign-in has exactly one
+continuation: `/login?continue=oauth-consent` returns to `/oauth/consent`,
+and every other login still lands on `/dashboard`. There is no return-URL
+parameter. Single sign-on (SSO) through OIDC carries the continuation across
+the identity provider as a ten-minute `sessionStorage` marker, never in the
+URL. A session that expires on the consent page signs in again to the same
+continuation. The page shows the signed-in account, client name and ID,
+exact callback, resource, scope and the request's remaining time. It
+re-checks the session before deciding. It locks after one click, and treats
+an account change in another tab as a reason to review again, not to decide.
+An expired, replaced, rejected or unclear decision is a final page with no
+automatic retry. An unclear one (any 5xx or network failure) offers no retry
+at all, because the decision may already have committed. A successful
+decision navigates only to a `redirect_uri` that starts with the reviewed
+callback followed by `?`.
+
+**Review can repeat; it is not consent.** In the test router only,
+`POST /api/auth/mcp-consent/decision` accepts one JSON object (at most
+512 bytes) containing exactly `review_id` and `decision` (`allow` or
+`deny`). Require the same HTTPS, exact Origin, single handoff cookie and
+session-only middleware as review. Reopen the sealed request against current
+policy and compare the session-bound review ID in constant time. Neither
+the subject nor any OAuth parameters come from the JSON body.
+
+After a successful one-use commit, expire the cookie and return only a
+no-store JSON `redirect_uri` for the SPA to navigate to, never an HTTP
+redirect followed by a credentialed fetch. The exact registered callback
+gets the original opaque `state`, the trusted origin as `iss`, and either
+a code or `error=access_denied`. Invalid decisions, replay and storage
+errors return no callback. The SPA must never retry an ambiguous decision.
+Do not log request queries, cookies, review IDs or authorization responses
+at any layer. No production route is registered.
+
+`MCPOAuthCodes` starts **after** browser consent. Migration 102 (MariaDB)
+or 103 (SQLite) adds `mcp_oauth_grants`. One pending row records the subject,
+binding, code digest and a 60-second deadline. No token exists until an
+exchange commits. The repository locks the user before its first transaction
+read, checks the active owner and re-reads the binding. One conditional
+update consumes the unexpired code and stores both credential digests, with
+a 10-minute access lifetime and a 30-day absolute grant lifetime. All
+deadlines use database UTC epoch seconds. Codes and both token types have
+distinct prefixes and 32 random bytes each; only SHA-256 digests cross the
+storage boundary.
+
+A failed activation rolls back without spending the code. Presenting the
+same code with the correct client, redirect, resource and PKCE proof again
+revokes the issued grant, even if the first response was lost. The denial
+is returned **after** that revocation commits. Incorrect proof does not
+revoke a grant. Owner deletion cascades to pending and issued rows.
+
+#### Refresh and retention limits
+
+MariaDB 104 and SQLite 105 add a persisted refresh schedule. Each grant
+can rotate three times in a burst, then once every five minutes. Successful
+rotation advances the schedule from the later of its current value and DB
+time. Invalid bindings never spend a slot. A rate-limited current token
+remains usable after the returned retry delay. A spent token with valid
+binding still revokes the grant even when its budget is exhausted. The
+schedule, both digests and refresh history commit or roll back together.
+This limits successful writes across replicas, **not** incoming requests:
+the eventual HTTP endpoints still need admission limits.
+
+**One-use browser decisions.** Migration 105 (MariaDB) or
+106 (SQLite) adds `mcp_oauth_decisions`. After verifying the session,
+explicit choice, registration and review, the caller must pass the SHA-256
+digest of the original sealed request, its original issuance second and the
+session subject to `MCPOAuthStore.ConsumeDecision`. Never key the decision
+by user, review ID or client state. Switching accounts or reviewing again
+must not create a new opportunity to approve the same request.
+
+Both choices lock the active owner and claim the globally unique request
+digest. Approval inserts the pending code in that transaction; denial
+inserts no code. Check database time after waiting for locks: the request
+must be at least zero and strictly less than 600 seconds old. A failed
+insert or invalid deadline rolls back both writes. Return credentials only
+after commit; a lost response requires a fresh request. No separate call
+to `CreatePending` belongs in that browser flow.
+
+The decision row contains only a surrogate ID, digest and expiry. It has
+no cascading link to a user or grant: code cleanup, account deletion and
+grant revocation must not erase a live replay guard. Before downgrading
+this migration, disable the flow on every replica and let outstanding
+requests expire; dropping the table discards replay history.
+
+One `MCPOAuthStore.PruneExpired` call removes up to 128 expired decisions,
+128 expired pending codes and four grants past their absolute deadline. The smaller issued batch
+accounts for cascading refresh history. Each delete rechecks state and
+database time. Expired access, a spent code, and revocation are not
+shortcuts for deleting issued grants. Schedule cleanup only with the
+OAuth runtime, not as a new always-on worker.
+
+Refresh rotation adds a per-grant digest history (MariaDB 103, SQLite 104).
+It includes the initial refresh token and every replacement. Only the digest
+on the grant itself is current. A refresh must match the client, configured
+redirect, resource and read-only grant. An omitted scope retains that grant.
+An expired access token is not a barrier to refresh, but revocation, an
+inactive owner or the original 30-day deadline is. Rotation replaces both
+digests and inserts the history entry in one transaction. The new access
+deadline is the earlier of ten minutes from now or the grant deadline.
+
+Reusing any earlier refresh token with the correct binding revokes only
+its grant, including the latest pair. Concurrent refreshes can therefore
+yield one successful response whose credentials have already been revoked.
+Clients must serialize refresh and reauthorize after a lost response rather
+than retrying. Never prune individual entries from a live grant. Deleting a
+grant cascades to its history. Upgrade indexes pre-existing refresh digests;
+downgrade revokes rotated grants before discarding their replay history.
+
+**Token endpoint (test router only).** `POST /oauth/token` serves
+pre-registered public clients: `authorization_code` with S256 PKCE, and
+`refresh_token` rotation. It requires HTTPS on the configured host, as the
+browser routes do; otherwise it answers 403 with no body. The body must be
+`application/x-www-form-urlencoded` (an optional `charset=utf-8` only), at
+most 4 KiB and 16 parameters, with no query string and no content encoding.
+Every parameter appears at most once, including after percent-decoding its
+name; unrecognized ones are ignored, as RFC 6749 requires. An empty value
+counts as omitted. Public clients do not authenticate: an `Authorization`
+header, `client_secret` or client assertion is `invalid_request`. The code
+grant requires `code`, `redirect_uri`, `client_id`, `code_verifier` and
+`resource`. Refresh requires `refresh_token`, `client_id` and `resource`,
+and an omitted `scope` keeps the grant's scope.
+
+Success returns exactly `access_token`, `token_type: Bearer` and
+`refresh_token`. `expires_in` is omitted, because access ends at the
+earlier of ten minutes or the grant's deadline, which the response does not
+know; `scope` is omitted because it is always the one requested. Errors are
+RFC 6749 objects with no description: `invalid_request`,
+`unsupported_grant_type`, `invalid_grant` (wrong binding, proof, a spent or
+unknown credential, and replays, which also revoke) or
+`temporarily_unavailable`. A refresh over its rotation budget answers 429
+with `Retry-After`; that token stays current. A storage failure is 503.
+Responses, including the limiter's 429, carry `Cache-Control: no-store`.
+There is no CORS: browser-based clients are out of this profile.
+
+`middleware.MCPOAuthTokenAdmission` admits 30 token requests a minute per
+client IP, as derived by the router's trusted-proxy extractor, before any
+body is read. Every request counts. Redis shares the budget across
+replicas; a Redis failure falls back to a per-replica limit.
+
+**Discovery (unmounted).** `MCPOAuthDiscoveryHandlers` serves RFC 9728
+protected-resource metadata, meant for both
+`/.well-known/oauth-protected-resource/api/mcp` (which MCP clients try
+first) and `/.well-known/oauth-protected-resource`. It also serves RFC 8414
+authorization-server metadata at `/.well-known/oauth-authorization-server`.
+Both are built once from the policy, never from the request's `Host` or
+forwarding headers, and cached by clients for five minutes. They advertise
+only what is implemented:
+- the issuer and `authorization_servers` are the configured origin
+- `resource` is the one MCP audience
+- `mcp:read` is the only scope
+- bearer tokens in the header only
+- the `code` response type in query mode, and authorization-code and
+  refresh grants
+- token-endpoint authentication `none` (public clients)
+- S256 PKCE only
+- `authorization_response_iss_parameter_supported`, since the callback
+  always carries `iss`
+
+There is no registration, revocation, OpenID or client-metadata-document
+endpoint. The route paths are exported constants, because the metadata
+names them. Discovery is published only in the release that mounts the
+routes, so no client is pointed at a flow it cannot complete.
+
+`MCPOAuthAccess.Authenticate` accepts only the access credential type. It
+resolves the current digest, issued grant, both unexpired deadlines and
+active owner in one database statement, then validates the stored binding
+against the configured client and MCP audience. The resulting read-only
+identity contains only user ID, grant ID, client ID and scope. For each
+MCP request, authenticate anew and invoke the returned check before
+releasing evidence. Checking only the grant ID would miss rotation.
+
+**Bearer access at `/api/mcp` (not wired in production).** With
+`RouterOptions.MCPOAuth` set, `middleware.MCPCredential` sends an
+`Authorization: Bearer mcpa_…` request to `MCPOAuthAccess.Authenticate` and
+nowhere else: such a value is never tried as a session token or API key.
+It must be the request's only credential, or the answer is 400
+`invalid_request`. A browser request that `http.CrossOriginProtection`
+rejects gets 403 before authentication, so it never counts as use. A
+refused token gets 401 `invalid_token`; a storage failure gets 503. The
+caller is stored under `handlers.ContextMCPOAuthKey` as an
+`MCPOAuthCaller`; `ContextUserIDKey` and `ContextAPIKeyKey` stay unset,
+and the MCP handler refuses a request that carries both kinds. Every 401
+from `/api/mcp`, session and key failures included, carries
+`WWW-Authenticate: Bearer resource_metadata="<origin>/.well-known/oauth-protected-resource/api/mcp", scope="mcp:read"`.
+With `MCPOAuth` nil the route is exactly `SessionOrAPIKey(…, "mcp")`.
+
+The OAuth principal is a third kind beside session and API key, not a
+session with a missing key. It gets the read tools that resolve visibility
+through `AccessService` on each call: monitors, health, investigation,
+alerts and maintenance. An admin owner therefore reads everything they can
+see, the same as in the UI. It never gets the admin tools, the admin-only
+incident list, the extension catalog or gateway levels, or the regional and
+federation tools, which also need an API key. This is how the consent
+page's "can't use your administrator privileges" is kept: by tool set,
+since `AccessService` has no separate read-only admin view. `phoenix_whoami`
+reports kind `oauth`, the `client_id` and the granted scope, with empty
+extension maps. Each tool call's audit line adds `grant_id` and
+`client_id`.
+
+The SDK runs in stateless JSON mode, so each request produces one complete
+body. For an OAuth request the handler holds that body, runs the caller's
+recheck, and releases it only if the token is still current: a refresh or
+revocation during the call gets 401 `invalid_token` instead of the answer.
+A failed recheck that is not a refusal gets 503 and nothing else.
+
+**Connected Applications (test router only).** A Phoenix session can list
+its own issued, unrevoked grants before their absolute expiry with
+`GET /api/auth/connected-applications`. This includes grants whose access
+token expired but excludes pending codes. Each connection is separate, even
+for the same client. Order by descending grant ID; return up to 50 in
+`applications`. When present, send `next_before_id` as the next exclusive
+`before_id`. IDs are decimal strings to avoid rounding a revoke target in JS.
+
+Each item has `grant_id`, `client_id`, `client_name`, `effective_scope`,
+`issued_at`, `expires_at` and `last_used_at`. Dates are UTC. The first two
+describe the grant; `last_used_at` is `null` until the grant is used (see
+below). Names come from operator configuration. If the original binding
+no longer matches current policy, the name and effective scope are null;
+the owner can still disconnect it. Never expose a callback, challenge,
+digest or raw credential. Do not infer activity from a token deadline.
+
+**Grant activity.** MariaDB 106 and SQLite 107 add a nullable
+`last_used_at` (database UTC epoch seconds) to each grant. The only event
+that sets it is `MCPOAuthAccess.Authenticate` accepting the grant's
+current, unexpired access token for an active owner. Code issuance,
+exchange, refresh, expiry, revocation, a refused or superseded token, and
+the in-flight recheck never record use. The upgrade does not backfill:
+`null` means no use was recorded, not that the grant was never used before
+the upgrade. A value is written only when the stored one is at least 60
+seconds old (`MCPOAuthActivityIntervalSeconds`), so it may trail the latest
+use by up to a minute and never moves backward if the database clock does.
+Recording locks the owner row before writing the grant, the order used by
+redemption, rotation and revocation. Updating the grant row first
+deadlocks InnoDB against a concurrent refresh (`Error 1213`). A read-only
+check skips the transaction when no write is due. If the write fails,
+`Authenticate` denies the call instead of leaving an accepted credential
+unrecorded. Nothing calls `Authenticate` in production until bearer access
+to `/api/mcp` is enabled.
+
+`DELETE /api/auth/connected-applications/:id` requires the exact trusted
+Origin. Both operations require session-only middleware and HTTPS on the
+configured host, never a bearer OAuth token or API key. A successful delete
+returns 204; foreign, missing or already revoked grants return 404.
+
+`RevokeOwned` takes a **session-derived** owner and an issued grant ID.
+It serializes with rotation on the same user row. Even an admin cannot use
+this operation on another user's grant. Revocation does not require a
+working client registration or unexpired access token.
+
+**Connected apps settings section.** Settings probes the list endpoint once
+and renders the section, and its jump-nav entry, only when the endpoint
+exists. A 404 or 405 (the production router today) hides both, so nothing
+links to a disabled feature and enabling the backend needs no UI change.
+Every user sees only their own connections; admin status adds nothing.
+Pages load only on an explicit "Show more". The client rejects a page
+unless IDs strictly decrease below the requested cursor and any next cursor
+equals the last ID of a full 50-item page, so a bad answer cannot repeat
+rows or page forever. A connection whose registration no longer matches
+shows its client ID and a "no longer configured" label, and stays
+disconnectable. Each disconnect needs its own confirmation and sends one
+DELETE. An unclear answer keeps the row and reports the failure; nothing is
+resent automatically. A manual retry is safe, because a repeat returns 404
+and the row is then removed as already disconnected.
+
+**Configuration (opt-in; refused in this release).** OAuth for external MCP
+clients is off unless `MCP_OAUTH_ENABLED=true`. `MCP_OAUTH_CLIENTS` is the
+operator's client registry: exactly one JSON array of at most 64 objects,
+each with exactly `id`, `name` and `redirect_uri`, under 64 KiB. Startup
+validates it through `MCPOAuthPolicy` whenever it is set, even while
+disabled, so a mistake shows up before anyone depends on it. It requires
+`PUBLIC_URL` to be an `https` origin with no path, query, fragment or
+credentials. That origin, with its host lowercased and a default `:443`
+dropped, is the issuer, the MCP audience and the only host the OAuth routes
+answer on. The browser handoff's installation key is `JWT_SECRET`,
+domain-separated by HMAC; rotating it voids in-flight consent requests
+(ten minutes at most), not issued grants. Until `/api/mcp` accepts OAuth
+access tokens, startup **refuses** `MCP_OAUTH_ENABLED=true` with an error
+saying so, rather than letting the switch turn on consent and token
+issuance for credentials nothing accepts.
+
+On the enabled path only, `run.go` starts `mcpOAuthCleanupLoop`, which
+calls `PruneExpired` once a minute until shutdown. Each replica may run it.
+A failed pass is logged and retried on the next tick. Disabled
+installations run no OAuth worker at all.
+
+Before enabling this flow: mount the routes with their admission limits,
+publish discovery and lift the `MCP_OAUTH_ENABLED` refusal. (The token endpoint, the
+consent page and the Connected apps settings section already exist; the
+pages appear only once the backend does.) Set
+`RouterOptions.MCPOAuth` in `run.go` so `/api/mcp` accepts the tokens it
+issues. Keep resource authorization in `AccessService`; do not infer rights
+from the owner's login or carry cached owner privileges across calls.
+Login and app consent are not approval for a sensitive operation.
+
+References: [MCP authorization (2025-11-25)](https://modelcontextprotocol.io/specification/2025-11-25/basic/authorization),
+[RFC 7636](https://www.rfc-editor.org/rfc/rfc7636.txt) and
+[RFC 9700](https://www.rfc-editor.org/rfc/rfc9700.txt).
 
 ### Factor-management step-up
 

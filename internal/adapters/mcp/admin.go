@@ -100,7 +100,7 @@ func mcpWritable(p principal) bool {
 // next request. Mutations additionally require an API key holding the full mcp
 // scope: a session cookie or a mcp:read key never exposes them.
 func (r *Reads) canAdminister(ctx context.Context, p principal) bool {
-	if r == nil || r.Access == nil || p.UserID <= 0 || !mcpWritable(p) {
+	if r == nil || r.Access == nil || p.UserID <= 0 || p.OAuth != nil || !mcpWritable(p) {
 		return false
 	}
 	admin, err := r.Access.IsAdmin(services.WithLiveAccess(ctx), p.UserID)

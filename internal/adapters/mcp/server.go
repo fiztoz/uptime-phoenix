@@ -2,6 +2,7 @@
 package mcp
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"log/slog"
@@ -17,9 +18,13 @@ import (
 	"github.com/fiztoz/uptime-phoenix/internal/core/services"
 )
 
+// principal is exactly one of: a session (neither Key nor OAuth), an API key,
+// or an external OAuth client. An OAuth principal is not a session with a
+// missing key: it gets read tools only, scoped live by AccessService.
 type principal struct {
 	UserID int64
 	Key    *domain.APIKeyPrincipal
+	OAuth  *handlers.MCPOAuthCaller
 }
 type principalKey struct{}
 
@@ -27,6 +32,7 @@ type principalKey struct{}
 type Reads struct {
 	Investigation *services.InvestigationService
 	HealthSummary *services.HealthSummaryService
+	Regions       *services.MonitorRegionsService
 	Access        *services.AccessService
 	Monitors      *services.MonitorService
 	Heartbeats    *services.HeartbeatService
@@ -71,11 +77,11 @@ func NewHandler(reads *Reads) echo.HandlerFunc {
 				if call, ok := result.(*sdk.CallToolResult); ok && call != nil {
 					failed = failed || call.IsError
 				}
-				var keyID int64
-				if p.Key != nil {
-					keyID = p.Key.ID
+				audit := []any{"user_id", p.UserID, "key_id", p.keyID(), "tool", name, "success", !failed}
+				if p.OAuth != nil {
+					audit = append(audit, "grant_id", p.OAuth.GrantID, "client_id", p.OAuth.ClientID)
 				}
-				slog.InfoContext(ctx, "MCP tool call", "user_id", p.UserID, "key_id", keyID, "tool", name, "success", !failed)
+				slog.InfoContext(ctx, "MCP tool call", audit...)
 				return result, err
 			}
 		})
@@ -84,18 +90,83 @@ func NewHandler(reads *Reads) echo.HandlerFunc {
 	}, &sdk.StreamableHTTPOptions{Stateless: true, JSONResponse: true, MaxRequestBodyBytes: 1 << 20})
 	protected := http.NewCrossOriginProtection().Handler(handler)
 	return func(c echo.Context) error {
-		id, ok := c.Get(handlers.ContextUserIDKey).(int64)
-		if !ok || id <= 0 {
+		p, ok := callerPrincipal(c)
+		if !ok {
 			return echo.NewHTTPError(http.StatusUnauthorized)
 		}
-		p := principal{UserID: id}
-		if key, ok := c.Get(handlers.ContextAPIKeyKey).(domain.APIKeyPrincipal); ok {
-			p.Key = &key
-		}
 		r := c.Request()
-		protected.ServeHTTP(c.Response(), r.WithContext(context.WithValue(r.Context(), principalKey{}, p)))
+		r = r.WithContext(context.WithValue(r.Context(), principalKey{}, p))
+		if p.OAuth == nil {
+			protected.ServeHTTP(c.Response(), r)
+			return nil
+		}
+		// A refresh or revocation can supersede the token while the tools run.
+		// Hold the whole response and release it only if the token is still
+		// current. Stateless JSON mode writes one body per request, never a stream.
+		held := &heldResponse{header: http.Header{}}
+		protected.ServeHTTP(held, r)
+		if err := p.OAuth.Recheck(r.Context()); err != nil {
+			if errors.Is(err, services.ErrMCPOAuthGrant) {
+				return c.JSON(http.StatusUnauthorized, map[string]string{"error": "invalid_token"})
+			}
+			return c.JSON(http.StatusServiceUnavailable, map[string]string{"error": "temporarily_unavailable"})
+		}
+		held.release(c.Response())
 		return nil
 	}
+}
+
+// callerPrincipal resolves exactly one credential kind from the middleware.
+func callerPrincipal(c echo.Context) (principal, bool) {
+	if caller, ok := c.Get(handlers.ContextMCPOAuthKey).(handlers.MCPOAuthCaller); ok {
+		if c.Get(handlers.ContextUserIDKey) != nil || c.Get(handlers.ContextAPIKeyKey) != nil || caller.UserID <= 0 || caller.Recheck == nil {
+			return principal{}, false
+		}
+		return principal{UserID: caller.UserID, OAuth: &caller}, true
+	}
+	id, ok := c.Get(handlers.ContextUserIDKey).(int64)
+	if !ok || id <= 0 {
+		return principal{}, false
+	}
+	p := principal{UserID: id}
+	if key, ok := c.Get(handlers.ContextAPIKeyKey).(domain.APIKeyPrincipal); ok {
+		p.Key = &key
+	}
+	return p, true
+}
+
+// heldResponse buffers one complete MCP response until it may be released.
+type heldResponse struct {
+	header http.Header
+	status int
+	body   bytes.Buffer
+}
+
+func (h *heldResponse) Header() http.Header { return h.header }
+
+func (h *heldResponse) WriteHeader(status int) {
+	if h.status == 0 {
+		h.status = status
+	}
+}
+
+func (h *heldResponse) Write(b []byte) (int, error) {
+	h.WriteHeader(http.StatusOK)
+	return h.body.Write(b)
+}
+
+// Flush is a no-op: nothing leaves before the recheck.
+func (h *heldResponse) Flush() {}
+
+func (h *heldResponse) release(w http.ResponseWriter) {
+	for k, v := range h.header {
+		w.Header()[k] = v
+	}
+	if h.status == 0 {
+		h.status = http.StatusOK
+	}
+	w.WriteHeader(h.status)
+	_, _ = w.Write(h.body.Bytes())
 }
 
 var errInvalid = errors.New("invalid tool arguments")

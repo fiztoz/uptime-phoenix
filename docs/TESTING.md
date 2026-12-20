@@ -252,6 +252,288 @@ restore, damaged retained ciphertext, decoder refusal and final DB authorization
 These local regressions do not establish remote-edge compatibility or
 aggregate-delivery runtime acceptance.
 
+### API key last use
+
+```sh
+go test -race -count=1 -v -run '^TestAPIKeyLastUsed$' ./internal/adapters/http/middleware
+# Destructive repository fixtures: use ONLY an owned disposable MariaDB database.
+: "${TEST_MARIADB_DSN:?Set an owned disposable MariaDB test database}"
+go test -race -count=1 -v -run '^TestAPIKeyLastUsedContract$' ./internal/adapters/repository
+```
+
+The middleware test requires that a request refused for scope records
+nothing, an accepted one exactly one write, repeat requests within the
+minute no write at all, and a due request a new one. A failing write must
+not refuse the request. On **each** engine the contract requires
+`NeverUsedIsNull`, `FirstUse` (a sub-second UTC+7 instant stored as its
+UTC second), `WithinInterval`, `NeverBackward` (a ten-minute-slow clock),
+`AfterInterval`, `MissingKey` and `ProductionMiddleware`. Later calls
+alternate zones, as differently configured replicas would. The MariaDB gate
+requires all seven. The scoped-access browser test checks that the
+admin's key list shows the key's last use after an accepted read.
+
+### MCP OAuth browser decision storage
+
+Run only on an **owned disposable MariaDB database**: the fixture resets
+tables and exercises down/up migrations.
+
+```sh
+: "${TEST_MARIADB_DSN:?Set an owned disposable MariaDB test database}"
+go test -race -count=1 -v -run '^TestMCPOAuthDecisionContract$' ./internal/adapters/repository
+```
+
+Require all eight decision cases on **each** of SQLite and MariaDB: `ApproveAndExchange`,
+`DenyAndReplay`, `ConcurrentDecisions`, `FailedInsert`, `DeadlineAndOwner`,
+`PruneDecisions`, `BrowserChoice`, and `DecisionMigration`. Different active users on separate
+pools must not both claim one request. Verify the winning code can be exchanged,
+denial issues nothing, code insertion failure rolls back consumption, and
+deleting the owner or pruning a pending code cannot reopen a request.
+`BrowserChoice` uses two Echo test routers, independent pools and real
+session middleware. Check both choices, switched users, replay from a
+second review and a copied cookie, then exchange only the approved code
+through the service and verify the resulting read-only principal.
+
+### MCP OAuth retention and rotation budget
+
+Use an **owned disposable database only**; these fixtures reset tables.
+The repository suite also tests down/up migrations with the code-grant suite.
+
+```sh
+go test -race -count=1 -run '^TestMCPRefreshSchedule$' ./internal/core/domain
+: "${TEST_MARIADB_DSN:?Set an owned disposable MariaDB test database}"
+go test -race -count=1 -v -run '^TestMCPOAuth(Retention|CodeGrant)Contract$' ./internal/adapters/repository
+```
+
+Require `RotationBudget`, `BudgetRollback`, `PruneLifecycle`, and `PruneBounds`
+on **both** engines, in addition to the code-grant cases below. Check separate
+pools and restarts against one budget, replay when throttled, rollback of a
+failed rotation, and independent cleanup batches. An expired access token
+must not cost an issued grant its refresh or replay protection.
+
+### MCP OAuth code and grant storage
+
+These are internal service and repository contracts, not a browser login test.
+The database fixture resets tables and exercises a down/up migration. Use
+**only an owned, disposable MariaDB database**.
+
+```sh
+go test -race -count=1 -run '^TestMCPOAuth' ./internal/core/services
+: "${TEST_MARIADB_DSN:?Set an owned disposable MariaDB test database}"
+go test -race -count=1 -v -run '^TestMCPOAuthCodeGrantContract$' ./internal/adapters/repository
+```
+
+Require all 15 named cases on **each** of SQLite and MariaDB:
+`BindingAndReplay`, `ConcurrentRedemption`, `FailedActivation`,
+`ExpiryAndOwner`, `MigrationDownUp`, `RefreshReplay`, `ConcurrentRefresh`,
+`RefreshRollback`, `RefreshDeadlines`, `RefreshMigration`, `LiveAccess`,
+`AccessDeadlines`, `LiveOwner`, `OwnerRevocation`, and `RevokeVersusRefresh`.
+The shard gate requires the MariaDB leaves explicitly.
+
+Two independent pools must produce one
+successful exchange and one denial; the proven replay revokes the winner.
+A wrong verifier must leave the grant unchanged. The uniqueness failure
+must leave the original code usable. A refresh history collision must roll
+back both replacement digests. Replay two generations back must revoke the
+current grant without affecting an unrelated one. Verify the absolute
+deadline, owner deactivation, cascade cleanup, backfill and downgrade
+revocation. A rotated, expired or revoked credential must fail both a new
+lookup and the original in-flight recheck. Another owner (even an admin)
+cannot revoke the grant. Racing refresh with owner revocation must leave
+neither generation usable, regardless of which operation committed first.
+No skipped engine counts as a pass.
+
+### MCP OAuth connected applications (test router only)
+
+Use an **owned disposable database only**; these fixtures reset tables.
+
+```sh
+go test -race -count=1 -run '^TestMCPOAuthApplications$' ./internal/core/services
+: "${TEST_MARIADB_DSN:?Set an owned disposable MariaDB test database}"
+go test -race -count=1 -v -run '^TestMCPOAuthApplicationsContract$' ./internal/adapters/repository
+```
+
+Require `OwnedPage`, `RevokeSession` and `StaleRegistration` on **each**
+engine. Exercise the session middleware, closed response shape, cursor
+continuation across an insert, refreshable grants with expired access,
+admin isolation, origin checks, and revocation after a callback change.
+Check that the previous in-flight read and refresh both stop working on a
+separate pool, while a second grant for the same client stays usable.
+This is not public OAuth endpoint or bearer-transport acceptance.
+
+The settings section has its own tests (rebuild the frontend first; the
+Playwright server serves `web/dist`):
+
+```sh
+cd web && bun test src/lib/oauth/applications.test.ts
+bun run build && bun run test:e2e e2e/15-connected-apps.spec.ts
+```
+
+The unit tests pin canonical int64 grant IDs, strict page parsing (name and
+scope only together, strictly descending IDs below the cursor, and a cursor
+only on a full page and equal to its last ID), and the status mapping. They
+also check one GET or DELETE per call, with no request for a malformed ID.
+The browser spec's first case runs against the real server: the probe gets
+404 and settings shows no section and no jump-nav entry. The others stub
+just the list and revoke endpoints. They check paging by the exact cursor,
+the "no longer configured" row, that cancelling sends nothing, and that one
+confirmed disconnect removes only that connection. They also check that an
+unclear answer keeps the row and sends no second request until the user
+retries, and that the retry treats a 404 as already disconnected.
+
+### MCP OAuth grant activity
+
+Use an **owned disposable database only**; these fixtures reset tables.
+
+```sh
+go test -race -count=1 -run '^TestMCPOAuth(AccessRecheck|Applications)$' ./internal/core/services
+: "${TEST_MARIADB_DSN:?Set an owned disposable MariaDB test database}"
+go test -race -count=1 -v -run '^TestMCPOAuth(Activity|Applications|CodeGrant)Contract$' ./internal/adapters/repository
+```
+
+Require `NoInferredUse`, `RecordedUse`, `OwnerLockOrder`,
+`ConcurrentRefresh` and `ActivityMigration` on **each** engine. Only an
+accepted, current access token records use: issuance, refresh, expiry,
+revocation, a superseded token, an inactive owner and a pending code must
+leave `last_used_at` null. Check database time bounds, the 60-second write
+interval, no rewind after a backward clock, the listing and a down/up
+migration without backfill. The service test requires one record per
+acceptance, none from the recheck, and denial when the write fails.
+
+`OwnerLockOrder` is the regression guard for an InnoDB deadlock (`Error
+1213`) between recording and refresh. A lock-free update reproduced it
+only after hundreds of races, so repetition cannot guard it. The case holds
+the owner row and requires a due write to wait. SQLite serializes all
+writers and cannot distinguish the orders; only the MariaDB leaf counts.
+
+### MCP OAuth configuration and cleanup
+
+```sh
+go test -race -count=1 -v -run 'MCPOAuth' ./internal/bootstrap
+```
+
+`TestLoadConfigMCPOAuth` drives `LoadConfig` through the environment. OAuth
+is off by default and needs nothing else to stay off. A registry is
+validated as soon as `MCP_OAUTH_CLIENTS` is set: it needs an https
+`PUBLIC_URL` and a well-formed document. A complete, valid configuration
+still gets the explicit not-available refusal for `MCP_OAUTH_ENABLED=true`.
+The parser and origin tests pin the accepted shapes: unknown fields, null
+entries, trailing data, size and count are rejected, and host case and a
+default port are normalized.
+
+`TestMCPOAuthCleanupLoop` checks that cleanup survives failed passes,
+logging one warning each. It waits a full interval before its first pass
+and stops with its context. The prune itself is covered by
+`PruneLifecycle` and `PruneBounds` in the retention contract.
+
+### MCP OAuth token endpoint (test router only)
+
+```sh
+go test -race -count=1 -v -run '^TestMCPOAuthTokenHTTP$' ./internal/adapters/http/handlers
+go test -race -count=1 -v -run '^TestMCPOAuthTokenAdmission$' ./internal/adapters/http/middleware
+# Destructive repository fixtures: use ONLY an owned disposable MariaDB database.
+: "${TEST_MARIADB_DSN:?Set an owned disposable MariaDB test database}"
+go test -race -count=1 -v -run '^TestMCPOAuthDecisionContract$' ./internal/adapters/repository
+```
+
+The handler test proves every malformed request is rejected before storage:
+- a query string, or a wrong or repeated content type or charset
+- content encoding, an oversized body or too many parameters
+- a semicolon separator, or a duplicate parameter (also after
+  percent-decoding)
+- client authentication of any kind
+- a missing or empty required field, or an unsupported grant
+
+It also checks the HTTPS and host checks for both direct TLS and a trusted
+proxy, the exact success and error shapes, and that `invalid_grant`, 503
+and 429 come with `Retry-After` only for the rotation budget.
+
+The admission test checks that failures also spend the per-IP budget, and
+that a forwarded header from an untrusted peer cannot move it.
+
+`TokenTransport` runs the whole flow over HTTP on two replicas: authorize,
+consent, exchange and refresh. It requires that a code works once on either
+replica, and that rotation supersedes the old pair. Replaying the spent
+code, or reusing a superseded refresh token, must revoke the grant's newest
+pair. The fourth rotation in a burst gets 429 with `Retry-After` and leaves
+the token current. The MariaDB gate requires this case.
+
+### MCP OAuth discovery metadata (unmounted)
+
+```sh
+go test -race -count=1 -v -run '^TestMCPOAuthDiscoveryHTTP$' ./internal/adapters/http/handlers
+```
+
+The test mounts discovery, authorize and token at the exported paths. It
+compares both metadata documents field for field, with a hostile `Host`,
+`X-Forwarded-Host` and `X-Forwarded-Proto` that must change nothing. It
+then follows the advertised endpoints: S256 and `mcp:read` are accepted,
+and `plain` PKCE, another scope, client authentication and unadvertised
+grants are refused. Advertising `plain` or an extra grant, or taking the
+issuer from the request, fails it.
+
+### MCP OAuth bearer access at `/api/mcp` (not wired in production)
+
+```sh
+go test -race -count=1 -v -run '^TestMCPCredential$' ./internal/adapters/http/middleware
+go test -race -count=1 -v -run '^TestOAuthPrincipalIsReadOnly$' ./internal/adapters/mcp
+# Destructive repository fixtures: use ONLY an owned disposable MariaDB database.
+: "${TEST_MARIADB_DSN:?Set an owned disposable MariaDB test database}"
+go test -race -count=1 -v -run '^TestMCPOAuthBearerContract$' ./internal/adapters/repository
+```
+
+The middleware test checks that without OAuth wired nothing changes, and
+that with it every 401 carries the resource-metadata challenge. A valid
+token sets only the OAuth caller, never the session user or key. A refused
+token gets `invalid_token`, storage failure 503, a second credential 400,
+and a cross-origin browser request 403 without touching storage.
+
+The MCP test compares an admin's OAuth tool list with the same admin's
+full-scope key: the admin tools, extensions and the incident list must be
+missing for OAuth. `phoenix_whoami` must show kind `oauth` with no
+extension grants. A recheck that fails after the tool ran must return 401
+or 503 with none of the tool's answer, and a request claiming two principal
+kinds is refused.
+
+`TestMCPOAuthBearerContract` goes through the production router on two
+replicas with separate database handles. On **each** engine require
+`ReadOnlyTools`, `LiveVisibility` (a withdrawn grant hides the monitor on
+the next call), `FailedRefreshKeepsToken`, `RefreshSupersedes`,
+`ReplayRevokesEverywhere`, `OwnerRevocation`, `SessionAndKeyUnchanged` and
+`InactiveOwner`. The MariaDB gate requires all eight.
+
+### MCP OAuth browser handoff (test router only)
+
+```sh
+go test -race -count=1 -v -run '^Test(MCPOAuthBrowserHandoff|MCPOAuthBrowserDecision|MCPOAuthBrowserHTTP|ExtensionTicketHTTP)$' \
+  ./internal/core/services ./internal/adapters/http/handlers
+```
+
+Require all four named passes. The service tests use independent replicas
+and a controlled clock to check cookie integrity, expiry, changed registration,
+audience, account, session and replacement requests. The HTTP fixture uses
+real Phoenix login and session middleware. Assert the fixed redirect, proxy
+trust boundary, host-only cookie, duplicate/malformed query rejection,
+same-origin review, no private state in the response, and denial after account
+deactivation. Check that malformed or duplicate decision fields, a stale
+review and storage errors cannot release a callback. The extension test
+protects the shared HTTPS check. These checks do not exercise a public
+token endpoint, MCP bearer access or discovery.
+
+The consent page has its own tests:
+
+```sh
+cd web && bun test src/lib/oauth && bun run test:e2e e2e/14-oauth-consent.spec.ts
+```
+
+The unit tests pin the single continuation, the SSO marker's lifetime and
+format, strict review parsing, status mapping (5xx and network failures are
+"unknown", never retried), the callback-prefix check and the exact decision
+body. The browser spec runs against a real server. Its first case proves
+sign-in returns only to `/oauth/consent` and that the server still reports
+the endpoints as not enabled. The others stub just the two consent endpoints.
+They check one exact decision, no resend after an unclear answer, expiry,
+and another tab's account change.
+
 ### TOTP replay protection (#123, migration 090)
 
 The service tests pin reuse across tickets, `LoginWith2FA`, the enrolment code,
@@ -319,6 +601,28 @@ restart-driven incident closure/re-paging: the original incident drained without
 recovery, and a replacement incident sent another DOWN for the same outage.
 A green queue-regression or CI gate does not establish incident continuity
 across a restart-driven evidence drain; #216 addresses that failure below.
+
+### Aggregate claims under snapshot isolation
+
+```bash
+: "${TEST_MARIADB_DSN:?Set a disposable MariaDB test database}"
+go test -race -count=1 ./internal/adapters/repository -run 'TestAggregateClaim'
+```
+
+`TestAggregateClaimSnapshotConflict/mariadb` needs a server that enforces
+`innodb_snapshot_isolation`: the CI and chart image `mariadb:11` (11.8) does,
+11.4 does not, and the test skips there. One due delivery is claimed 300 times
+while eight unpaced writers keep changing the 63 leased deliveries the claim
+never takes; it counts only rows actually changed, since rewriting an equal value
+is not churn. The claim that locked through a full-table scan failed 41–57 of the
+300. Now every claim must succeed, raise the attempt exactly once, and leave the
+leased rows untouched. The other three run on both engines:
+`SkipsInFlight` puts 21 deliveries with live grants ahead of a free one, which
+must still be claimed; `RechecksUnderLock` hands the locked phase a stale choice
+through `ClaimAggregateCandidatesForTest` and expects nothing from it, not even
+an earlier unlisted delivery; `ConcurrentWorkers` starts eight claims at once,
+three times, and each must lease a distinct delivery. The MariaDB gate requires
+all four MariaDB leaves.
 
 `TestOperativeSessionLapse` (#213, #221, #222) runs on both engines: an ACTIVE barrier
 holds through an expired lease, a session the hub released on disconnect,
@@ -1454,8 +1758,16 @@ an explicit downgrade/re-upgrade; stop all writers for either direction.
 The atomic delivery-outbox storage contracts run with:
 
 ~~~bash
-go test -race -count=1 ./internal/adapters/repository/... -run 'DeliveryOutbox|RegionalIncidents|LocalHeartbeat|ProbeRegistryContract'
+go test -race -count=1 ./internal/adapters/repository/... -run 'DeliveryOutbox|DeliveryClaimSnapshotConflict|RegionalIncidents|LocalHeartbeat|ProbeRegistryContract'
 ~~~
+
+`TestDeliveryClaimSnapshotConflict/mariadb` needs a server that enforces
+`innodb_snapshot_isolation`: the CI and chart image `mariadb:11` (11.8) does,
+11.4 does not, and the test skips there. The MariaDB gate requires it. One due
+row is claimed 200 times while four paced writers commit changes to the 63
+leased rows the claim's locking scan must pass. Without the claim's retry, the
+scan fails with Error 1020 within a few rounds. With it, every claim must
+succeed, raise the attempt exactly once, and leave the passed rows untouched.
 
 Set `TEST_MARIADB_DSN` as below to run both engines. Migration 045 adds source
 work without changing legacy alerts or heartbeat partitions. Tests inject failures
@@ -1643,6 +1955,32 @@ Services with the intended egress and ingress rules, and that removing a
 required receiver ingress rule makes only that receiver unavailable. Repeat
 revocation across API pods and roll the pilot off while keeping both direct
 gateways available. Record versions and outcomes, not credentials or payloads.
+
+`scripts/f02-cluster/` automates that deployed acceptance (#385). Run it as
+root on a disposable host only:
+
+```bash
+sudo HELM=$(command -v helm) scripts/f02-cluster/run.sh /var/tmp/f02-work \
+  ../ecs-phoenix-ext ../kafka-phoenix-ext
+```
+
+The harness covers the following:
+
+- **Cluster.** It provisions a throwaway k3s cluster with Calico and a
+  private kubeconfig. It proves policy enforcement with positive and
+  negative controls before deploying.
+- **Deployment.** It installs the chart in modes `all` and `split`, with two
+  API pods and the pinned receiver handlers serving fixtures behind real
+  ClusterIP Services.
+- **Checks.** It runs `acceptance.py` against each mode. The script covers
+  federation, receiver claims, DNS, endpoints and traffic, a per-receiver
+  deny and restore, revocation across replicas (including in-flight), and
+  rollback.
+- **Cleanup.** It removes only what the run created.
+
+The fixtures are synthetic: this exercises the production handlers, not live
+ECS or Kafka backends. See `scripts/f02-cluster/README.md` for the safety
+model, host adjustments and the policy gaps the run reports.
 
 ## 3. Frontend Checks (Svelte)
 
@@ -1971,6 +2309,8 @@ npx playwright test --config=tests/e2e.config.ts --headed
 |---|---|
 | `01-auth.spec.ts` | Login flow, JWT, 2FA challenge |
 | `02-monitor-crud.spec.ts` | Create/edit/delete monitors |
+| `14-oauth-consent.spec.ts` | MCP app consent page: fixed sign-in continuation, not-enabled state on the real server, and (with only the two consent endpoints stubbed) one exact decision, no resend after an unclear answer, expiry and another tab's account change |
+| `15-connected-apps.spec.ts` | Settings "Connected apps": hidden while the backend is disabled (real server), exact-cursor paging, unavailable registrations, one confirmed DELETE per disconnect, no automatic resend |
 
 ### 8.4 Writing New E2E Tests
 

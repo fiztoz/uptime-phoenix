@@ -24,6 +24,7 @@
     SlidersHorizontal,
   } from "@lucide/svelte";
   import UserPermissionEditor from "#lib/components/settings/UserPermissionEditor.svelte";
+  import ConnectedApplications from "#lib/components/settings/ConnectedApplications.svelte";
   import EmptyState from "#lib/components/EmptyState.svelte";
   import Skeleton from "#lib/components/Skeleton.svelte";
   import { confirmAction } from "#lib/stores/confirm.svelte.js";
@@ -144,6 +145,9 @@
   const maxKeyAgeDays = $derived(user?.api_key_max_age_days ?? 90);
   const allowedScopes = $derived(availableKeyScopes(isAdmin, keyCatalog));
 
+  // Set by the section itself: shown only where the backend serves it.
+  let connectedAppsShown = $state(false);
+
   // Anchors for the jump nav. Section ids double as scroll targets.
   const navSections = $derived([
     { id: "profile", label: "Profile" },
@@ -157,6 +161,7 @@
           { id: "proxies", label: "Proxies" },
         ]
       : []),
+    ...(connectedAppsShown ? [{ id: "connected-apps", label: m.connected_apps_title() }] : []),
     ...(canManageKeys ? [{ id: "api-keys", label: isAdmin ? "API Keys" : m.access_my_keys() }] : []),
   ]);
 
@@ -1919,6 +1924,8 @@
     </section>
   {/if}
 
+  <ConnectedApplications onavailable={(shown) => (connectedAppsShown = shown)} />
+
   {#if canManageKeys}
     <!-- API Keys -->
     <section
@@ -2106,7 +2113,12 @@
                 <div class="text-xs text-muted-foreground">
                   {k.scopes?.join(", ") || "read"} · created {new Date(
                     k.created_at,
-                  ).toLocaleDateString()}
+                  ).toLocaleDateString()} ·
+                  <span data-testid="api-key-last-used">
+                    {#if k.last_used_at}<time datetime={k.last_used_at}
+                        >{m.access_key_last_used({ date: new Date(k.last_used_at).toLocaleString() })}</time
+                      >{:else}{m.access_key_no_recorded_use()}{/if}
+                  </span>
                 </div>
               </div>
               {#if isAdmin}
@@ -2115,7 +2127,7 @@
                   {users.find((u) => u.id === k.user_id)?.username ?? (k.user_id == null ? m.access_unknown_owner() : `#${k.user_id}`)}
                 </span>
               {/if}
-              <span class="text-xs text-muted-foreground">
+              <span data-testid="api-key-expiry" class="text-xs text-muted-foreground">
                 <span class="sm:sr-only">{m.access_key_expiry()} · </span>
                 {#if k.expires_at}<time datetime={k.expires_at}>{new Date(k.expires_at).toLocaleString()}</time>
                 {:else}{m.access_no_expiry()}{/if}

@@ -83,6 +83,14 @@ type Config struct {
 	RateLimitRPS   float64 `env:"RATE_LIMIT_RPS" envDefault:"50"`
 	RateLimitBurst int     `env:"RATE_LIMIT_BURST" envDefault:"100"`
 
+	// MCPOAuthEnabled would turn on OAuth for external MCP clients. This
+	// release refuses true: /api/mcp does not accept OAuth access tokens yet.
+	MCPOAuthEnabled bool `env:"MCP_OAUTH_ENABLED" envDefault:"false"`
+	// MCPOAuthClients is a JSON array of pre-registered public clients, each
+	// {"id","name","redirect_uri"}. Validated whenever set, against an https
+	// PUBLIC_URL. See docs/ARCHITECTURE.md (External MCP authorization).
+	MCPOAuthClients string `env:"MCP_OAUTH_CLIENTS" envDefault:""`
+
 	// TrustedProxyCIDRs is a comma-separated, explicit proxy-only allow-list.
 	// Empty ignores forwarding headers; never trust private networks implicitly.
 	TrustedProxyCIDRs string `env:"TRUSTED_PROXY_CIDRS" envDefault:""`
@@ -203,6 +211,9 @@ func LoadConfig() (Config, error) {
 		return Config{}, err
 	}
 	if _, err := parseTrustedProxyCIDRs(cfg.TrustedProxyCIDRs); err != nil {
+		return Config{}, err
+	}
+	if err := validateMCPOAuthConfig(cfg); err != nil {
 		return Config{}, err
 	}
 	if cfg.DBMigrationLockWaitSeconds < 1 || cfg.DBMigrationLockWaitSeconds > maxMigrationLockWaitSeconds {
