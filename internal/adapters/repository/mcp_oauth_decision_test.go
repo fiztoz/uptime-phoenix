@@ -185,6 +185,7 @@ func verifyMCPOAuthDecisions(t *testing.T, engine string) {
 		}
 	})
 	t.Run("BrowserChoice", func(t *testing.T) { verifyBrowserChoice(t, f) })
+	t.Run("TokenTransport", func(t *testing.T) { verifyTokenTransport(t, f) })
 	t.Run("DecisionMigration", func(t *testing.T) {
 		must(t, runEngineMigration(t, f.db, engine, migration, "down"))
 		var count int

@@ -1795,6 +1795,37 @@ than retrying. Never prune individual entries from a live grant. Deleting a
 grant cascades to its history. Upgrade indexes pre-existing refresh digests;
 downgrade revokes rotated grants before discarding their replay history.
 
+**Token endpoint (test router only).** `POST /oauth/token` serves
+pre-registered public clients: `authorization_code` with S256 PKCE, and
+`refresh_token` rotation. It requires HTTPS on the configured host, as the
+browser routes do; otherwise it answers 403 with no body. The body must be
+`application/x-www-form-urlencoded` (an optional `charset=utf-8` only), at
+most 4 KiB and 16 parameters, with no query string and no content encoding.
+Every parameter appears at most once, including after percent-decoding its
+name; unrecognized ones are ignored, as RFC 6749 requires. An empty value
+counts as omitted. Public clients do not authenticate: an `Authorization`
+header, `client_secret` or client assertion is `invalid_request`. The code
+grant requires `code`, `redirect_uri`, `client_id`, `code_verifier` and
+`resource`. Refresh requires `refresh_token`, `client_id` and `resource`,
+and an omitted `scope` keeps the grant's scope.
+
+Success returns exactly `access_token`, `token_type: Bearer` and
+`refresh_token`. `expires_in` is omitted, because access ends at the
+earlier of ten minutes or the grant's deadline, which the response does not
+know; `scope` is omitted because it is always the one requested. Errors are
+RFC 6749 objects with no description: `invalid_request`,
+`unsupported_grant_type`, `invalid_grant` (wrong binding, proof, a spent or
+unknown credential, and replays, which also revoke) or
+`temporarily_unavailable`. A refresh over its rotation budget answers 429
+with `Retry-After`; that token stays current. A storage failure is 503.
+Responses, including the limiter's 429, carry `Cache-Control: no-store`.
+There is no CORS: browser-based clients are out of this profile.
+
+`middleware.MCPOAuthTokenAdmission` admits 30 token requests a minute per
+client IP, as derived by the router's trusted-proxy extractor, before any
+body is read. Every request counts. Redis shares the budget across
+replicas; a Redis failure falls back to a per-replica limit.
+
 `MCPOAuthAccess.Authenticate` accepts only the access credential type. It
 resolves the current digest, issued grant, both unexpired deadlines and
 active owner in one database statement, then validates the stored binding
@@ -1862,10 +1893,10 @@ DELETE. An unclear answer keeps the row and reports the failure; nothing is
 resent automatically. A manual retry is safe, because a repeat returns 404
 and the row is then removed as already disconnected.
 
-Before enabling this flow: reject duplicate token parameters, schedule
-cleanup and limit incoming requests. (The consent page and the Connected
-apps settings section already exist and appear only once the backend
-does.) Wire OAuth
+Before enabling this flow: schedule cleanup, wire configuration, and
+mount the routes with their admission limits. (The token endpoint, the
+consent page and the Connected apps settings section already exist; the
+pages appear only once the backend does.) Wire OAuth
 as a distinct MCP principal, not a session or synthetic API key. In
 particular, a nil key currently implies session-level catalog access.
 Keep resource authorization in `AccessService`; do not infer rights from
