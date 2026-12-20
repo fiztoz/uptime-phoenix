@@ -216,7 +216,7 @@ func UpdateUserWithAccess(ctx context.Context, db *bun.DB, u *domain.User, chang
 			return nil
 		}
 		var old domain.ExtensionLevel
-		err := tx.NewRaw("SELECT level FROM user_extension_access WHERE user_id=? AND extension_id='*'", u.ID).Scan(ctx, &old)
+		err = tx.NewRaw("SELECT level FROM user_extension_access WHERE user_id=? AND extension_id='*'", u.ID).Scan(ctx, &old)
 		if err != nil && !errors.Is(err, sql.ErrNoRows) {
 			return err
 		}
