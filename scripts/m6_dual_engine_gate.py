@@ -256,6 +256,10 @@ REQUIRED |= {
 }
 
 
+# Delivery claims must survive MariaDB 11.6.2+ snapshot isolation: concurrent
+# commits to rows the locking scan passes raise Error 1020 unless retried.
+REQUIRED |= {"TestDeliveryClaimSnapshotConflict/mariadb"}
+
 # The probe watchdog settings API (#120) must hold its auth, validation,
 # revision and no-receipt contract on real MariaDB through the production router.
 REQUIRED |= {"TestProbeWatchdogSettingsAPIContract/mariadb"}
