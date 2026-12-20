@@ -2034,9 +2034,23 @@ tool or service calls it yet, so no credential gains a power from it.
   open decision; WebAuthn ceremony state today lives in one process's
   memory, so a proof flow must bind its challenge here instead.
 
-Verifying the human proof, the single commit that applies a plan, and
-recovery tests are separate P02 slices. Until then a pending plan has no way
-to become `applied`.
+**Approval proof (passkey only, ratified 2026-12-20).** `AutomationApproval`
+is the only way to answer a challenge. `BeginApproval` loads the active
+owner, their pending plan and their passkeys (none means they add a passkey
+first; there is no password, TOTP or login fallback), asks the WebAuthn
+adapter for assertion options with user verification required and stores the
+challenge's digest bound to the plan and session. `VerifyApproval` reads the
+challenge the answer claims, verifies the signature, user-verified flag and
+credential ownership against it on any replica (the adapter rebuilds the
+library's session from a fresh template plus the stored challenge, so no
+ceremony state lives in a process), records the passkey's use and returns
+the binding. It spends nothing: the applying commit must spend that binding
+in the same transaction as its effect, which is what makes a login or
+factor-management assertion useless here (it has no stored approval
+challenge). No route calls the service yet.
+
+The single commit that applies a plan and the recovery tests are separate P02
+slices. Until then a pending plan has no way to become `applied`.
 
 ### Factor-management step-up
 

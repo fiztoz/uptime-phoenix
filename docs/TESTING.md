@@ -295,7 +295,23 @@ another owner, session, plan digest or challenge, and to die with a settled
 or invalidated plan. Nothing calls this storage from a route or tool, so no
 credential gains a power from it.
 
-### MCP OAuth browser decision storage
+### MCP key plan approval with a passkey (P02)
+
+```sh
+go test -race -count=1 -run '^TestWebAuthnProvider_Approval$' ./internal/adapters/auth
+go test -race -count=1 -run '^TestAutomationApproval' ./internal/core/services
+```
+
+The adapter test signs real ES256 assertions with a software passkey. It
+requires approval options to demand user verification and to embed the
+returned challenge, accepts a verified answer, and refuses presence without
+verification, an answer to another challenge, another key's signature and a
+malformed answer. The service tests require the stored challenge to bind the
+plan digest, the session token's digest and the challenge's digest, refuse an
+owner without a passkey, an inactive owner, a settled or expired plan,
+another owner's plan, a missing session, an unconfigured relying party, a
+failed assertion and another user's passkey, and never spend a challenge.
+
 
 Run only on an **owned disposable MariaDB database**: the fixture resets
 tables and exercises down/up migrations.

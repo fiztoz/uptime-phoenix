@@ -3,6 +3,7 @@ package auth
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"fmt"
 
 	"github.com/go-webauthn/webauthn/protocol"
@@ -157,6 +158,66 @@ func (p *WebAuthnProvider) FinishLogin(user ports.WebAuthnUser, session []byte, 
 	cred, err := p.wa.ValidateLogin(newWebAuthnUser(user), sd, parsed)
 	if err != nil {
 		return nil, fmt.Errorf("webauthn: validate login: %w", err)
+	}
+	return libraryCredentialToDomain(user.ID, cred), nil
+}
+
+var _ ports.WebAuthnApprover = (*WebAuthnProvider)(nil)
+
+// BeginApproval starts a plan-approval assertion that requires user
+// verification. Only the challenge leaves this call; the caller stores it.
+func (p *WebAuthnProvider) BeginApproval(user ports.WebAuthnUser) ([]byte, string, error) {
+	options, session, err := p.wa.BeginLogin(newWebAuthnUser(user),
+		webauthn.WithUserVerification(protocol.VerificationRequired))
+	if err != nil {
+		return nil, "", fmt.Errorf("webauthn: begin approval: %w", err)
+	}
+	opts, err := json.Marshal(options)
+	if err != nil {
+		return nil, "", fmt.Errorf("webauthn: marshal approval options: %w", err)
+	}
+	return opts, session.Challenge, nil
+}
+
+// ApprovalChallenge returns the challenge in the response's client data,
+// unverified.
+func (p *WebAuthnProvider) ApprovalChallenge(response []byte) (string, error) {
+	parsed, err := protocol.ParseCredentialRequestResponseBytes(response)
+	if err != nil {
+		return "", fmt.Errorf("webauthn: parse approval response: %w", err)
+	}
+	if parsed.Response.CollectedClientData.Challenge == "" {
+		return "", errors.New("webauthn: approval response has no challenge")
+	}
+	return parsed.Response.CollectedClientData.Challenge, nil
+}
+
+// FinishApproval verifies an approval assertion against the stored challenge.
+// A fresh session template supplies every relying-party field this library
+// version checks; only the challenge comes from storage.
+func (p *WebAuthnProvider) FinishApproval(user ports.WebAuthnUser, challenge string, response []byte) (*domain.WebAuthnCredential, error) {
+	if challenge == "" {
+		return nil, errors.New("webauthn: empty approval challenge")
+	}
+	parsed, err := protocol.ParseCredentialRequestResponseBytes(response)
+	if err != nil {
+		return nil, fmt.Errorf("webauthn: parse approval response: %w", err)
+	}
+	adoptLegacyCredentialFlags(&user, parsed.RawID, parsed.Response.AuthenticatorData.Flags)
+	wu := newWebAuthnUser(user)
+	_, session, err := p.wa.BeginLogin(wu, webauthn.WithUserVerification(protocol.VerificationRequired))
+	if err != nil {
+		return nil, fmt.Errorf("webauthn: approval session: %w", err)
+	}
+	session.Challenge = challenge
+	session.UserVerification = protocol.VerificationRequired
+	// Checked here as well as by the library: approval never accepts mere presence.
+	if parsed.Response.AuthenticatorData.Flags&protocol.FlagUserVerified == 0 {
+		return nil, errors.New("webauthn: approval requires user verification")
+	}
+	cred, err := p.wa.ValidateLogin(wu, *session, parsed)
+	if err != nil {
+		return nil, fmt.Errorf("webauthn: validate approval: %w", err)
 	}
 	return libraryCredentialToDomain(user.ID, cred), nil
 }
