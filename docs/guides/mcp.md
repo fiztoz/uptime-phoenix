@@ -2,7 +2,8 @@
 
 Connect an MCP client to `POST /api/mcp` to read monitor health, recent checks,
 alerts, maintenance and extension discovery. Use a Phoenix API key with the
-`mcp` or `mcp:read` scope. An administrator must enable key creation on
+`mcp` or `mcp:read` scope, or, where an operator has turned it on,
+[sign in with OAuth](#connect-an-mcp-app-with-sign-in-oauth). An administrator must enable key creation on
 delegated accounts. A session bearer token also works. The authenticated
 account’s current permissions apply on every request. Each tool call produces
 an audit log entry with the user ID, key ID, tool name and outcome.
@@ -41,6 +42,74 @@ your personal configuration and revoke it in Phoenix when you remove access.
 
 Use `phoenix_whoami` to check the grants attached to a connection. Extension
 gateway access also needs an appropriate `ext:` scope on an API key.
+
+## Connect an MCP app with sign-in (OAuth)
+
+If your administrator has turned on OAuth and registered your MCP app, you
+can connect it without an API key:
+
+1. Add `https://phoenix.example.com/api/mcp` to the app. It opens Phoenix in
+   your browser.
+2. Sign in if Phoenix asks you to.
+3. Check the request: your account, the app's name and ID, where it sends
+   you back, the resource and the time left. Choose **Allow** or **Deny**.
+
+The app then reads Phoenix as you, read-only (`mcp:read`), with whatever
+monitors you can see at the time of each call. It gets the monitor, health,
+investigation, alert and maintenance tools, but never the administrator,
+incident, extension, regional or federation tools, even if you are an
+administrator. Its access tokens last ten minutes and the connection at
+most 30 days. To cut it off, open **Settings → Connected apps** and choose
+**Disconnect**; the app's next call is refused.
+
+The app must support a pre-registered client ID and a fixed callback
+address. Phoenix has no dynamic client registration, so an app that relies
+on it cannot connect this way; use an API key instead.
+
+### Turn on OAuth (operators)
+
+OAuth is off by default. To turn it on, set:
+
+| Setting | Value |
+| --- | --- |
+| `MCP_OAUTH_ENABLED` | `true` |
+| `MCP_OAUTH_CLIENTS` | A JSON array of up to 64 apps, each with exactly `id`, `name` and `redirect_uri` |
+| `PUBLIC_URL` | Phoenix's `https` origin with no path. It is the issuer, the MCP audience and the only host the OAuth routes answer on. |
+| `TRUSTED_PROXY_CIDRS` | The HTTPS proxy in front of Phoenix, which must send `X-Forwarded-Proto: https`. Phoenix does not terminate TLS, so it refuses to start OAuth without one. |
+
+```sh
+MCP_OAUTH_CLIENTS='[{"id":"desktop-assistant","name":"Desktop Assistant","redirect_uri":"http://127.0.0.1:33418/callback"}]'
+```
+
+Each callback is matched exactly. It must be `https`, or `http` on
+`127.0.0.1` or `[::1]` with a fixed port, with no query or fragment. The
+`name` is what users see on the consent page, so use the app's real name.
+Startup checks the whole configuration and refuses a mistake with a message
+naming it.
+
+With Helm, set `mcpOAuth.enabled` and `mcpOAuth.clients` (`id`, `name`,
+`redirectUri`), plus `config.publicUrl` and `TRUSTED_PROXY_CIDRS` in
+`config.env`. The chart checks the same prerequisites when it renders.
+
+```yaml
+mcpOAuth:
+  enabled: true
+  clients:
+    - id: desktop-assistant
+      name: Desktop Assistant
+      redirectUri: http://127.0.0.1:33418/callback
+```
+
+Each client IP may start 30 authorizations and make 30 token requests a
+minute. With `REDIS_URL` set, all replicas share those budgets.
+`JWT_SECRET` also keys the consent handoff: rotating it cancels consent
+requests in progress (at most ten minutes old), not connections.
+
+To stop all OAuth access, set `MCP_OAUTH_ENABLED=false`. The OAuth routes
+then answer 404 and `/api/mcp` stops accepting the tokens. Connections stay
+stored and work again if you turn OAuth back on before they expire.
+Removing an app from `MCP_OAUTH_CLIENTS` ends its connections, because every
+token is checked against the current registration.
 
 ## Read health changes
 

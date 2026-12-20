@@ -25,8 +25,8 @@ const (
 
 // MCPOAuthTokenHandlers is the token endpoint for pre-registered public MCP
 // clients: authorization_code with S256 PKCE, and refresh_token rotation.
-// NewRouter does not mount it until the whole OAuth runtime ships. Mount it
-// behind middleware.MCPOAuthTokenAdmission, never session or API-key auth.
+// NewRouter mounts it only with the rest of the OAuth runtime, behind
+// middleware.MCPOAuthTokenAdmission, never session or API-key auth.
 type MCPOAuthTokenHandlers struct {
 	codes   *services.MCPOAuthCodes
 	trusted []netip.Prefix
