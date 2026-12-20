@@ -1560,6 +1560,19 @@ func (r *APIKeyRepo) Update(ctx context.Context, ak *domain.APIKey) error {
 	return translateError(err)
 }
 
+// RecordUse stamps an accepted key's last use. The interval condition is in
+// the UPDATE itself, so a concurrent replica's newer stamp is never replaced
+// by an older one, whatever the replicas' clocks say.
+func (r *APIKeyRepo) RecordUse(ctx context.Context, id int64, at time.Time) error {
+	at = at.UTC().Truncate(time.Second)
+	_, err := r.db.NewUpdate().Model((*repository.APIKeyModel)(nil)).
+		Set("last_used_at = ?", at).
+		Where("id = ?", id).
+		Where("(last_used_at IS NULL OR last_used_at <= ?)", at.Add(-domain.APIKeyActivityInterval)).
+		Exec(ctx)
+	return translateError(err)
+}
+
 // DeleteOwned removes a key only while it belongs to the supplied owner.
 func (r *APIKeyRepo) DeleteOwned(ctx context.Context, userID, id int64) error {
 	res, err := r.db.NewDelete().Model((*repository.APIKeyModel)(nil)).Where("id = ? AND user_id = ?", id, userID).Exec(ctx)

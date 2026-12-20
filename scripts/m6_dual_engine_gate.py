@@ -266,6 +266,16 @@ REQUIRED |= {
 }
 
 
+# API key last use must hold on InnoDB TIMESTAMP columns: UTC seconds, the
+# interval re-checked in the UPDATE, and never moved backward.
+REQUIRED |= {
+    f"TestAPIKeyLastUsedContract/mariadb/{case}"
+    for case in (
+        "NeverUsedIsNull", "FirstUse", "WithinInterval", "NeverBackward",
+        "AfterInterval", "MissingKey", "ProductionMiddleware",
+    )
+}
+
 # Delivery claims must survive MariaDB 11.6.2+ snapshot isolation: concurrent
 # commits to rows the locking scan passes raise Error 1020 unless retried.
 REQUIRED |= {"TestDeliveryClaimSnapshotConflict/mariadb"}

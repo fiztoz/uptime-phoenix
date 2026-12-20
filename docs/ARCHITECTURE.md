@@ -1641,7 +1641,13 @@ export const realtime = createWsStore(`${location.protocol === 'https:' ? 'wss' 
    expiry and close at that deadline. They also revalidate periodically and when
    `access.invalidate` reports a user change, so deactivation or deletion closes
    an already-open connection while ordinary grant changes refresh its snapshot.
-6. **API keys:** `GET /metrics` and external API access use API keys (hashed in DB, shown once at creation)
+6. **API keys:** `GET /metrics` and external API access use API keys (hashed in DB, shown once at creation).
+   A request accepted with a key (active, unexpired, active owner, required scope) records
+   `last_used_at`, in UTC whole seconds, at most once per `domain.APIKeyActivityInterval` (one minute).
+   The middleware skips the write when the value it just read is recent; `RecordUse` re-checks the
+   interval in its `UPDATE`, so replicas with skewed clocks never move it backward. A refused request
+   records nothing. The write is bookkeeping: a failure is logged and the authorized request proceeds.
+   Keys used before this was added show no recorded use until their next request.
 
 ### External MCP authorization
 

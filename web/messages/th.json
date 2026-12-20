@@ -1227,6 +1227,8 @@
   "access_key_expiry": "วันหมดอายุ",
   "access_unknown_owner": "ไม่ทราบชื่อ",
   "access_no_expiry": "ไม่มีวันหมดอายุ",
+  "access_key_last_used": "ใช้ล่าสุด {date}",
+  "access_key_no_recorded_use": "ไม่มีการใช้งานที่บันทึกไว้",
   "access_initial_wildcard": "ดูส่วนขยายทั้งหมด",
   "login_consent_title": "เข้าสู่ระบบเพื่อดำเนินการต่อ",
   "login_consent_hint": "มีแอปพลิเคชันขอเชื่อมต่อกับ Phoenix เข้าสู่ระบบเพื่อตรวจสอบคำขอนี้",

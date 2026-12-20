@@ -252,6 +252,26 @@ restore, damaged retained ciphertext, decoder refusal and final DB authorization
 These local regressions do not establish remote-edge compatibility or
 aggregate-delivery runtime acceptance.
 
+### API key last use
+
+```sh
+go test -race -count=1 -v -run '^TestAPIKeyLastUsed$' ./internal/adapters/http/middleware
+# Destructive repository fixtures: use ONLY an owned disposable MariaDB database.
+: "${TEST_MARIADB_DSN:?Set an owned disposable MariaDB test database}"
+go test -race -count=1 -v -run '^TestAPIKeyLastUsedContract$' ./internal/adapters/repository
+```
+
+The middleware test requires that a request refused for scope records
+nothing, an accepted one exactly one write, repeat requests within the
+minute no write at all, and a due request a new one. A failing write must
+not refuse the request. On **each** engine the contract requires
+`NeverUsedIsNull`, `FirstUse` (a sub-second UTC+7 instant stored as its
+UTC second), `WithinInterval`, `NeverBackward` (a ten-minute-slow clock),
+`AfterInterval`, `MissingKey` and `ProductionMiddleware`. Later calls
+alternate zones, as differently configured replicas would. The MariaDB gate
+requires all seven. The scoped-access browser test checks that the
+admin's key list shows the key's last use after an accepted read.
+
 ### MCP OAuth browser decision storage
 
 Run only on an **owned disposable MariaDB database**: the fixture resets

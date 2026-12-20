@@ -2113,7 +2113,12 @@
                 <div class="text-xs text-muted-foreground">
                   {k.scopes?.join(", ") || "read"} · created {new Date(
                     k.created_at,
-                  ).toLocaleDateString()}
+                  ).toLocaleDateString()} ·
+                  <span data-testid="api-key-last-used">
+                    {#if k.last_used_at}<time datetime={k.last_used_at}
+                        >{m.access_key_last_used({ date: new Date(k.last_used_at).toLocaleString() })}</time
+                      >{:else}{m.access_key_no_recorded_use()}{/if}
+                  </span>
                 </div>
               </div>
               {#if isAdmin}
@@ -2122,7 +2127,7 @@
                   {users.find((u) => u.id === k.user_id)?.username ?? (k.user_id == null ? m.access_unknown_owner() : `#${k.user_id}`)}
                 </span>
               {/if}
-              <span class="text-xs text-muted-foreground">
+              <span data-testid="api-key-expiry" class="text-xs text-muted-foreground">
                 <span class="sm:sr-only">{m.access_key_expiry()} · </span>
                 {#if k.expires_at}<time datetime={k.expires_at}>{new Date(k.expires_at).toLocaleString()}</time>
                 {:else}{m.access_no_expiry()}{/if}
