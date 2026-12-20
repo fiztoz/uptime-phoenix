@@ -7,8 +7,11 @@ import (
 	"math"
 	"reflect"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
+
+	"github.com/uptrace/bun"
 
 	"github.com/fiztoz/uptime-phoenix/internal/core/domain"
 	"github.com/fiztoz/uptime-phoenix/internal/core/ports"
@@ -285,6 +288,96 @@ func testOutboxConcurrentClaims(t *testing.T, f probeRegistryFixture) {
 	}
 	if len(seen) != 16 {
 		t.Fatalf("claimed %d of 16 due intents", len(seen))
+	}
+}
+
+// TestDeliveryClaimSnapshotConflict pins the claim against MariaDB's
+// innodb_snapshot_isolation (default ON since 11.6.2). The claim's subqueries
+// open a read view partway through its locking scan, and the scan then raises
+// Error 1020 on any later row another transaction committed after that view.
+// A concurrent FinishDelivery does exactly that to rows the scan must pass.
+func TestDeliveryClaimSnapshotConflict(t *testing.T) {
+	t.Run("mariadb", func(t *testing.T) { testOutboxClaimSnapshotConflict(t, newProbeRegistryFixture(t, "mariadb")) })
+}
+
+func testOutboxClaimSnapshotConflict(t *testing.T, f probeRegistryFixture) {
+	t.Helper()
+	ctx := context.Background()
+	var enforced bool
+	if err := f.db.NewRaw("SELECT @@GLOBAL.innodb_snapshot_isolation").Scan(ctx, &enforced); err != nil || !enforced {
+		t.Skipf("server does not enforce innodb_snapshot_isolation (err=%v), so it cannot raise Error 1020", err)
+	}
+	c := queuedLocalCommit(localMonitor(t, f))
+	c.DeliveryIntents = nil
+	ids := make([]string, 64)
+	for i := range ids {
+		ids[i] = fmt.Sprintf("abcddcba-1234-4567-8901-%012d", i)
+		intent := intentFor(c.Incident, ids[i], c.Heartbeat.Time)
+		intent.NotificationID = int64(i + 1)
+		c.DeliveryIntents = append(c.DeliveryIntents, intent)
+	}
+	if _, err := f.localHeartbeat.CommitLocalHeartbeat(ctx, c); err != nil {
+		t.Fatal(err)
+	}
+	// P (ids[0]) is first in index order and is the only row a claim may take:
+	// its lease is a microsecond long. The other 63 stay leased by someone else,
+	// so every claim of P locks P, opens its read view in the subqueries, then
+	// scans and locks all 63 looking for a second match.
+	store, t0 := outbox(f), c.Heartbeat.Time
+	p, err := store.ClaimDeliveries(ctx, "local", t0, time.Microsecond, 1)
+	if err != nil || len(p) != 1 || p[0].DeliveryID != ids[0] {
+		t.Fatalf("claim P: %v %v", p, err)
+	}
+	held, err := store.ClaimDeliveries(ctx, "local", t0, 15*time.Minute, 63)
+	if err != nil || len(held) != 63 {
+		t.Fatalf("lease the rest: %d %v", len(held), err)
+	}
+	// Paced writers stand in for FinishDelivery: each commits a change to a held
+	// row, at a rate that does not depend on how fast the machine is.
+	const rounds, writers, pause = 200, 4, time.Millisecond
+	stop := make(chan struct{})
+	var commits atomic.Int64
+	var wg sync.WaitGroup
+	for w := range writers {
+		wg.Go(func() {
+			for n := 0; ; n++ {
+				select {
+				case <-stop:
+					return
+				case <-time.After(pause):
+				}
+				id := ids[1+(n*7+w*31)%63]
+				if _, err := f.db.ExecContext(ctx, "UPDATE probe_delivery_intents SET error_code = ? WHERE delivery_id = ?", fmt.Sprintf("w%d-%d", w, n), id); err != nil {
+					t.Error(err)
+					return
+				}
+				commits.Add(1)
+			}
+		})
+	}
+	for i := range rounds {
+		got, err := store.ClaimDeliveries(ctx, "local", t0.Add(time.Duration(i+1)*time.Millisecond), time.Microsecond, 64)
+		if err != nil {
+			close(stop)
+			wg.Wait()
+			t.Fatalf("round %d after %d concurrent commits: %v", i, commits.Load(), err)
+		}
+		// A retried attempt rolled back whole: P's attempt rises exactly once.
+		if len(got) != 1 || got[0].DeliveryID != ids[0] || got[0].Attempt != int64(i+2) {
+			close(stop)
+			wg.Wait()
+			t.Fatalf("round %d claimed %+v", i, got)
+		}
+	}
+	close(stop)
+	wg.Wait()
+	if n := commits.Load(); n < rounds/2 {
+		t.Fatalf("only %d concurrent commits during %d claims: the scan was not contended", n, rounds)
+	}
+	var untouched int
+	if err := f.db.NewRaw("SELECT COUNT(*) FROM probe_delivery_intents WHERE delivery_id IN (?) AND status = ? AND attempt = 1",
+		bun.List(ids[1:]), domain.DeliveryStatusLeased).Scan(ctx, &untouched); err != nil || untouched != 63 {
+		t.Fatalf("held rows changed by claims: %d still leased at attempt 1 (%v)", untouched, err)
 	}
 }
 

@@ -1686,8 +1686,16 @@ an explicit downgrade/re-upgrade; stop all writers for either direction.
 The atomic delivery-outbox storage contracts run with:
 
 ~~~bash
-go test -race -count=1 ./internal/adapters/repository/... -run 'DeliveryOutbox|RegionalIncidents|LocalHeartbeat|ProbeRegistryContract'
+go test -race -count=1 ./internal/adapters/repository/... -run 'DeliveryOutbox|DeliveryClaimSnapshotConflict|RegionalIncidents|LocalHeartbeat|ProbeRegistryContract'
 ~~~
+
+`TestDeliveryClaimSnapshotConflict/mariadb` needs a server that enforces
+`innodb_snapshot_isolation`: the CI and chart image `mariadb:11` (11.8) does,
+11.4 does not, and the test skips there. The MariaDB gate requires it. One due
+row is claimed 200 times while four paced writers commit changes to the 63
+leased rows the claim's locking scan must pass. Without the claim's retry, the
+scan fails with Error 1020 within a few rounds. With it, every claim must
+succeed, raise the attempt exactly once, and leave the passed rows untouched.
 
 Set `TEST_MARIADB_DSN` as below to run both engines. Migration 045 adds source
 work without changing legacy alerts or heartbeat partitions. Tests inject failures

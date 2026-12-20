@@ -229,7 +229,12 @@ due time, creation time, then delivery ID. They reserve at most 100 rows for up
 to 15 minutes, with a fresh opaque token and monotonically increasing attempt.
 SQLite locks the writer before reading; MariaDB uses ordered row locks with
 `SKIP LOCKED` and a scalar assignment lookup to avoid locking a shared assignment
-through a semijoin. Completion checks the token, attempt and lease interval and
+through a semijoin. That lookup is a consistent read, so it opens a read view
+partway through the locking scan. With `innodb_snapshot_isolation` (default ON
+since MariaDB 11.6.2), a row another transaction committed after that view fails
+the scan with Error 1020. No isolation level avoids it: READ COMMITTED's
+statement view and SERIALIZABLE both raise it. A claim is database-only work, so
+it reruns whole, up to four attempts with growing, jittered pauses. Completion checks the token, attempt and lease interval and
 atomically writes the outcome and queue state. Identical completion receipts are
 idempotent; a stale or conflicting receipt fails. Queue times use UTC microseconds
 on both engines. Retrying results require a later due time and a bounded diagnostic
