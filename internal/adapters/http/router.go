@@ -29,7 +29,11 @@ const (
 
 // RouterOptions configures global HTTP middleware (Phase 3 hardening).
 type RouterOptions struct {
-	MCP           echo.HandlerFunc
+	MCP echo.HandlerFunc
+	// MCPOAuth lets /api/mcp accept OAuth access tokens as a distinct read-only
+	// principal. Nil (every release that does not enable OAuth) leaves the
+	// route on session and API-key authentication only.
+	MCPOAuth      *services.MCPOAuthAccess
 	Investigation *services.InvestigationService
 	HealthSummary *services.HealthSummaryService
 	Regions       *services.MonitorRegionsService
@@ -236,7 +240,7 @@ func NewRouter(
 		e.GET("/api/automation/v1/health/summary", handlers.HealthSummary(opts.HealthSummary), readAuth)
 	}
 	if opts.MCP != nil && authSvc != nil {
-		e.POST("/api/mcp", opts.MCP, middleware.SessionOrAPIKey(authSvc, apiKeyRepo, "mcp"))
+		e.POST("/api/mcp", opts.MCP, middleware.MCPCredential(authSvc, apiKeyRepo, opts.MCPOAuth))
 		// The GET wildcard serves the SPA. Keep unsupported MCP methods on
 		// the protocol route with an explicit HTTP response.
 		e.GET("/api/mcp", func(c echo.Context) error {

@@ -451,6 +451,36 @@ and `plain` PKCE, another scope, client authentication and unadvertised
 grants are refused. Advertising `plain` or an extra grant, or taking the
 issuer from the request, fails it.
 
+### MCP OAuth bearer access at `/api/mcp` (not wired in production)
+
+```sh
+go test -race -count=1 -v -run '^TestMCPCredential$' ./internal/adapters/http/middleware
+go test -race -count=1 -v -run '^TestOAuthPrincipalIsReadOnly$' ./internal/adapters/mcp
+# Destructive repository fixtures: use ONLY an owned disposable MariaDB database.
+: "${TEST_MARIADB_DSN:?Set an owned disposable MariaDB test database}"
+go test -race -count=1 -v -run '^TestMCPOAuthBearerContract$' ./internal/adapters/repository
+```
+
+The middleware test checks that without OAuth wired nothing changes, and
+that with it every 401 carries the resource-metadata challenge. A valid
+token sets only the OAuth caller, never the session user or key. A refused
+token gets `invalid_token`, storage failure 503, a second credential 400,
+and a cross-origin browser request 403 without touching storage.
+
+The MCP test compares an admin's OAuth tool list with the same admin's
+full-scope key: the admin tools, extensions and the incident list must be
+missing for OAuth. `phoenix_whoami` must show kind `oauth` with no
+extension grants. A recheck that fails after the tool ran must return 401
+or 503 with none of the tool's answer, and a request claiming two principal
+kinds is refused.
+
+`TestMCPOAuthBearerContract` goes through the production router on two
+replicas with separate database handles. On **each** engine require
+`ReadOnlyTools`, `LiveVisibility` (a withdrawn grant hides the monitor on
+the next call), `FailedRefreshKeepsToken`, `RefreshSupersedes`,
+`ReplayRevokesEverywhere`, `OwnerRevocation`, `SessionAndKeyUnchanged` and
+`InactiveOwner`. The MariaDB gate requires all eight.
+
 ### MCP OAuth browser handoff (test router only)
 
 ```sh

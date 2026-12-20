@@ -28,6 +28,14 @@ func NewMCPOAuthAccess(policy *MCPOAuthPolicy, store ports.MCPOAuthAccessStore) 
 	return &MCPOAuthAccess{policy: policy, store: store}
 }
 
+// IsMCPOAuthAccessToken reports whether a bearer value claims to be an MCP
+// OAuth access token, so a resource server can route it to Authenticate rather
+// than to session or API-key verification. It does not validate the token.
+func IsMCPOAuthAccessToken(value string) bool { return strings.HasPrefix(value, mcpAccessPrefix) }
+
+// Resource is the one MCP audience every grant is bound to.
+func (s *MCPOAuthAccess) Resource() string { return s.policy.Resource() }
+
 // Authenticate resolves the current owner and binding. Call the returned check
 // before releasing evidence: a concurrent refresh can supersede the token
 // without changing the owner or grant ID. The closure retains only the digest

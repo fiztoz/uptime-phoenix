@@ -1858,6 +1858,40 @@ identity contains only user ID, grant ID, client ID and scope. For each
 MCP request, authenticate anew and invoke the returned check before
 releasing evidence. Checking only the grant ID would miss rotation.
 
+**Bearer access at `/api/mcp` (not wired in production).** With
+`RouterOptions.MCPOAuth` set, `middleware.MCPCredential` sends an
+`Authorization: Bearer mcpa_…` request to `MCPOAuthAccess.Authenticate` and
+nowhere else: such a value is never tried as a session token or API key.
+It must be the request's only credential, or the answer is 400
+`invalid_request`. A browser request that `http.CrossOriginProtection`
+rejects gets 403 before authentication, so it never counts as use. A
+refused token gets 401 `invalid_token`; a storage failure gets 503. The
+caller is stored under `handlers.ContextMCPOAuthKey` as an
+`MCPOAuthCaller`; `ContextUserIDKey` and `ContextAPIKeyKey` stay unset,
+and the MCP handler refuses a request that carries both kinds. Every 401
+from `/api/mcp`, session and key failures included, carries
+`WWW-Authenticate: Bearer resource_metadata="<origin>/.well-known/oauth-protected-resource/api/mcp", scope="mcp:read"`.
+With `MCPOAuth` nil the route is exactly `SessionOrAPIKey(…, "mcp")`.
+
+The OAuth principal is a third kind beside session and API key, not a
+session with a missing key. It gets the read tools that resolve visibility
+through `AccessService` on each call: monitors, health, investigation,
+alerts and maintenance. An admin owner therefore reads everything they can
+see, the same as in the UI. It never gets the admin tools, the admin-only
+incident list, the extension catalog or gateway levels, or the regional and
+federation tools, which also need an API key. This is how the consent
+page's "can't use your administrator privileges" is kept: by tool set,
+since `AccessService` has no separate read-only admin view. `phoenix_whoami`
+reports kind `oauth`, the `client_id` and the granted scope, with empty
+extension maps. Each tool call's audit line adds `grant_id` and
+`client_id`.
+
+The SDK runs in stateless JSON mode, so each request produces one complete
+body. For an OAuth request the handler holds that body, runs the caller's
+recheck, and releases it only if the token is still current: a refresh or
+revocation during the call gets 401 `invalid_token` instead of the answer.
+A failed recheck that is not a refusal gets 503 and nothing else.
+
 **Connected Applications (test router only).** A Phoenix session can list
 its own issued, unrevoked grants before their absolute expiry with
 `GET /api/auth/connected-applications`. This includes grants whose access
@@ -1941,11 +1975,10 @@ installations run no OAuth worker at all.
 Before enabling this flow: mount the routes with their admission limits,
 publish discovery and lift the `MCP_OAUTH_ENABLED` refusal. (The token endpoint, the
 consent page and the Connected apps settings section already exist; the
-pages appear only once the backend does.) Wire OAuth
-as a distinct MCP principal, not a session or synthetic API key. In
-particular, a nil key currently implies session-level catalog access.
-Keep resource authorization in `AccessService`; do not infer rights from
-the owner's login or carry cached owner privileges across calls.
+pages appear only once the backend does.) Set
+`RouterOptions.MCPOAuth` in `run.go` so `/api/mcp` accepts the tokens it
+issues. Keep resource authorization in `AccessService`; do not infer rights
+from the owner's login or carry cached owner privileges across calls.
 Login and app consent are not approval for a sensitive operation.
 
 References: [MCP authorization (2025-11-25)](https://modelcontextprotocol.io/specification/2025-11-25/basic/authorization),
