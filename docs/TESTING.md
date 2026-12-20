@@ -437,6 +437,20 @@ code, or reusing a superseded refresh token, must revoke the grant's newest
 pair. The fourth rotation in a burst gets 429 with `Retry-After` and leaves
 the token current. The MariaDB gate requires this case.
 
+### MCP OAuth discovery metadata (unmounted)
+
+```sh
+go test -race -count=1 -v -run '^TestMCPOAuthDiscoveryHTTP$' ./internal/adapters/http/handlers
+```
+
+The test mounts discovery, authorize and token at the exported paths. It
+compares both metadata documents field for field, with a hostile `Host`,
+`X-Forwarded-Host` and `X-Forwarded-Proto` that must change nothing. It
+then follows the advertised endpoints: S256 and `mcp:read` are accepted,
+and `plain` PKCE, another scope, client authentication and unadvertised
+grants are refused. Advertising `plain` or an extra grant, or taking the
+issuer from the request, fails it.
+
 ### MCP OAuth browser handoff (test router only)
 
 ```sh
