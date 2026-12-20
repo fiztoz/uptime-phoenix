@@ -141,13 +141,26 @@ This is a build-time flag, not a server environment toggle. The pilot targets th
 no browser extension, agent or external model is installed by Phoenix.
 
 On a secure, top-level, authenticated monitor detail page with a same-origin API
-and browser support, enable **Browser assistant access** to register
-`phoenix_investigate_current_monitor`. It takes no arguments. The browser assistant
-can receive the current monitor ID, default evidence window, statuses, timings
-and coverage gaps. Enable it only if you intend to share those details. It uses
-normal session authorization, not an API key. Disable it, navigate away or sign
-out to withdraw access. Withdrawal cannot recall data already shared. Other
-browsers keep the normal dashboard without an opt-in control.
+and browser support, **Browser assistant access** shows **Turn on…**. Phoenix asks
+once per sign-in: a confirmation explains what an assistant can read, and after
+you allow it, every monitor detail page you open in this browser registers
+`phoenix_investigate_current_monitor` for that monitor only. The tool takes no
+arguments. The browser assistant can receive the current monitor ID, default
+evidence window, statuses, timings and coverage gaps. Allow it only if you intend
+to share those details. It uses normal session authorization, not an API key.
+
+The choice is kept only in this browser and bound to the current sign-in: other
+tabs of the same sign-in share it, while signing out, signing in again or another
+account signing in starts with it off. No server setting can turn it on. **Turn
+off** withdraws it in every tab. Leaving a monitor page withdraws that page's
+tool and cancels its outstanding reads; the next monitor page registers its own.
+Withdrawal cannot recall data already shared. Browsers without WebMCP keep the
+normal dashboard without the control.
+
+Chrome 159 exposes the API behind `chrome://flags/#enable-webmcp-testing` ("WebMCP
+for testing"), off by default. Chrome does not cancel a tool call that is already
+running when the tool is withdrawn, so Phoenix aborts its own reads and returns
+`unavailable` instead of a stale result.
 
 This pilot has no write or confirmation tool. Federation and admin operations
 are separate remote MCP features and are not available through the browser pilot.
