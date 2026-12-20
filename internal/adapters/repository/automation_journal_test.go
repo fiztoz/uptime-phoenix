@@ -2,6 +2,8 @@ package repository_test
 
 import (
 	"crypto/rand"
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"testing"
 	"time"
@@ -21,7 +23,8 @@ func TestAutomationJournalContract(t *testing.T) {
 			for _, name := range []string{
 				"EnrollmentInvariants", "PrepareAndReplay", "PrepareNeedsLiveEnrollment",
 				"PrivilegeChangeEndsAutomation", "CancelExpireAndPrune", "ConcurrentPrepare",
-				"RevokeEnrollment", "JournalMigration",
+				"RevokeEnrollment", "ChallengeLifecycle", "ChallengeBindings", "ConcurrentConsume",
+				"JournalMigration",
 			} {
 				t.Run(name, func(t *testing.T) { verifyAutomationJournal(t, f, name) })
 			}
@@ -106,6 +109,16 @@ func verifyAutomationJournal(t *testing.T, f totpReplayFixture, scenario string)
 			OwnerPrivilegeRevision: u.PrivilegeRevision, Origin: domain.TransportMCP,
 			Action: domain.ActionMonitorUpdate, SchemaVersion: domain.AutomationSchemaVersion,
 			RequestID: request, Target: domain.AutomationTarget{MonitorID: 42}, Command: `{"interval":60}`,
+		}
+	}
+	digestOf := func(raw string) string {
+		sum := sha256.Sum256([]byte(raw))
+		return hex.EncodeToString(sum[:])
+	}
+	challenge := func(op domain.AutomationOperation, owner int64) domain.AutomationChallenge {
+		return domain.AutomationChallenge{
+			OwnerID: owner, OperationID: op.OperationID, OperationDigest: op.Digest,
+			SessionDigest: digestOf("session-" + op.OperationID), ChallengeDigest: digestOf(rand.Text()),
 		}
 	}
 	state := func(t *testing.T, operationID string) string {
@@ -447,18 +460,133 @@ func verifyAutomationJournal(t *testing.T, f totpReplayFixture, scenario string)
 		_, _, err = b.Prepare(ctx, intent(u, e, "req-2"))
 		refused(t, err, ports.ErrNotFound)
 
+	case "ChallengeLifecycle":
+		u, e := enrolled(t)
+		op, _, err := a.Prepare(ctx, intent(u, e, "approve-1"))
+		must(t, err)
+		c := challenge(op, u.ID)
+		issued, err := a.IssueChallenge(ctx, c)
+		must(t, err)
+		if issued.ExpiresAt.Unix() > now(t)+60 || issued.ExpiresAt.After(op.ExpiresAt) {
+			t.Fatal("challenge outlives 60 seconds or its plan")
+		}
+		// Spending is single use and changes nothing about the plan.
+		must(t, b.ConsumeChallenge(ctx, c))
+		refused(t, a.ConsumeChallenge(ctx, c), ports.ErrNotFound)
+		if state(t, op.OperationID) != string(domain.OperationPending) {
+			t.Fatal("spending a challenge changed the plan")
+		}
+		// A new ceremony supersedes an unspent challenge.
+		first, second := challenge(op, u.ID), challenge(op, u.ID)
+		_, err = a.IssueChallenge(ctx, first)
+		must(t, err)
+		_, err = b.IssueChallenge(ctx, second)
+		must(t, err)
+		refused(t, a.ConsumeChallenge(ctx, first), ports.ErrNotFound)
+		must(t, a.ConsumeChallenge(ctx, second))
+		// An expired challenge cannot be spent and is swept.
+		late := challenge(op, u.ID)
+		_, err = a.IssueChallenge(ctx, late)
+		must(t, err)
+		exec(t, "UPDATE automation_challenges SET created_at=?, expires_at=? WHERE challenge_digest=?", now(t)-10, now(t), late.ChallengeDigest)
+		refused(t, b.ConsumeChallenge(ctx, late), ports.ErrNotFound)
+		_, _, err = a.Sweep(ctx)
+		must(t, err)
+		if read(t, "SELECT COUNT(*) FROM automation_challenges WHERE challenge_digest=?", late.ChallengeDigest) != 0 {
+			t.Fatal("sweep kept an expired challenge")
+		}
+		// A settled plan takes no new challenge and spends no old one.
+		live := challenge(op, u.ID)
+		_, err = a.IssueChallenge(ctx, live)
+		must(t, err)
+		must(t, a.Cancel(ctx, u.ID, op.OperationID))
+		_, err = a.IssueChallenge(ctx, challenge(op, u.ID))
+		refused(t, err, ports.ErrConflict)
+		refused(t, a.ConsumeChallenge(ctx, live), ports.ErrNotFound)
+		// So does a plan invalidated by a capability change.
+		next, _, err := a.Prepare(ctx, intent(u, e, "approve-2"))
+		must(t, err)
+		pending := challenge(next, u.ID)
+		_, err = a.IssueChallenge(ctx, pending)
+		must(t, err)
+		changed, err := users.GetByID(ctx, u.ID)
+		must(t, err)
+		changed.CanCreateGroups = true
+		must(t, users.Update(ctx, changed))
+		refused(t, b.ConsumeChallenge(ctx, pending), ports.ErrNotFound)
+
+	case "ChallengeBindings":
+		u, e := enrolled(t)
+		op, _, err := a.Prepare(ctx, intent(u, e, "bind-1"))
+		must(t, err)
+		other := admin(t)
+		_, err = a.IssueChallenge(ctx, challenge(op, other.ID))
+		refused(t, err, ports.ErrNotFound)
+		wrongDigest := challenge(op, u.ID)
+		wrongDigest.OperationDigest = digestOf(rand.Text())
+		_, err = a.IssueChallenge(ctx, wrongDigest)
+		refused(t, err, ports.ErrNotFound)
+		c := challenge(op, u.ID)
+		_, err = a.IssueChallenge(ctx, c)
+		must(t, err)
+		for name, mutate := range map[string]func(*domain.AutomationChallenge){
+			"another session":   func(x *domain.AutomationChallenge) { x.SessionDigest = digestOf(rand.Text()) },
+			"another challenge": func(x *domain.AutomationChallenge) { x.ChallengeDigest = digestOf(rand.Text()) },
+			"another digest":    func(x *domain.AutomationChallenge) { x.OperationDigest = digestOf(rand.Text()) },
+			"another owner":     func(x *domain.AutomationChallenge) { x.OwnerID = other.ID },
+			"malformed":         func(x *domain.AutomationChallenge) { x.SessionDigest = "nope" },
+		} {
+			x := c
+			mutate(&x)
+			if err := b.ConsumeChallenge(ctx, x); !errors.Is(err, ports.ErrNotFound) {
+				t.Fatalf("%s: expected refusal, got %v", name, err)
+			}
+		}
+		if read(t, "SELECT COUNT(*) FROM automation_challenges WHERE challenge_digest=? AND spent_at IS NULL", c.ChallengeDigest) != 1 {
+			t.Fatal("a refused attempt spent the challenge")
+		}
+		must(t, a.ConsumeChallenge(ctx, c))
+
+	case "ConcurrentConsume":
+		u, e := enrolled(t)
+		op, _, err := a.Prepare(ctx, intent(u, e, "race-consume"))
+		must(t, err)
+		for round := range 5 {
+			c := challenge(op, u.ID)
+			_, err := a.IssueChallenge(ctx, c)
+			must(t, err)
+			start := make(chan struct{})
+			out := make(chan error, 2)
+			for _, s := range []*repository.AutomationStore{a, b} {
+				go func() { <-start; out <- s.ConsumeChallenge(ctx, c) }()
+			}
+			close(start)
+			x, y := <-out, <-out
+			if (x == nil) == (y == nil) {
+				t.Fatalf("round %d: expected exactly one spend, got %v and %v", round, x, y)
+			}
+			for _, err := range []error{x, y} {
+				if err != nil && !errors.Is(err, ports.ErrNotFound) {
+					t.Fatalf("round %d: unexpected error %v", round, err)
+				}
+			}
+		}
+
 	case "JournalMigration":
-		name := "108_automation_journal"
+		journal, challenges := "108_automation_journal", "109_automation_challenges"
 		if f.engine == "mariadb" {
-			name = "107_automation_journal"
+			journal, challenges = "107_automation_journal", "108_automation_challenges"
 		}
 		u := admin(t)
 		// Down then up: the tables and the revision column come back empty.
-		must(t, runEngineMigration(t, f.db, f.engine, name, "down"))
-		must(t, runEngineMigration(t, f.db, f.engine, name, "up"))
+		must(t, runEngineMigration(t, f.db, f.engine, challenges, "down"))
+		must(t, runEngineMigration(t, f.db, f.engine, journal, "down"))
+		must(t, runEngineMigration(t, f.db, f.engine, journal, "up"))
+		must(t, runEngineMigration(t, f.db, f.engine, challenges, "up"))
 		if read(t, "SELECT privilege_revision FROM users WHERE id=?", u.ID) != 0 ||
 			read(t, "SELECT COUNT(*) FROM automation_enrollments") != 0 ||
-			read(t, "SELECT COUNT(*) FROM automation_operations") != 0 {
+			read(t, "SELECT COUNT(*) FROM automation_operations") != 0 ||
+			read(t, "SELECT COUNT(*) FROM automation_challenges") != 0 {
 			t.Fatal("migration did not restore empty automation storage")
 		}
 		_, e := enrolled(t)

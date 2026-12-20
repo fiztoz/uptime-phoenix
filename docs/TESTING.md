@@ -287,9 +287,13 @@ digests (every binding changes them; the request ID and state do not) and
 `User` without a decision. On **each** engine the contract requires
 `EnrollmentInvariants`, `PrepareAndReplay`, `PrepareNeedsLiveEnrollment`,
 `PrivilegeChangeEndsAutomation`, `CancelExpireAndPrune`, `ConcurrentPrepare`,
-`RevokeEnrollment` and `JournalMigration`; the MariaDB gate requires all
-eight. Nothing calls this storage from a route or tool, so no credential
-gains a power from it.
+`RevokeEnrollment`, `ChallengeLifecycle`, `ChallengeBindings`,
+`ConcurrentConsume` and `JournalMigration`; the MariaDB gate requires all
+eleven. The challenge cases require a challenge to last at most 60 seconds
+and never past its plan, to be spent once across replicas, to be refused for
+another owner, session, plan digest or challenge, and to die with a settled
+or invalidated plan. Nothing calls this storage from a route or tool, so no
+credential gains a power from it.
 
 ### MCP OAuth browser decision storage
 

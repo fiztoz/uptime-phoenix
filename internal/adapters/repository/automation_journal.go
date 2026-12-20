@@ -31,6 +31,7 @@ type AutomationStore struct {
 var (
 	_ ports.AutomationEnrollmentStore = (*AutomationStore)(nil)
 	_ ports.AutomationJournal         = (*AutomationStore)(nil)
+	_ ports.AutomationChallengeStore  = (*AutomationStore)(nil)
 )
 
 // NewAutomationStore uses the database UTC epoch clock across all replicas.
@@ -503,6 +504,10 @@ func (s *AutomationStore) Sweep(ctx context.Context) (expired, pruned int64, err
 	if expired, err = res.RowsAffected(); err != nil {
 		return 0, 0, err
 	}
+	// Expired challenges can never be spent; settled plans take theirs along.
+	if _, err := s.db.ExecContext(ctx, `DELETE FROM automation_challenges WHERE expires_at <= `+s.clock); err != nil {
+		return expired, 0, err
+	}
 	res, err = s.db.ExecContext(ctx, `DELETE FROM automation_operations
 		WHERE replay_until <= `+s.clock+` AND state <> 'pending_confirmation'`)
 	if err != nil {
@@ -510,4 +515,108 @@ func (s *AutomationStore) Sweep(ctx context.Context) (expired, pruned int64, err
 	}
 	pruned, err = res.RowsAffected()
 	return expired, pruned, err
+}
+
+// pendingPlanRow returns the row ID and plan expiry of the owner's plan when
+// it is pending, unexpired and still carries digest. A settled or expired plan
+// is ErrConflict; a missing plan, another owner's plan or another digest is
+// ErrNotFound. The caller holds the owner lock.
+func pendingPlanRow(ctx context.Context, tx bun.Tx, now, ownerID int64, operationID, digest string) (int64, int64, error) {
+	var id, expires int64
+	var state, stored string
+	err := tx.NewRaw(`SELECT id, state, expires_at, digest FROM automation_operations
+		WHERE operation_id=? AND owner_id=?`, operationID, ownerID).Scan(ctx, &id, &state, &expires, &stored)
+	if errors.Is(err, sql.ErrNoRows) {
+		return 0, 0, ports.ErrNotFound
+	}
+	if err != nil {
+		return 0, 0, err
+	}
+	if stored != digest {
+		return 0, 0, ports.ErrNotFound
+	}
+	if state != string(domain.OperationPending) || expires <= now {
+		return 0, 0, ports.ErrConflict
+	}
+	return id, expires, nil
+}
+
+// IssueChallenge binds a fresh challenge to a pending plan and one session.
+func (s *AutomationStore) IssueChallenge(ctx context.Context, c domain.AutomationChallenge) (domain.AutomationChallenge, error) {
+	if err := domain.ValidateAutomationChallenge(c); err != nil {
+		return domain.AutomationChallenge{}, err
+	}
+	err := s.db.RunInTx(ctx, nil, func(ctx context.Context, tx bun.Tx) error {
+		if _, err := lockAutomationOwner(ctx, tx, c.OwnerID); err != nil {
+			return err
+		}
+		now, err := s.now(ctx, tx)
+		if err != nil {
+			return err
+		}
+		row, planExpires, err := pendingPlanRow(ctx, tx, now, c.OwnerID, c.OperationID, c.OperationDigest)
+		if err != nil {
+			return err
+		}
+		// One live challenge per plan: a new ceremony supersedes the old one.
+		if _, err := tx.ExecContext(ctx, `DELETE FROM automation_challenges
+			WHERE operation_row_id=? AND spent_at IS NULL`, row); err != nil {
+			return err
+		}
+		expires := min(now+int64(domain.AutomationChallengeLifetime/time.Second), planExpires)
+		if _, err := tx.ExecContext(ctx, `INSERT INTO automation_challenges
+			(operation_row_id, owner_id, challenge_digest, operation_digest, session_digest, created_at, expires_at)
+			VALUES (?, ?, ?, ?, ?, ?, ?)`,
+			row, c.OwnerID, c.ChallengeDigest, c.OperationDigest, c.SessionDigest, now, expires); err != nil {
+			return err
+		}
+		c.ExpiresAt = time.Unix(expires, 0).UTC()
+		return nil
+	})
+	if err != nil {
+		return domain.AutomationChallenge{}, err
+	}
+	return c, nil
+}
+
+// ConsumeChallenge spends the matching challenge once.
+func (s *AutomationStore) ConsumeChallenge(ctx context.Context, c domain.AutomationChallenge) error {
+	if err := domain.ValidateAutomationChallenge(c); err != nil {
+		return ports.ErrNotFound
+	}
+	return s.db.RunInTx(ctx, nil, func(ctx context.Context, tx bun.Tx) error {
+		if _, err := lockAutomationOwner(ctx, tx, c.OwnerID); err != nil {
+			return err
+		}
+		return consumeAutomationChallenge(ctx, tx, s.clock, c)
+	})
+}
+
+// consumeAutomationChallenge spends the challenge inside the caller's
+// transaction, so the later applying commit can spend it in the same commit
+// as its effect. The caller holds the owner lock.
+func consumeAutomationChallenge(ctx context.Context, tx bun.Tx, clock string, c domain.AutomationChallenge) error {
+	var now int64
+	if err := tx.NewRaw("SELECT "+clock).Scan(ctx, &now); err != nil {
+		return err
+	}
+	row, _, err := pendingPlanRow(ctx, tx, now, c.OwnerID, c.OperationID, c.OperationDigest)
+	if err != nil {
+		return ports.ErrNotFound
+	}
+	res, err := tx.ExecContext(ctx, `UPDATE automation_challenges SET spent_at=?
+		WHERE challenge_digest=? AND operation_row_id=? AND owner_id=? AND operation_digest=?
+		AND session_digest=? AND spent_at IS NULL AND expires_at > ?`,
+		now, c.ChallengeDigest, row, c.OwnerID, c.OperationDigest, c.SessionDigest, now)
+	if err != nil {
+		return err
+	}
+	n, err := res.RowsAffected()
+	if err != nil {
+		return err
+	}
+	if n != 1 {
+		return ports.ErrNotFound
+	}
+	return nil
 }

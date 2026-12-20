@@ -226,7 +226,8 @@ REQUIRED |= {
     for case in (
         "EnrollmentInvariants", "PrepareAndReplay", "PrepareNeedsLiveEnrollment",
         "PrivilegeChangeEndsAutomation", "CancelExpireAndPrune", "ConcurrentPrepare",
-        "RevokeEnrollment", "JournalMigration",
+        "RevokeEnrollment", "ChallengeLifecycle", "ChallengeBindings",
+        "ConcurrentConsume", "JournalMigration",
     )
 }
 

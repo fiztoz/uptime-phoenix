@@ -41,3 +41,18 @@ type AutomationJournal interface {
 	// the replay retention.
 	Sweep(ctx context.Context) (expired, pruned int64, err error)
 }
+
+// AutomationChallengeStore keeps the single-use challenges a human proof must
+// answer before a plan is applied. It stores digests only and decides nothing
+// about which proof is acceptable.
+type AutomationChallengeStore interface {
+	// IssueChallenge binds a new challenge to the owner's pending, unexpired
+	// plan and session, replacing any unspent challenge for that plan. It sets
+	// ExpiresAt to at most 60 seconds of database time, never past the plan.
+	// A settled plan is ErrConflict; anyone else's plan is ErrNotFound.
+	IssueChallenge(ctx context.Context, c domain.AutomationChallenge) (domain.AutomationChallenge, error)
+	// ConsumeChallenge spends the matching challenge once, across replicas,
+	// while its plan is still pending and unexpired. Any mismatch or reuse is
+	// ErrNotFound and spends nothing. Spending applies nothing by itself.
+	ConsumeChallenge(ctx context.Context, c domain.AutomationChallenge) error
+}

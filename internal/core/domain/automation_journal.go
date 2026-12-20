@@ -204,3 +204,47 @@ func AutomationOperationDigest(op AutomationOperation) string {
 	w.num(op.ExpiresAt.Unix())
 	return w.sum()
 }
+
+// AutomationChallengeLifetime bounds how long a human has to answer one
+// approval challenge. It never outlasts the plan it belongs to.
+const AutomationChallengeLifetime = 60 * time.Second
+
+// AutomationChallenge is one single-use challenge that a human proof must
+// answer before a plan can be applied. It binds the plan (whose digest
+// already covers the action, owner, original key and its revisions and the
+// plan's expiry) to one signed-in session. Only digests are stored: never the
+// challenge itself, the session token or any assertion. Which proofs may
+// answer it is decided separately (decision log: human verification).
+type AutomationChallenge struct {
+	OwnerID     int64
+	OperationID string
+	// OperationDigest must equal the stored plan's Digest.
+	OperationDigest string
+	// SessionDigest is the SHA-256 of the signed-in session's token.
+	SessionDigest string
+	// ChallengeDigest is the SHA-256 of the random challenge sent to the browser.
+	ChallengeDigest string
+	ExpiresAt       time.Time
+}
+
+// ValidAutomationDigest reports whether d is a lowercase hex SHA-256 digest.
+func ValidAutomationDigest(d string) bool {
+	if len(d) != 2*sha256.Size {
+		return false
+	}
+	for i := 0; i < len(d); i++ {
+		if (d[i] < '0' || d[i] > '9') && (d[i] < 'a' || d[i] > 'f') {
+			return false
+		}
+	}
+	return true
+}
+
+// ValidateAutomationChallenge checks the bindings a caller supplies.
+func ValidateAutomationChallenge(c AutomationChallenge) error {
+	if c.OwnerID <= 0 || !ValidOperationID(c.OperationID) || !ValidAutomationDigest(c.OperationDigest) ||
+		!ValidAutomationDigest(c.SessionDigest) || !ValidAutomationDigest(c.ChallengeDigest) {
+		return validation("challenge needs an owner, plan, plan digest, session and challenge digest")
+	}
+	return nil
+}

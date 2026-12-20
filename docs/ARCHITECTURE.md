@@ -2022,9 +2022,21 @@ tool or service calls it yet, so no credential gains a power from it.
   Key and enrollment IDs have no foreign keys, so a plan's record outlives
   a deleted key until then. No proof, session or secret is stored.
 
-Confirmation with operation-bound passkey proof, the single commit that
-applies a plan, and recovery tests are separate P02 slices. Until then a
-pending plan has no way to become `applied`.
+- `automation_challenges` (MariaDB 108, SQLite 109) holds single-use
+  approval challenges. Each binds one pending plan by its digest (which
+  covers action, owner, original key and revisions and expiry) to one
+  signed-in session by the SHA-256 of its token, and lasts at most 60
+  seconds, never past the plan. Issuing a new one replaces an unspent one.
+  Spending is a conditional update under the owner lock, so exactly one
+  replica wins; `consumeAutomationChallenge` also runs inside a caller's
+  transaction so the applying commit can spend it with its effect. Only
+  digests are stored. Which human proof may answer a challenge is still an
+  open decision; WebAuthn ceremony state today lives in one process's
+  memory, so a proof flow must bind its challenge here instead.
+
+Verifying the human proof, the single commit that applies a plan, and
+recovery tests are separate P02 slices. Until then a pending plan has no way
+to become `applied`.
 
 ### Factor-management step-up
 

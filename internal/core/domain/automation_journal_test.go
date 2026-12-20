@@ -171,3 +171,27 @@ func TestPilotPolicyUsesEnrollmentCeiling(t *testing.T) {
 		t.Fatal("plan lifetime or replay retention drifted from the plan")
 	}
 }
+
+func TestValidateAutomationChallenge(t *testing.T) {
+	d := strings.Repeat("ab", 32)
+	valid := AutomationChallenge{OwnerID: 1, OperationID: "op_ABCDEFGHIJKLMNOPQRSTUVWXYZ", OperationDigest: d, SessionDigest: d, ChallengeDigest: d}
+	if err := ValidateAutomationChallenge(valid); err != nil {
+		t.Fatal(err)
+	}
+	for name, mutate := range map[string]func(*AutomationChallenge){
+		"owner":           func(c *AutomationChallenge) { c.OwnerID = 0 },
+		"operation":       func(c *AutomationChallenge) { c.OperationID = "op_1" },
+		"plan digest":     func(c *AutomationChallenge) { c.OperationDigest = strings.ToUpper(d) },
+		"session digest":  func(c *AutomationChallenge) { c.SessionDigest = d[:62] },
+		"challenge empty": func(c *AutomationChallenge) { c.ChallengeDigest = "" },
+	} {
+		c := valid
+		mutate(&c)
+		if err := ValidateAutomationChallenge(c); !errors.Is(err, ErrValidation) {
+			t.Errorf("%s: expected validation error, got %v", name, err)
+		}
+	}
+	if AutomationChallengeLifetime != time.Minute {
+		t.Fatal("challenge lifetime drifted from the plan's 60 seconds")
+	}
+}
