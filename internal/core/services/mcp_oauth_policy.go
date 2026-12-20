@@ -29,6 +29,9 @@ type MCPOAuthClient struct {
 	ID, Name, RedirectURI string
 }
 
+// MCPOAuthScope is the only scope this profile grants, even to administrators.
+const MCPOAuthScope = "mcp:read"
+
 // MCPOAuthPolicy snapshots the trusted registrations and the one MCP audience.
 type MCPOAuthPolicy struct {
 	resource string
@@ -62,6 +65,12 @@ func NewMCPOAuthPolicy(publicOrigin string, clients []MCPOAuthClient) (*MCPOAuth
 func (p *MCPOAuthPolicy) origin() string {
 	return strings.TrimSuffix(p.resource, "/api/mcp")
 }
+
+// Origin returns the issuer: the configured public origin, never a request's.
+func (p *MCPOAuthPolicy) Origin() string { return p.origin() }
+
+// Resource returns the one MCP audience every grant is bound to.
+func (p *MCPOAuthPolicy) Resource() string { return p.resource }
 
 var mcpClientID = regexp.MustCompile(`^[A-Za-z0-9._~-]{1,128}$`)
 
@@ -101,7 +110,7 @@ func (p *MCPOAuthPolicy) ValidateAuthorization(b MCPOAuthBinding, responseType, 
 
 func (p *MCPOAuthPolicy) validBinding(b MCPOAuthBinding) bool {
 	client, ok := p.clients[b.ClientID]
-	return ok && b.Scope == "mcp:read" && b.Resource == p.resource &&
+	return ok && b.Scope == MCPOAuthScope && b.Resource == p.resource &&
 		b.RedirectURI == client.RedirectURI && canonicalBase64URL32(b.CodeChallenge)
 }
 
