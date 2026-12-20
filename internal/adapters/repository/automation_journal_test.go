@@ -353,11 +353,11 @@ func verifyAutomationJournal(t *testing.T, f totpReplayFixture, scenario string)
 			t.Fatalf("cancel not recorded: %+v", got)
 		}
 		refused(t, a.Cancel(ctx, u.ID, op.OperationID), ports.ErrConflict)
-		// A cancelled request ID still replays the cancelled plan.
+		// A request ID whose plan was canceled still replays that plan.
 		replayed, replay, err := b.Prepare(ctx, intent(u, e, "cancel-me"))
 		must(t, err)
 		if !replay || replayed.State != domain.OperationCancelled {
-			t.Fatal("a cancelled request started a new plan within the replay retention")
+			t.Fatal("a canceled request started a new plan within the replay retention")
 		}
 
 		late, _, err := a.Prepare(ctx, intent(u, e, "expire-me"))

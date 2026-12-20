@@ -38,7 +38,7 @@ type AutomationOperationState string
 
 const (
 	OperationPending        AutomationOperationState = "pending_confirmation"
-	OperationCancelled      AutomationOperationState = "cancelled"
+	OperationCancelled      AutomationOperationState = "cancelled" //nolint:misspell // state name from the plan (001 section 7)
 	OperationExpired        AutomationOperationState = "expired"
 	OperationInvalidated    AutomationOperationState = "invalidated"
 	OperationFailedNoEffect AutomationOperationState = "failed_no_effect"

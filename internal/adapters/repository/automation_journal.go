@@ -465,10 +465,10 @@ func (s *AutomationStore) Cancel(ctx context.Context, ownerID int64, operationID
 		if _, err := lockAutomationOwner(ctx, tx, ownerID); err != nil {
 			return err
 		}
-		res, err := tx.ExecContext(ctx, `UPDATE automation_operations SET state='cancelled',
+		res, err := tx.ExecContext(ctx, `UPDATE automation_operations SET state=?,
 			settled_at=`+s.clock+`, state_version=state_version+1
 			WHERE operation_id=? AND owner_id=? AND state='pending_confirmation' AND expires_at > `+s.clock,
-			operationID, ownerID)
+			string(domain.OperationCancelled), operationID, ownerID)
 		if err != nil {
 			return err
 		}
