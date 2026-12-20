@@ -801,6 +801,11 @@ func Run(cfg Config) error {
 			}()
 		}
 	}
+	if cfg.MCPOAuthEnabled {
+		// LoadConfig refuses this until /api/mcp accepts OAuth access tokens.
+		// Cleanup belongs to the OAuth runtime and never runs without it.
+		go mcpOAuthCleanupLoop(ctx, repo.NewMCPOAuthStore(db), mcpOAuthCleanupInterval, log)
+	}
 	heartbeatHandlers.SetOverall(regionalSvc)
 	regionalHandlers := handlers.NewMonitorRegionalHandlers(regionalSvc, cfg.ProbesEnabled)
 	if cfg.ProbesEnabled {
