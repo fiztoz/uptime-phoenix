@@ -730,6 +730,13 @@ func (r *inMemAPIKeyRepo) Delete(_ context.Context, id int64) error {
 	return nil
 }
 
+func (r *inMemAPIKeyRepo) RecordUse(_ context.Context, id int64, at time.Time) error {
+	if k, ok := r.keys[id]; ok && domain.APIKeyUseDue(k.LastUsedAt, at) {
+		k.LastUsedAt = &at
+	}
+	return nil
+}
+
 // Compile-time guard.
 var (
 	_ ports.UserRepository   = (*inMemUserRepo)(nil)

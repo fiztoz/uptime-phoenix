@@ -2,6 +2,7 @@ package middleware
 
 import (
 	"context"
+	"log/slog"
 	"net/http"
 	"strings"
 	"time"
@@ -85,10 +86,24 @@ func authenticateAPIKey(c echo.Context, authSvc *services.AuthService, repo port
 			return live
 		})
 	}
+	recordAPIKeyUse(ctx, repo, ak, time.Now())
 	c.SetRequest(c.Request().WithContext(services.WithLiveAccess(ctx)))
 	c.Set(ContextUserIDKey, user.ID)
 	c.Set(handlers.ContextAPIKeyKey, domain.APIKeyPrincipal{ID: ak.ID, Scopes: scopes})
 	return next(c)
+}
+
+// recordAPIKeyUse stamps an accepted key's last use when one is due. The
+// value read with the key skips the write on most requests; the repository
+// re-checks the interval atomically. It is bookkeeping, so a failed write is
+// logged and the already-authorized request goes ahead.
+func recordAPIKeyUse(ctx context.Context, repo ports.APIKeyRepository, ak *domain.APIKey, now time.Time) {
+	if !domain.APIKeyUseDue(ak.LastUsedAt, now) {
+		return
+	}
+	if err := repo.RecordUse(ctx, ak.ID, now); err != nil {
+		slog.WarnContext(ctx, "record API key use", "key_id", ak.ID, "error", err)
+	}
 }
 
 type liveReadKey struct{}

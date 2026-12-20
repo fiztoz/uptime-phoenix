@@ -1227,6 +1227,8 @@
   "access_key_expiry": "Expiry",
   "access_unknown_owner": "Unknown",
   "access_no_expiry": "No expiry",
+  "access_key_last_used": "last used {date}",
+  "access_key_no_recorded_use": "no recorded use",
   "access_initial_wildcard": "View all extensions",
   "login_consent_title": "Sign in to continue",
   "login_consent_hint": "An application is asking to connect to Phoenix. Sign in to review its request.",

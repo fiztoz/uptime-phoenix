@@ -297,6 +297,21 @@ func (r *APIKeyRepo) Update(_ context.Context, ak *domain.APIKey) error {
 	return nil
 }
 
+// RecordUse mirrors the SQL adapters: stamp only when due, never backward.
+func (r *APIKeyRepo) RecordUse(_ context.Context, id int64, at time.Time) error {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	k, ok := r.keys[id]
+	if !ok {
+		return nil
+	}
+	at = at.UTC().Truncate(time.Second)
+	if domain.APIKeyUseDue(k.LastUsedAt, at) {
+		k.LastUsedAt = &at
+	}
+	return nil
+}
+
 // Delete removes a key and its hash index entry.
 func (r *APIKeyRepo) Delete(ctx context.Context, id int64) error {
 	return r.deleteKey(id, 0)
