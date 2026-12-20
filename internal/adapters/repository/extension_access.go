@@ -64,8 +64,18 @@ func (s *ExtensionAccessStore) ReplaceExtensionGrants(ctx context.Context, actor
 		}
 		// Only the wildcard view is controlled by the legacy capability. Higher
 		// grants stay admin-managed across OIDC capability refreshes.
-		_, err = tx.ExecContext(ctx, "UPDATE users SET can_view_extensions=? WHERE id=?", after["*"] == domain.ExtensionView, userID)
-		return err
+		view := after["*"] == domain.ExtensionView
+		var current bool
+		if err := tx.NewRaw("SELECT can_view_extensions FROM users WHERE id=?", userID).Scan(ctx, &current); err != nil {
+			return err
+		}
+		if current == view {
+			return nil
+		}
+		if _, err := tx.ExecContext(ctx, "UPDATE users SET can_view_extensions=? WHERE id=?", view, userID); err != nil {
+			return err
+		}
+		return bumpPrivilegeRevision(ctx, tx, userID)
 	})
 }
 
@@ -180,8 +190,27 @@ func UpdateUserWithAccess(ctx context.Context, db *bun.DB, u *domain.User, chang
 		exclude = append(exclude, "can_view_extensions")
 	}
 	return db.RunInTx(ctx, nil, func(ctx context.Context, tx bun.Tx) error {
+		// Lock the row before reading it so the privilege comparison and the
+		// revision bump cannot interleave with another update, and SQLite never
+		// upgrades a read lock.
+		if _, err := tx.ExecContext(ctx, "UPDATE users SET id=id WHERE id=?", u.ID); err != nil {
+			return err
+		}
+		before, err := readUserPrivileges(ctx, tx, u.ID)
+		if err != nil {
+			return err
+		}
 		if _, err := tx.NewUpdate().Model(m).ExcludeColumn(exclude...).WherePK().Exec(ctx); err != nil {
 			return err
+		}
+		after, err := readUserPrivileges(ctx, tx, u.ID)
+		if err != nil {
+			return err
+		}
+		if before != nil && after != nil && !domain.SamePrivileges(before, after) {
+			if err := bumpPrivilegeRevision(ctx, tx, u.ID); err != nil {
+				return err
+			}
 		}
 		if !changeView {
 			return nil

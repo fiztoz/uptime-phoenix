@@ -18,9 +18,10 @@ import (
 // userTOTPColumns are the users columns UserRepo.Update must never write.
 var userTOTPColumns = []string{"totp_secret", "totp_enabled", "totp_generation"}
 
-// UserUpdateExcludedColumns returns the columns a generic user update skips.
+// UserUpdateExcludedColumns returns the columns a generic user update skips:
+// TOTP credential state and the storage-owned privilege revision.
 func UserUpdateExcludedColumns() []string {
-	return append([]string(nil), userTOTPColumns...)
+	return append(append([]string(nil), userTOTPColumns...), "privilege_revision")
 }
 
 // ReplaceUserTOTPCredential stores secret ("" clears it) with 2FA disabled,

@@ -144,6 +144,11 @@ func (r *UserRepo) UpdateWithAccess(_ context.Context, u *domain.User, changeVie
 	if !changeKeys {
 		clone.CanCreateAPIKeys = existing.CanCreateAPIKeys
 	}
+	// The privilege revision is storage-owned, as on the SQL engines.
+	clone.PrivilegeRevision = existing.PrivilegeRevision
+	if !domain.SamePrivileges(existing, &clone) {
+		clone.PrivilegeRevision++
+	}
 	r.users[u.ID] = &clone
 	return nil
 }

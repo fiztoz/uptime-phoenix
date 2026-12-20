@@ -1991,6 +1991,41 @@ References: [MCP authorization (2025-11-25)](https://modelcontextprotocol.io/spe
 [RFC 7636](https://www.rfc-editor.org/rfc/rfc7636.txt) and
 [RFC 9700](https://www.rfc-editor.org/rfc/rfc9700.txt).
 
+### MCP key automation storage (P02, unused)
+
+MariaDB 107 and SQLite 108 add storage for the ratified P01 enrollment
+model (`advisor-plans/001-api-mcp-webmcp.md`, sections 5 and 7). No route,
+tool or service calls it yet, so no credential gains a power from it.
+
+- `users.privilege_revision` changes whenever `active`, `is_admin` or any
+  capability flag changes (`domain.SamePrivileges`), including the legacy
+  extension view flag set by a grant replacement. User updates never write
+  it directly. The bump commits with the change and, in the same
+  transaction, revokes the user's enrollments and invalidates their pending
+  plans, so a demotion followed by re-promotion revives nothing.
+- `automation_enrollments` holds one enrollment per key, created by its
+  owner (`enrolled_by = owner_id`), with a canonical sorted action list,
+  explicit monitor and group targets in `automation_enrollment_targets` and
+  epoch-second times from the database clock. `AutomationStore` accepts only
+  an active, never-used key of the owner with `mcp` or `write`, a matching
+  privilege revision and an expiry within 30 days and before the key's own.
+  Deleting the key cascades to its enrollment.
+- `automation_operations` is the plan journal. `Prepare` locks the owner
+  first, rechecks the live enrollment, revision, action and target, and
+  stores a pending plan that expires after five minutes of database time,
+  never after its enrollment. The same owner, key, action and request ID
+  returns the stored plan for 24 hours (different content is a conflict).
+  The intent digest identifies a replay; the plan digest also covers the
+  opaque operation ID and expiry and is what a confirmation will have to
+  name. A pending plan past its expiry reads as expired; `Sweep` records it
+  at its own deadline and deletes settled plans past the replay retention.
+  Key and enrollment IDs have no foreign keys, so a plan's record outlives
+  a deleted key until then. No proof, session or secret is stored.
+
+Confirmation with operation-bound passkey proof, the single commit that
+applies a plan, and recovery tests are separate P02 slices. Until then a
+pending plan has no way to become `applied`.
+
 ### Factor-management step-up
 
 An ordinary session may list its passkeys, but it cannot add or delete a

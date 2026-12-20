@@ -272,6 +272,25 @@ alternate zones, as differently configured replicas would. The MariaDB gate
 requires all seven. The scoped-access browser test checks that the
 admin's key list shows the key's last use after an accepted read.
 
+### MCP key automation storage (P02)
+
+```sh
+go test -race -count=1 -run 'Automation|SamePrivileges|OperationID|Pilot|Proposal' ./internal/core/domain
+# Destructive repository fixtures: use ONLY an owned disposable MariaDB database.
+: "${TEST_MARIADB_DSN:?Set an owned disposable MariaDB test database}"
+go test -race -count=1 -v -run '^TestAutomationJournalContract$' ./internal/adapters/repository
+```
+
+The domain tests pin intent validation, the operation ID shape, both
+digests (every binding changes them; the request ID and state do not) and
+`SamePrivileges`, which fails when a new boolean capability is added to
+`User` without a decision. On **each** engine the contract requires
+`EnrollmentInvariants`, `PrepareAndReplay`, `PrepareNeedsLiveEnrollment`,
+`PrivilegeChangeEndsAutomation`, `CancelExpireAndPrune`, `ConcurrentPrepare`,
+`RevokeEnrollment` and `JournalMigration`; the MariaDB gate requires all
+eight. Nothing calls this storage from a route or tool, so no credential
+gains a power from it.
+
 ### MCP OAuth browser decision storage
 
 Run only on an **owned disposable MariaDB database**: the fixture resets

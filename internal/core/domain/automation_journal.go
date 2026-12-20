@@ -1,0 +1,206 @@
+package domain
+
+import (
+	"crypto/sha256"
+	"encoding/binary"
+	"encoding/hex"
+	"encoding/json"
+	"time"
+)
+
+// This file defines the P02 operation journal records
+// (advisor-plans/001-api-mcp-webmcp.md, section 7). Like the P01 policy, no
+// route or tool writes to the journal yet: a stored plan executes nothing, and
+// confirmation with bound passkey proof arrives in a later P02 slice.
+
+// AutomationEnrollmentAgeCeiling is the longest an enrollment may last in any
+// policy. Storage refuses a longer one even if a caller skipped validation.
+const AutomationEnrollmentAgeCeiling = 30 * 24 * time.Hour
+
+// AutomationPlanLifetime is how long a prepared plan waits for review. It is
+// counted on the database clock and never extended by a read or a retry.
+const AutomationPlanLifetime = 5 * time.Minute
+
+// AutomationReplayRetention is how long a settled plan stays in the journal so
+// a retried prepare returns the original plan instead of a new one. After it,
+// the same request ID starts a new plan.
+const AutomationReplayRetention = 24 * time.Hour
+
+// AutomationCommandMaxBytes bounds the stored canonical command.
+const AutomationCommandMaxBytes = 16 << 10
+
+// AutomationSchemaVersion is the version of the canonical command and digest
+// encoding written by this release.
+const AutomationSchemaVersion = 1
+
+// AutomationOperationState is where a stored plan stands.
+type AutomationOperationState string
+
+const (
+	OperationPending        AutomationOperationState = "pending_confirmation"
+	OperationCancelled      AutomationOperationState = "cancelled"
+	OperationExpired        AutomationOperationState = "expired"
+	OperationInvalidated    AutomationOperationState = "invalidated"
+	OperationFailedNoEffect AutomationOperationState = "failed_no_effect"
+	OperationApplied        AutomationOperationState = "applied"
+)
+
+// Terminal reports whether no further transition is allowed from s.
+func (s AutomationOperationState) Terminal() bool {
+	switch s {
+	case OperationCancelled, OperationExpired, OperationInvalidated,
+		OperationFailedNoEffect, OperationApplied:
+		return true
+	}
+	return false
+}
+
+// Reasons recorded when a pending plan is invalidated. They are generic on
+// purpose: a reader who lost access learns nothing about why.
+const (
+	InvalidEnrollmentRevoked = "enrollment_revoked"
+	InvalidPrivilegeChanged  = "privilege_changed"
+)
+
+// AutomationOperation is one prepared plan in the journal. The command is the
+// canonical, secret-free form of the requested change; it never holds a model
+// prompt, a key, an assertion or secret checker settings.
+type AutomationOperation struct {
+	ID int64
+	// OperationID is the opaque public identifier. It is not a credential.
+	OperationID string
+	OwnerID     int64
+	KeyID       int64
+	// EnrollmentID and EnrollmentRevision bind the plan to the enrollment
+	// that allowed it. OwnerPrivilegeRevision binds it to the owner's roles.
+	EnrollmentID           int64
+	EnrollmentRevision     int64
+	OwnerPrivilegeRevision int64
+	Origin                 AutomationTransport
+	Action                 AutomationAction
+	SchemaVersion          int
+	// RequestID is the client's idempotency key, unique per owner, key and action.
+	RequestID string
+	Target    AutomationTarget
+	Command   string
+	// IntentDigest identifies the request regardless of when it was made, so
+	// a replay with the same content is recognized. Digest also covers the
+	// operation ID and expiry, and is what a confirmation must name.
+	IntentDigest  string
+	Digest        string
+	State         AutomationOperationState
+	StateVersion  int64
+	InvalidReason string
+	CreatedAt     time.Time
+	ExpiresAt     time.Time
+	SettledAt     *time.Time
+}
+
+// ValidateAutomationIntent checks the parts of a plan the caller supplies
+// before storage assigns its identity, times and digests.
+func ValidateAutomationIntent(op AutomationOperation) error {
+	switch {
+	case op.OwnerID <= 0 || op.KeyID <= 0 || op.EnrollmentID <= 0 || op.EnrollmentRevision <= 0:
+		return validation("plan needs an owner, key and enrollment")
+	case op.Origin.requiredScope() == "":
+		return validation("unknown origin")
+	case !KnownAutomationAction(op.Action):
+		return validation("unknown action")
+	case op.SchemaVersion != AutomationSchemaVersion:
+		return validation("unsupported schema version")
+	case !validRequestID(op.RequestID):
+		return validation("request ID must be 1 to 128 visible ASCII characters")
+	case op.Target.MonitorID < 0 || (op.Target.MonitorID == 0) == (op.Target.GroupID == nil):
+		return validation("plan needs exactly one monitor or group target")
+	case op.Target.GroupID != nil && *op.Target.GroupID <= 0:
+		return validation("invalid group target")
+	case op.Action == ActionMonitorCreate && op.Target.GroupID == nil:
+		return validation("a create targets its destination group")
+	case op.Action != ActionMonitorCreate && op.Target.MonitorID == 0:
+		return validation("this action targets an existing monitor")
+	}
+	if len(op.Command) == 0 || len(op.Command) > AutomationCommandMaxBytes || !json.Valid([]byte(op.Command)) ||
+		op.Command[0] != '{' {
+		return validation("command must be a JSON object within the size limit")
+	}
+	return nil
+}
+
+func validRequestID(id string) bool {
+	if len(id) == 0 || len(id) > 128 {
+		return false
+	}
+	for i := 0; i < len(id); i++ {
+		if id[i] <= ' ' || id[i] > '~' {
+			return false
+		}
+	}
+	return true
+}
+
+// ValidOperationID reports whether id has the shape storage issues:
+// "op_" followed by 26 base32 characters (128 random bits).
+func ValidOperationID(id string) bool {
+	if len(id) != 29 || id[:3] != "op_" {
+		return false
+	}
+	for i := 3; i < len(id); i++ {
+		c := id[i]
+		if (c < 'A' || c > 'Z') && (c < '2' || c > '7') {
+			return false
+		}
+	}
+	return true
+}
+
+// digestWriter hashes length-prefixed fields so no two field lists share an encoding.
+type digestWriter struct{ buf []byte }
+
+func (w *digestWriter) str(s string) {
+	w.buf = binary.BigEndian.AppendUint32(w.buf, uint32(len(s)))
+	w.buf = append(w.buf, s...)
+}
+
+func (w *digestWriter) num(n int64) { w.buf = binary.BigEndian.AppendUint64(w.buf, uint64(n)) }
+
+func (w *digestWriter) sum() string {
+	d := sha256.Sum256(w.buf)
+	return hex.EncodeToString(d[:])
+}
+
+func (op *AutomationOperation) writeIntent(w *digestWriter) {
+	w.str("phoenix.automation.intent")
+	w.num(int64(op.SchemaVersion))
+	w.num(op.OwnerID)
+	w.num(op.KeyID)
+	w.num(op.EnrollmentID)
+	w.num(op.EnrollmentRevision)
+	w.num(op.OwnerPrivilegeRevision)
+	w.str(string(op.Origin))
+	w.str(string(op.Action))
+	w.num(op.Target.MonitorID)
+	group := int64(-1)
+	if op.Target.GroupID != nil {
+		group = *op.Target.GroupID
+	}
+	w.num(group)
+	w.str(op.Command)
+}
+
+// AutomationIntentDigest identifies a request's content for idempotent replay.
+func AutomationIntentDigest(op AutomationOperation) string {
+	var w digestWriter
+	op.writeIntent(&w)
+	return w.sum()
+}
+
+// AutomationOperationDigest binds the intent to one stored plan and its
+// expiry, which storage assigns on the database clock in whole seconds.
+func AutomationOperationDigest(op AutomationOperation) string {
+	var w digestWriter
+	op.writeIntent(&w)
+	w.str("phoenix.automation.plan")
+	w.str(op.OperationID)
+	w.num(op.ExpiresAt.Unix())
+	return w.sum()
+}
