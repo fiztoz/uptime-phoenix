@@ -1893,8 +1893,29 @@ DELETE. An unclear answer keeps the row and reports the failure; nothing is
 resent automatically. A manual retry is safe, because a repeat returns 404
 and the row is then removed as already disconnected.
 
-Before enabling this flow: schedule cleanup, wire configuration, and
-mount the routes with their admission limits. (The token endpoint, the
+**Configuration (opt-in; refused in this release).** OAuth for external MCP
+clients is off unless `MCP_OAUTH_ENABLED=true`. `MCP_OAUTH_CLIENTS` is the
+operator's client registry: exactly one JSON array of at most 64 objects,
+each with exactly `id`, `name` and `redirect_uri`, under 64 KiB. Startup
+validates it through `MCPOAuthPolicy` whenever it is set, even while
+disabled, so a mistake shows up before anyone depends on it. It requires
+`PUBLIC_URL` to be an `https` origin with no path, query, fragment or
+credentials. That origin, with its host lowercased and a default `:443`
+dropped, is the issuer, the MCP audience and the only host the OAuth routes
+answer on. The browser handoff's installation key is `JWT_SECRET`,
+domain-separated by HMAC; rotating it voids in-flight consent requests
+(ten minutes at most), not issued grants. Until `/api/mcp` accepts OAuth
+access tokens, startup **refuses** `MCP_OAUTH_ENABLED=true` with an error
+saying so, rather than letting the switch turn on consent and token
+issuance for credentials nothing accepts.
+
+On the enabled path only, `run.go` starts `mcpOAuthCleanupLoop`, which
+calls `PruneExpired` once a minute until shutdown. Each replica may run it.
+A failed pass is logged and retried on the next tick. Disabled
+installations run no OAuth worker at all.
+
+Before enabling this flow: mount the routes with their admission limits,
+publish discovery and lift the `MCP_OAUTH_ENABLED` refusal. (The token endpoint, the
 consent page and the Connected apps settings section already exist; the
 pages appear only once the backend does.) Wire OAuth
 as a distinct MCP principal, not a session or synthetic API key. In
