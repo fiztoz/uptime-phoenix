@@ -311,6 +311,14 @@ REQUIRED |= {
 
 REQUIRED |= {"TestOperativeAggregateBoundedRetry/mariadb"}
 
+# Aggregate claims must survive MariaDB 11.6.2+ snapshot isolation and
+# concurrent hub workers: churn on deliveries a claim never takes must not
+# abort it, a stale choice carries no authority, and replicas claim distinct rows.
+REQUIRED |= {
+    f"TestAggregateClaim{case}/mariadb"
+    for case in ("SnapshotConflict", "SkipsInFlight", "RechecksUnderLock", "ConcurrentWorkers")
+}
+
 # #219: migration 094 settles grants an rc.4 hub left in_flight under a
 # terminal delivery, on real MariaDB.
 REQUIRED |= {"TestOperativeAttemptBackfill/mariadb"}

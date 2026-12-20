@@ -277,6 +277,24 @@ its durable journal and intent under the database lock:
   their already-finalized intent is never rewritten. Recovery work remains a
   separate delivery and can proceed past the retired DOWN.
 
+The claim chooses before it locks. A short transaction of plain reads picks up
+to 20 due deliveries, oldest first, that have no grant inside its budget plus
+settle grace; rows with such a grant never use up that window. The claim
+transaction then locks the chosen rows one at a time by primary key, with
+`SKIP LOCKED` on MariaDB, and rechecks under each lock that the row is still due
+before reconciling it as above. The choice carries no authority: a row taken,
+settled or newly granted since is skipped, and a row another hub worker holds is
+passed for the next rather than hiding the whole choice. A stale choice only
+leaves work for the next claim.
+
+This replaced a single locking statement. No index serves the due predicate, so
+that statement read every row of the table under lock to sort it. With
+`innodb_snapshot_isolation` (default ON since MariaDB 11.6.2), rows other
+transactions changed meanwhile raised Error 1020 there, and the immediate retries
+kept meeting the same churn. Changes to leased deliveries the claim would never
+take aborted 14–19% of claims in the regression test. Plain reads never raise
+1020, and locking by primary key touches only the chosen rows.
+
 When recovery reconciles an expired `in_flight` grant, it transitions that
 grant's journal row to `ambiguous` with `finished_at` set to the DB observation
 timestamp of reconciliation (#219), never fabricating success or a historical
