@@ -40,7 +40,11 @@ func NewAuthHandlers(svc *services.AuthService) *AuthHandlers {
 const (
 	ContextUserIDKey = "userID"
 	// ContextAPIKeyKey holds only the non-secret metadata of the authenticated key.
-	ContextAPIKeyKey             = "apiKeyPrincipal"
+	ContextAPIKeyKey = "apiKeyPrincipal"
+	// ContextMCPOAuthKey holds the MCPOAuthCaller of a request to /api/mcp
+	// authenticated by an OAuth access token. Such a request never also
+	// carries ContextUserIDKey or ContextAPIKeyKey: it is not a session or key.
+	ContextMCPOAuthKey           = "mcpOAuthCaller"
 	factorManagementTicketHeader = "X-Factor-Management-Ticket"
 )
 

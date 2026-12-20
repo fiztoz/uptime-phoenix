@@ -243,6 +243,16 @@ REQUIRED |= {
     for case in ("OwnedPage", "RevokeSession", "StaleRegistration")
 }
 
+# OAuth access tokens at /api/mcp: a distinct read-only principal whose grant,
+# owner and visibility are re-read from InnoDB on every call and replica.
+REQUIRED |= {
+    f"TestMCPOAuthBearerContract/mariadb/{case}"
+    for case in (
+        "ReadOnlyTools", "LiveVisibility", "FailedRefreshKeepsToken", "RefreshSupersedes",
+        "ReplayRevokesEverywhere", "OwnerRevocation", "SessionAndKeyUnchanged", "InactiveOwner",
+    )
+}
+
 # TOTP replay protection (#123) is enforced by the database: each scenario
 # must pass on real MariaDB, not only on SQLite or a skipped parent.
 REQUIRED |= {
