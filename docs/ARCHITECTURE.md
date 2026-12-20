@@ -1826,6 +1826,30 @@ client IP, as derived by the router's trusted-proxy extractor, before any
 body is read. Every request counts. Redis shares the budget across
 replicas; a Redis failure falls back to a per-replica limit.
 
+**Discovery (unmounted).** `MCPOAuthDiscoveryHandlers` serves RFC 9728
+protected-resource metadata, meant for both
+`/.well-known/oauth-protected-resource/api/mcp` (which MCP clients try
+first) and `/.well-known/oauth-protected-resource`. It also serves RFC 8414
+authorization-server metadata at `/.well-known/oauth-authorization-server`.
+Both are built once from the policy, never from the request's `Host` or
+forwarding headers, and cached by clients for five minutes. They advertise
+only what is implemented:
+- the issuer and `authorization_servers` are the configured origin
+- `resource` is the one MCP audience
+- `mcp:read` is the only scope
+- bearer tokens in the header only
+- the `code` response type in query mode, and authorization-code and
+  refresh grants
+- token-endpoint authentication `none` (public clients)
+- S256 PKCE only
+- `authorization_response_iss_parameter_supported`, since the callback
+  always carries `iss`
+
+There is no registration, revocation, OpenID or client-metadata-document
+endpoint. The route paths are exported constants, because the metadata
+names them. Discovery is published only in the release that mounts the
+routes, so no client is pointed at a flow it cannot complete.
+
 `MCPOAuthAccess.Authenticate` accepts only the access credential type. It
 resolves the current digest, issued grant, both unexpired deadlines and
 active owner in one database statement, then validates the stored binding
