@@ -400,6 +400,11 @@ type APIKeyRepository interface {
 	List(ctx context.Context, userID int64) ([]*domain.APIKey, error)
 	Update(ctx context.Context, ak *domain.APIKey) error
 	Delete(ctx context.Context, id int64) error
+	// RecordUse sets last_used_at to at (UTC, whole seconds) only when it is
+	// unset or at least domain.APIKeyActivityInterval older, re-checked in the
+	// same statement, so concurrent replicas never move it backward. A missing
+	// key, or a use already recorded within the interval, is not an error.
+	RecordUse(ctx context.Context, id int64, at time.Time) error
 }
 
 // WebAuthnCredentialRepository defines persistence operations for WebAuthn
