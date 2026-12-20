@@ -602,6 +602,28 @@ recovery, and a replacement incident sent another DOWN for the same outage.
 A green queue-regression or CI gate does not establish incident continuity
 across a restart-driven evidence drain; #216 addresses that failure below.
 
+### Aggregate claims under snapshot isolation
+
+```bash
+: "${TEST_MARIADB_DSN:?Set a disposable MariaDB test database}"
+go test -race -count=1 ./internal/adapters/repository -run 'TestAggregateClaim'
+```
+
+`TestAggregateClaimSnapshotConflict/mariadb` needs a server that enforces
+`innodb_snapshot_isolation`: the CI and chart image `mariadb:11` (11.8) does,
+11.4 does not, and the test skips there. One due delivery is claimed 300 times
+while eight unpaced writers keep changing the 63 leased deliveries the claim
+never takes; it counts only rows actually changed, since rewriting an equal value
+is not churn. The claim that locked through a full-table scan failed 41–57 of the
+300. Now every claim must succeed, raise the attempt exactly once, and leave the
+leased rows untouched. The other three run on both engines:
+`SkipsInFlight` puts 21 deliveries with live grants ahead of a free one, which
+must still be claimed; `RechecksUnderLock` hands the locked phase a stale choice
+through `ClaimAggregateCandidatesForTest` and expects nothing from it, not even
+an earlier unlisted delivery; `ConcurrentWorkers` starts eight claims at once,
+three times, and each must lease a distinct delivery. The MariaDB gate requires
+all four MariaDB leaves.
+
 `TestOperativeSessionLapse` (#213, #221, #222) runs on both engines: an ACTIVE barrier
 holds through an expired lease, a session the hub released on disconnect,
 failed reconnect attempts, or a not-yet-re-attested reconnect within grace, and drains past

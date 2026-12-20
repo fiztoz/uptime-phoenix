@@ -25,6 +25,19 @@ func (r *OperativeDeliveryStore) ClaimAggregateDelivery(ctx context.Context, own
 	if r == nil || r.db == nil || !validStandbyUUID(owner) || ttl < time.Second || ttl > 15*time.Minute {
 		return nil, domain.ErrValidation
 	}
+	candidates, err := r.aggregateClaimCandidates(ctx)
+	if err != nil {
+		return nil, probeCommandError(ctx, err)
+	}
+	if len(candidates) == 0 {
+		return nil, ports.ErrNotFound
+	}
+	return r.claimAggregateCandidates(ctx, owner, ttl, candidates)
+}
+
+// claimAggregateCandidates leases the first chosen delivery that is still due,
+// has no provider attempt in flight and does not settle on reconciliation.
+func (r *OperativeDeliveryStore) claimAggregateCandidates(ctx context.Context, owner string, ttl time.Duration, candidates []string) (*domain.QueuedDelivery, error) {
 	var out *domain.QueuedDelivery
 	err := runConfigAuthorityTx(ctx, r.db, func(ctx context.Context, tx bun.Tx) error {
 		out = nil
@@ -32,27 +45,27 @@ func (r *OperativeDeliveryStore) ClaimAggregateDelivery(ctx context.Context, own
 		if err != nil {
 			return err
 		}
-		var rows []operativeAggregateDeliveryModel
-		q := tx.NewSelect().Model(&rows).
-			Where("(status IN (?, ?) AND available_at <= ?) OR (status = ? AND lease_until <= ?)",
-				domain.DeliveryStatusPending, domain.DeliveryStatusRetrying, now, domain.DeliveryStatusLeased, now).
-			Where("attempt < ?", int64(math.MaxInt64)).
-			Where(`NOT EXISTS (SELECT 1 FROM operative_provider_attempts AS pa
-				WHERE pa.delivery_id = ?TableAlias.delivery_id AND pa.scope = 'aggregate'
-				AND pa.state = 'in_flight' AND pa.budget_until > ?)`, now.Add(-operativeAttemptSettleGrace).UTC()).
-			OrderExpr("available_at ASC, created_at ASC, delivery_id ASC").Limit(20)
-		if tx.Dialect().Name() == dialect.MySQL {
-			q = q.For("UPDATE SKIP LOCKED")
-		}
-		// Bun reports an empty slice scan as success, not sql.ErrNoRows, so
-		// an idle queue is detected by length.
-		if err := q.Scan(ctx); err != nil {
-			return err
-		}
-		if len(rows) == 0 {
-			return nil
-		}
-		for _, row := range rows {
+		// Lock the chosen rows one at a time, by primary key, and recheck
+		// under each lock everything the choice assumed: the candidates carry
+		// no authority. One at a time, so a row another worker holds is skipped
+		// for the next rather than hiding the whole choice from this one.
+		for _, id := range candidates {
+			var row operativeAggregateDeliveryModel
+			q := tx.NewSelect().Model(&row).
+				Where("delivery_id = ?", id).
+				Where("(status IN (?, ?) AND available_at <= ?) OR (status = ? AND lease_until <= ?)",
+					domain.DeliveryStatusPending, domain.DeliveryStatusRetrying, now, domain.DeliveryStatusLeased, now).
+				Where("attempt < ?", int64(math.MaxInt64))
+			if tx.Dialect().Name() == dialect.MySQL {
+				q = q.For("UPDATE SKIP LOCKED")
+			}
+			if err := q.Scan(ctx); errors.Is(err, sql.ErrNoRows) {
+				continue // held by another worker, or taken or settled since the choice
+			} else if err != nil {
+				return err
+			}
+			// Reconciliation also skips a row whose provider attempt went in
+			// flight since the choice: it reports such a row as settled.
 			settled, err := reconcileAggregateDeliveryTx(ctx, tx, row, now)
 			if err != nil {
 				return err
@@ -89,6 +102,37 @@ func (r *OperativeDeliveryStore) ClaimAggregateDelivery(ctx context.Context, own
 		return nil, ports.ErrNotFound
 	}
 	return out, nil
+}
+
+// aggregateClaimCandidates chooses up to 20 due deliveries without a provider
+// attempt in flight, oldest first, with plain reads in a short transaction of
+// their own; the claim transaction then locks only these rows. The claim used
+// to be one locking statement, and since no index serves the due predicate it
+// read every row of the table under lock to sort them. With MariaDB 11.6.2+
+// snapshot isolation, rows other transactions changed meanwhile raised Error
+// 1020 at that statement, so churn on deliveries the claim would never take
+// kept aborting it. Plain reads take no locks and never raise 1020. A stale
+// choice only misses work until the next claim: what it assumed is rechecked
+// under each row's lock.
+func (r *OperativeDeliveryStore) aggregateClaimCandidates(ctx context.Context) ([]string, error) {
+	var ids []string
+	err := r.db.RunInTx(ctx, nil, func(ctx context.Context, tx bun.Tx) error {
+		ids = nil
+		now, err := replayDatabaseTime(ctx, tx)
+		if err != nil {
+			return err
+		}
+		return tx.NewSelect().Model((*operativeAggregateDeliveryModel)(nil)).Column("delivery_id").
+			Where("(status IN (?, ?) AND available_at <= ?) OR (status = ? AND lease_until <= ?)",
+				domain.DeliveryStatusPending, domain.DeliveryStatusRetrying, now, domain.DeliveryStatusLeased, now).
+			Where("attempt < ?", int64(math.MaxInt64)).
+			Where(`NOT EXISTS (SELECT 1 FROM operative_provider_attempts AS pa
+				WHERE pa.delivery_id = ?TableAlias.delivery_id AND pa.scope = 'aggregate'
+				AND pa.state = 'in_flight' AND pa.budget_until > ?)`, now.Add(-operativeAttemptSettleGrace).UTC()).
+			OrderExpr("available_at ASC, created_at ASC, delivery_id ASC").Limit(20).
+			Scan(ctx, &ids)
+	})
+	return ids, err
 }
 
 // AuthorizeAggregateDelivery is the final DB transaction for one hub aggregate
