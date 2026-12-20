@@ -385,6 +385,26 @@ only after hundreds of races, so repetition cannot guard it. The case holds
 the owner row and requires a due write to wait. SQLite serializes all
 writers and cannot distinguish the orders; only the MariaDB leaf counts.
 
+### MCP OAuth configuration and cleanup
+
+```sh
+go test -race -count=1 -v -run 'MCPOAuth' ./internal/bootstrap
+```
+
+`TestLoadConfigMCPOAuth` drives `LoadConfig` through the environment. OAuth
+is off by default and needs nothing else to stay off. A registry is
+validated as soon as `MCP_OAUTH_CLIENTS` is set: it needs an https
+`PUBLIC_URL` and a well-formed document. A complete, valid configuration
+still gets the explicit not-available refusal for `MCP_OAUTH_ENABLED=true`.
+The parser and origin tests pin the accepted shapes: unknown fields, null
+entries, trailing data, size and count are rejected, and host case and a
+default port are normalized.
+
+`TestMCPOAuthCleanupLoop` checks that cleanup survives failed passes,
+logging one warning each. It waits a full interval before its first pass
+and stops with its context. The prune itself is covered by
+`PruneLifecycle` and `PruneBounds` in the retention contract.
+
 ### MCP OAuth token endpoint (test router only)
 
 ```sh
