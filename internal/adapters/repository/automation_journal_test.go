@@ -719,6 +719,9 @@ func verifyAutomationJournal(t *testing.T, f totpReplayFixture, scenario string)
 			"owner disabled": func(t *testing.T, u *domain.User, op domain.AutomationOperation, c *domain.AutomationChallenge) {
 				exec(t, "UPDATE users SET active=? WHERE id=?", false, u.ID)
 			},
+			"folder deleted": func(t *testing.T, u *domain.User, op domain.AutomationOperation, c *domain.AutomationChallenge) {
+				exec(t, "DELETE FROM monitor_groups WHERE id=?", *op.Target.GroupID)
+			},
 		}
 		for name, mutate := range cases {
 			t.Run(name, func(t *testing.T) {
@@ -736,6 +739,15 @@ func verifyAutomationJournal(t *testing.T, f totpReplayFixture, scenario string)
 				}
 			})
 		}
+		t.Run("deleted folder is a validation refusal, not a storage error", func(t *testing.T) {
+			u, g, op, c := createPlan(t)
+			exec(t, "DELETE FROM monitor_groups WHERE id=?", g)
+			_, _, err := a.ApplyAutomationCreate(ctx, pilot, c, u.ID)
+			refused(t, err, domain.ErrValidation)
+			if state(t, op.OperationID) != string(domain.OperationPending) {
+				t.Fatal("a refused approval settled the plan")
+			}
+		})
 		t.Run("non-admin under the pilot", func(t *testing.T) {
 			u, _, op, c := createPlan(t)
 			// Demotion would invalidate the plan; check the pilot gate itself.

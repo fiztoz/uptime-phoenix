@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"slices"
 	"time"
 
@@ -68,6 +69,9 @@ func (s *AutomationStore) ApplyAutomationCreate(ctx context.Context, policy doma
 		if err := requireLiveKey(ctx, tx, op, now); err != nil {
 			return err
 		}
+		if err := requireLiveGroup(ctx, tx, *op.Target.GroupID); err != nil {
+			return err
+		}
 		if err := consumeAutomationChallenge(ctx, tx, s.clock, c); err != nil {
 			return err
 		}
@@ -126,6 +130,11 @@ func requireLiveEnrollment(ctx context.Context, tx bun.Tx, op domain.AutomationO
 // unexpired and carries the full scope of the plan's transport. A key
 // narrowed or revoked after prepare cannot be rescued by the approval.
 func requireLiveKey(ctx context.Context, tx bun.Tx, op domain.AutomationOperation, now int64) error {
+	// Lock the key row first, so a concurrent revoke or delete either commits
+	// before this read and refuses the plan, or waits for this commit.
+	if _, err := tx.ExecContext(ctx, "UPDATE api_keys SET id=id WHERE id=?", op.KeyID); err != nil {
+		return err
+	}
 	key := new(APIKeyModel)
 	if err := tx.NewSelect().Model(key).Where("id = ?", op.KeyID).Scan(ctx); err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
@@ -142,6 +151,26 @@ func requireLiveKey(ctx context.Context, tx bun.Tx, op domain.AutomationOperatio
 	if key.UserID != op.OwnerID || !key.Active || !slices.Contains(scopes, scope) ||
 		(key.ExpiresAt != nil && key.ExpiresAt.Unix() <= now) {
 		return ports.ErrNotFound
+	}
+	return nil
+}
+
+// errAutomationGroupGone refuses a plan whose folder was deleted after it
+// was prepared. The plan stays pending until it expires or is canceled.
+var errAutomationGroupGone = fmt.Errorf("%w: the plan's folder no longer exists", domain.ErrValidation)
+
+// requireLiveGroup locks the target folder so it cannot be deleted under the
+// commit, and refuses a folder that is already gone.
+func requireLiveGroup(ctx context.Context, tx bun.Tx, groupID int64) error {
+	if _, err := tx.ExecContext(ctx, "UPDATE monitor_groups SET id=id WHERE id=?", groupID); err != nil {
+		return err
+	}
+	var found int64
+	if err := tx.NewRaw("SELECT COUNT(*) FROM monitor_groups WHERE id=?", groupID).Scan(ctx, &found); err != nil {
+		return err
+	}
+	if found == 0 {
+		return errAutomationGroupGone
 	}
 	return nil
 }
