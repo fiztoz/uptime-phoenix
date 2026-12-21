@@ -14,7 +14,7 @@ func enrolledRequest() ProposalRequest {
 		Caller:    CallerAPIKey,
 		Transport: TransportMCP,
 		KeyID:     7,
-		KeyScopes: []string{"mcp"},
+		KeyScopes: []string{MCPAutomationScope},
 		Owner:     AutomationOwner{UserID: 3, Active: true, IsAdmin: true, PrivilegeRevision: 5},
 		Enrollment: &AutomationEnrollment{
 			ID: 1, Revision: 1, KeyID: 7, OwnerID: 3, EnrolledBy: 3, OwnerPrivilegeRevision: 5,
@@ -53,8 +53,9 @@ func TestAuthorizeProposalAllowsOnlyTheEnrolledIntersection(t *testing.T) {
 		{"oauth application, even with an enrollment", func(r *ProposalRequest) { r.Caller = CallerOAuth }, DenyCallerKind},
 		{"unknown caller kind", func(r *ProposalRequest) { r.Caller = "" }, DenyCallerKind},
 		{"mcp:read key", func(r *ProposalRequest) { r.KeyScopes = []string{"mcp:read"} }, DenyTransportScope},
+		{"full mcp key", func(r *ProposalRequest) { r.KeyScopes = []string{"mcp"} }, DenyTransportScope},
 		{"REST read key", func(r *ProposalRequest) { r.Transport, r.KeyScopes = TransportREST, []string{"read"} }, DenyTransportScope},
-		{"mcp key used on REST", func(r *ProposalRequest) { r.Transport = TransportREST }, DenyTransportScope},
+		{"automation key used on REST", func(r *ProposalRequest) { r.Transport = TransportREST }, DenyTransportScope},
 		{"unknown transport", func(r *ProposalRequest) { r.Transport = "" }, DenyTransportScope},
 		// An existing full key keeps its contract: without an enrollment it
 		// proposes nothing, including for a live administrator.
@@ -131,7 +132,7 @@ func TestValidateAutomationEnrollment(t *testing.T) {
 			ExpiresAt: policyNow.Add(30 * 24 * time.Hour),
 		}
 	}
-	if err := ValidateAutomationEnrollment(pilot, valid(), owner, []string{"mcp"}, true, policyNow); err != nil {
+	if err := ValidateAutomationEnrollment(pilot, valid(), owner, []string{MCPAutomationScope}, true, policyNow); err != nil {
 		t.Fatalf("valid self-enrollment: %v", err)
 	}
 	denials := []struct {
@@ -146,11 +147,14 @@ func TestValidateAutomationEnrollment(t *testing.T) {
 		{"read-only key", func(_ *AutomationEnrollment, _ *AutomationOwner, s *[]string, _ *bool) {
 			*s = []string{"mcp:read", "read"}
 		}, DenyTransportScope},
+		{"plain full mcp key", func(_ *AutomationEnrollment, _ *AutomationOwner, s *[]string, _ *bool) {
+			*s = []string{"mcp"}
+		}, DenyTransportScope},
 		{"targets the owner cannot edit", func(_ *AutomationEnrollment, _ *AutomationOwner, _ *[]string, ok *bool) { *ok = false }, DenyOwnerRights},
 	}
 	for _, tc := range denials {
 		t.Run(tc.name, func(t *testing.T) {
-			e, o, scopes, ok := valid(), owner, []string{"mcp"}, true
+			e, o, scopes, ok := valid(), owner, []string{MCPAutomationScope}, true
 			tc.edit(&e, &o, &scopes, &ok)
 			wantDenied(t, ValidateAutomationEnrollment(pilot, e, o, scopes, ok, policyNow), tc.reason)
 		})
@@ -167,12 +171,12 @@ func TestValidateAutomationEnrollment(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			e := valid()
 			edit(&e)
-			if err := ValidateAutomationEnrollment(pilot, e, owner, []string{"mcp"}, true, policyNow); !errors.Is(err, ErrValidation) {
+			if err := ValidateAutomationEnrollment(pilot, e, owner, []string{MCPAutomationScope}, true, policyNow); !errors.Is(err, ErrValidation) {
 				t.Fatalf("want validation error, got %v", err)
 			}
 		})
 	}
-	if err := ValidateAutomationEnrollment(AutomationPolicy{AdminOnly: true}, valid(), owner, []string{"mcp"}, true, policyNow); !errors.Is(err, ErrValidation) {
+	if err := ValidateAutomationEnrollment(AutomationPolicy{AdminOnly: true}, valid(), owner, []string{MCPAutomationScope}, true, policyNow); !errors.Is(err, ErrValidation) {
 		t.Fatalf("a policy without a lifetime bound must refuse every enrollment, got %v", err)
 	}
 }

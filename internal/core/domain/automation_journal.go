@@ -5,13 +5,13 @@ import (
 	"encoding/binary"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"time"
 )
 
 // This file defines the P02 operation journal records
-// (advisor-plans/001-api-mcp-webmcp.md, section 7). Like the P01 policy, no
-// route or tool writes to the journal yet: a stored plan executes nothing, and
-// confirmation with bound passkey proof arrives in a later P02 slice.
+// (advisor-plans/001-api-mcp-webmcp.md, section 7). A stored plan executes
+// nothing; only the owner's passkey approval applies it.
 
 // AutomationEnrollmentAgeCeiling is the longest an enrollment may last in any
 // policy. Storage refuses a longer one even if a caller skipped validation.
@@ -28,6 +28,21 @@ const AutomationReplayRetention = 24 * time.Hour
 
 // AutomationCommandMaxBytes bounds the stored canonical command.
 const AutomationCommandMaxBytes = 16 << 10
+
+// Limits on what one key can prepare. They bound the rows a leaked or
+// looping key can write and how long it can hold its owner's lock. A replay
+// of a stored request is never counted.
+const (
+	// AutomationMaxPendingPlansPerKey is how many plans may wait for approval
+	// at once for one key.
+	AutomationMaxPendingPlansPerKey = 10
+	// AutomationMaxPlansPerKeyPerHour is how many new plans one key may
+	// prepare in any 60 minutes of database time.
+	AutomationMaxPlansPerKeyPerHour = 60
+)
+
+// ErrAutomationPlanLimit refuses a new plan over one of the per-key limits.
+var ErrAutomationPlanLimit = errors.New("automation plan limit reached")
 
 // AutomationSchemaVersion is the version of the canonical command and digest
 // encoding written by this release.

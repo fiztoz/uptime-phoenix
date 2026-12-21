@@ -291,8 +291,10 @@ digests (every binding changes them; the request ID and state do not) and
 `RevokeEnrollment`, `ChallengeLifecycle`, `ChallengeBindings`,
 `ConcurrentConsume`, `ApplyCreate`, `ApplyRefusals`,
 `ApplyRollsBackWithoutAudit`, `ConcurrentApply`, `EnrolledKeyLifecycle`,
-`EnrolledKeyRefusals` and `JournalMigration`; the MariaDB gate requires all
-seventeen. The enrolled-key cases require one owner passkey challenge, answered
+`EnrolledKeyRefusals`, `PlanLimits` and `JournalMigration`; the MariaDB gate
+requires all eighteen. `PlanLimits` requires a key to stop at 10 plans waiting
+for approval and 60 new plans an hour, never to refuse a replay, and to count
+each key separately. The enrolled-key cases require one owner passkey challenge, answered
 on another replica, to store exactly one new key with its enrollment, a replay
 to store nothing, and every refusal (other session, other owner, stale
 privileges, over-long lifetime, expired challenge, a key that is not new, a

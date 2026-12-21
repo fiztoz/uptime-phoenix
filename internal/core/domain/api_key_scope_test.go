@@ -12,7 +12,7 @@ func TestAPIKeySurfaceScopes(t *testing.T) {
 			t.Errorf("scope %q should be accepted", s)
 		}
 	}
-	for _, s := range []string{"", "unrecognized", "metrics:read", "ext:", "ext:*:read", "ext:One", "ext:one:write", "ext:one:read:read"} {
+	for _, s := range []string{"", "unrecognized", domain.MCPAutomationScope, "metrics:read", "ext:", "ext:*:read", "ext:One", "ext:one:write", "ext:one:read:read"} {
 		if domain.ValidAPIKeyScope(s) {
 			t.Errorf("unexpected scope %q", s)
 		}
@@ -33,5 +33,12 @@ func TestAPIKeySurfaceScopes(t *testing.T) {
 	}
 	if !domain.APIKeyHasScope([]string{"mcp:read"}, "mcp") || domain.APIKeyHasScope([]string{"mcp"}, "read") {
 		t.Fatal("MCP and REST surface scopes differ")
+	}
+	// An enrolled key reaches /api/mcp like mcp:read and nothing else.
+	automation := []string{domain.MCPAutomationScope}
+	if !domain.APIKeyHasScope(automation, "mcp") || domain.APIKeyHasScope(automation, "read") ||
+		domain.APIKeyHasScope(automation, "write") || domain.APIKeyHasScope(automation, "mcp:read") ||
+		domain.APIKeyExtensionLevel(automation, "one") != "" {
+		t.Fatal("the automation scope must reach /api/mcp only")
 	}
 }

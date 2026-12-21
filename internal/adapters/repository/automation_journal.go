@@ -211,7 +211,7 @@ func (s *AutomationStore) insertEnrollment(ctx context.Context, tx bun.Tx, revis
 	// Only a fresh key can be enrolled: an existing key keeps exactly its
 	// current contract, which is how old keys never gain proposals.
 	if key.UserID != e.OwnerID || !key.Active || key.LastUsedAt != nil ||
-		(!slices.Contains(scopes, "mcp") && !slices.Contains(scopes, "write")) {
+		(!slices.Contains(scopes, domain.MCPAutomationScope) && !slices.Contains(scopes, "write")) {
 		return 0, ports.ErrNotFound
 	}
 	now, err := s.now(ctx, tx)
@@ -426,6 +426,9 @@ func (s *AutomationStore) Prepare(ctx context.Context, op domain.AutomationOpera
 			!slices.Contains(e.Actions, op.Action) || !enrollmentCovers(e, op.Target) {
 			return ports.ErrNotFound
 		}
+		if err := withinPlanLimits(ctx, tx, op.OwnerID, op.KeyID, now); err != nil {
+			return err
+		}
 		op.OperationID = "op_" + rand.Text()
 		op.CreatedAt = time.Unix(now, 0).UTC()
 		op.ExpiresAt = time.Unix(min(now+int64(domain.AutomationPlanLifetime/time.Second), e.ExpiresAt.Unix()), 0).UTC()
@@ -457,6 +460,30 @@ func (s *AutomationStore) Prepare(ctx context.Context, op domain.AutomationOpera
 		return nil
 	})
 	return out, replay, err
+}
+
+// withinPlanLimits refuses a new plan when the key already has the maximum
+// waiting for approval, or has prepared the hourly maximum. The caller holds
+// the owner lock, so concurrent prepares for one key count each other.
+func withinPlanLimits(ctx context.Context, tx bun.Tx, ownerID, keyID, now int64) error {
+	var pending, recent int64
+	if err := tx.NewRaw(`SELECT COUNT(*) FROM automation_operations
+		WHERE owner_id=? AND key_id=? AND state='pending_confirmation' AND expires_at > ?`,
+		ownerID, keyID, now).Scan(ctx, &pending); err != nil {
+		return err
+	}
+	if pending >= domain.AutomationMaxPendingPlansPerKey {
+		return domain.ErrAutomationPlanLimit
+	}
+	if err := tx.NewRaw(`SELECT COUNT(*) FROM automation_operations
+		WHERE owner_id=? AND key_id=? AND created_at > ?`,
+		ownerID, keyID, now-int64(time.Hour/time.Second)).Scan(ctx, &recent); err != nil {
+		return err
+	}
+	if recent >= domain.AutomationMaxPlansPerKeyPerHour {
+		return domain.ErrAutomationPlanLimit
+	}
+	return nil
 }
 
 func enrollmentCovers(e domain.AutomationEnrollment, t domain.AutomationTarget) bool {

@@ -144,7 +144,7 @@ func requireLiveKey(ctx context.Context, tx bun.Tx, op domain.AutomationOperatio
 	}
 	var scopes []string
 	_ = json.Unmarshal([]byte(key.Scopes), &scopes)
-	scope := "mcp"
+	scope := domain.MCPAutomationScope
 	if op.Origin == domain.TransportREST {
 		scope = "write"
 	}

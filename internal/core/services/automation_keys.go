@@ -211,7 +211,7 @@ func (s *AutomationEnrollments) finishEnrollment(ctx context.Context, userID int
 	}
 	now := s.clock.Now().UTC().Truncate(time.Second)
 	expires := now.Add(time.Duration(req.Days)*24*time.Hour - automationClockSlack)
-	scopes := []string{"mcp"}
+	scopes := []string{domain.MCPAutomationScope}
 	e := domain.AutomationEnrollment{
 		OwnerID: userID, EnrolledBy: userID, OwnerPrivilegeRevision: user.PrivilegeRevision,
 		Actions: domain.AutomationEnrollableActions(), GroupIDs: req.GroupIDs, ExpiresAt: expires,

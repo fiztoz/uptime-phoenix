@@ -93,10 +93,15 @@ func TestEnrolledKeyOnlyPrepares(t *testing.T) {
 		t.Fatal(err)
 	}
 	access := services.NewAccessService(users, memory.NewUserPermissionRepo(), nil, nil)
-	enrollments := &stubEnrollments{byKey: map[int64]domain.AutomationEnrollment{21: {
-		ID: 1, Revision: 1, KeyID: 21, OwnerID: owner.ID, EnrolledBy: owner.ID, OwnerPrivilegeRevision: stored.PrivilegeRevision,
-		Actions: []domain.AutomationAction{domain.ActionMonitorCreate}, GroupIDs: []int64{3}, ExpiresAt: time.Now().Add(time.Hour),
-	}}}
+	enrollmentFor := func(id, keyID int64) domain.AutomationEnrollment {
+		return domain.AutomationEnrollment{
+			ID: id, Revision: 1, KeyID: keyID, OwnerID: owner.ID, EnrolledBy: owner.ID, OwnerPrivilegeRevision: stored.PrivilegeRevision,
+			Actions: []domain.AutomationAction{domain.ActionMonitorCreate}, GroupIDs: []int64{3}, ExpiresAt: time.Now().Add(time.Hour),
+		}
+	}
+	// Key 24 was made through enrollment. Key 21 is a plain full mcp key with
+	// an enrollment row, which only a hand-edited database could produce.
+	enrollments := &stubEnrollments{byKey: map[int64]domain.AutomationEnrollment{24: enrollmentFor(1, 24), 21: enrollmentFor(2, 21)}}
 	journal := &stubJournal{}
 	server := func(enabled bool) *httptest.Server {
 		return mcpPolicyServer(t, &Reads{
@@ -107,7 +112,8 @@ func TestEnrolledKeyOnlyPrepares(t *testing.T) {
 		})
 	}
 	off, ts := server(false), server(true)
-	enrolled, plain, readOnly := new(policyKeys["21"]), new(policyKeys["23"]), new(policyKeys["22"])
+	enrolled, plain, readOnly := new(policyKeys["24"]), new(policyKeys["23"]), new(policyKeys["22"])
+	enrolledPlain := new(policyKeys["21"])
 
 	// Switched off: the enrolled key has no state-changing tool at all, while
 	// a never-enrolled key keeps exactly the documented legacy tools.
@@ -116,6 +122,7 @@ func TestEnrolledKeyOnlyPrepares(t *testing.T) {
 
 	checkMutatingTools(t, "plain key, automation on", mcpPolicyClient(t, ts, owner.ID, plain, false), legacyMutationTools)
 	checkMutatingTools(t, "read-only key, automation on", mcpPolicyClient(t, ts, owner.ID, readOnly, false), nil)
+	checkMutatingTools(t, "enrolled plain mcp key, automation on", mcpPolicyClient(t, ts, owner.ID, enrolledPlain, false), nil)
 
 	session := mcpPolicyClient(t, ts, owner.ID, enrolled, false)
 	if got := toolNames(t, session); !slices.Contains(got, "phoenix_prepare_create_monitor") || !slices.Contains(got, "phoenix_get_plan") ||
@@ -140,7 +147,7 @@ func TestEnrolledKeyOnlyPrepares(t *testing.T) {
 	journal.mu.Lock()
 	first := journal.prepared[0]
 	journal.mu.Unlock()
-	if journal.count() != 1 || first.KeyID != 21 || first.Origin != domain.TransportMCP {
+	if journal.count() != 1 || first.KeyID != 24 || first.Origin != domain.TransportMCP {
 		t.Fatal("the plan was not stored for the enrolled key")
 	}
 	status, err := session.CallTool(ctx, &sdk.CallToolParams{Name: "phoenix_get_plan", Arguments: map[string]any{"operation_id": view.OperationID}})
@@ -163,10 +170,10 @@ func TestEnrolledKeyOnlyPrepares(t *testing.T) {
 
 	// Ending the enrollment keeps the key out of the legacy tools for good.
 	enrollments.mu.Lock()
-	ended := enrollments.byKey[21]
+	ended := enrollments.byKey[24]
 	at := time.Now()
 	ended.RevokedAt = &at
-	enrollments.byKey[21] = ended
+	enrollments.byKey[24] = ended
 	enrollments.mu.Unlock()
 	refused("revoked enrollment", map[string]any{"request_id": "req-4", "group_id": 3, "name": "x", "url": "https://a.example.com/"}, "revoked")
 	if got := toolNames(t, mcpPolicyClient(t, ts, owner.ID, enrolled, false)); slices.ContainsFunc(legacyMutationTools, func(name string) bool { return slices.Contains(got, name) }) {
