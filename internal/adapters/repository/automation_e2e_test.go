@@ -503,7 +503,7 @@ func verifyAutomationEndToEnd(t *testing.T, engine string) {
 		if count(t, "SELECT COUNT(*) FROM user_permissions WHERE user_id=? AND monitor_id=?", owner.ID, monitorID) != 1 ||
 			count(t, "SELECT COUNT(*) FROM monitor_notification WHERE monitor_id=? AND notification_id=?", monitorID, alerting.ID) != 1 ||
 			count(t, "SELECT COUNT(*) FROM monitor_probe_assignment_sets WHERE monitor_id=?", monitorID) != 1 ||
-			count(t, "SELECT COUNT(*) FROM automation_audit WHERE operation_id=? AND origin='mcp' AND monitor_id=?", mcpPlan.OperationID, monitorID) != 1 {
+			count(t, "SELECT COUNT(*) FROM automation_audit WHERE operation_id=? AND origin='mcp' AND result_monitor_id=?", mcpPlan.OperationID, monitorID) != 1 {
 			t.Fatal("the created monitor is missing a link or its audit record")
 		}
 		if got := bus.updates(); !slices.Equal(got, []int64{monitorID}) {
@@ -596,7 +596,7 @@ func verifyAutomationEndToEnd(t *testing.T, engine string) {
 
 	t.Run("Cancel", func(t *testing.T) {
 		s := connect(t, on, keyAuth)
-		name := mcpName + "-cancelled"
+		name := mcpName + "-canceled"
 		plan, refused := callTool(t, s, "phoenix_prepare_create_monitor", monitorArgs("e2e-mcp-cancel", name, "https://status.example.com/cancel", folder.ID))
 		if refused != "" {
 			t.Fatal(refused)
@@ -606,11 +606,11 @@ func verifyAutomationEndToEnd(t *testing.T, engine string) {
 			t.Fatalf("cancel: %d %s", code, raw)
 		}
 		if code, raw := approve(t, on, plan.OperationID); code != http.StatusConflict {
-			t.Fatalf("approved a cancelled plan: %d %s", code, raw)
+			t.Fatalf("approved a canceled plan: %d %s", code, raw)
 		}
 		after, refused := callTool(t, s, "phoenix_get_plan", map[string]any{"operation_id": plan.OperationID})
 		if refused != "" || after.State != string(domain.OperationCancelled) || monitorsNamed(t, name) != 0 {
-			t.Fatalf("cancelled plan: %+v %s", after, refused)
+			t.Fatalf("canceled plan: %+v %s", after, refused)
 		}
 	})
 
