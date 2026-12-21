@@ -141,7 +141,7 @@ func (s *AutomationStore) ListEnrollments(ctx context.Context, ownerID int64) ([
 	}
 	var keys []APIKeyModel
 	if err := s.db.NewSelect().Model(&keys).Where("user_id = ?", ownerID).
-		Where("id IN (?)", bun.In(keyIDs)).Scan(ctx); err != nil {
+		Where("id IN (?)", bun.List(keyIDs)).Scan(ctx); err != nil {
 		return nil, err
 	}
 	byID := make(map[int64]*APIKeyModel, len(keys))
