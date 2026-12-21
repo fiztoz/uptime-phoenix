@@ -984,9 +984,15 @@ func verifyAutomationJournal(t *testing.T, f totpReplayFixture, scenario string)
 		if f.engine == "mariadb" {
 			journal, challenges, apply, enroll = "107_automation_journal", "108_automation_challenges", "109_automation_apply", "110_automation_enrollment_challenges"
 		}
+		_, before := enrolled(t)
 		u := admin(t)
 		// Down then up: the tables and the revision column come back empty.
 		must(t, runEngineMigration(t, f.db, f.engine, enroll, "down"))
+		// A rollback must not leave an enrolled key active for a release that
+		// would hand it the older direct admin tools.
+		if read(t, "SELECT COUNT(*) FROM api_keys WHERE id=? AND active=?", before.KeyID, true) != 0 {
+			t.Fatal("rolling back left an enrolled key active")
+		}
 		must(t, runEngineMigration(t, f.db, f.engine, apply, "down"))
 		must(t, runEngineMigration(t, f.db, f.engine, challenges, "down"))
 		must(t, runEngineMigration(t, f.db, f.engine, journal, "down"))

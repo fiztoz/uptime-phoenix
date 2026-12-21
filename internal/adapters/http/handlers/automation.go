@@ -115,6 +115,10 @@ func mapAutomationError(c echo.Context, err error) error {
 		return c.JSON(http.StatusConflict, errorBody("this plan has already ended; ask for a new one"))
 	case errors.Is(err, ports.ErrNotFound):
 		return c.JSON(http.StatusNotFound, errorBody("not found"))
+	case errors.Is(err, services.ErrWebAuthnChallenge):
+		// Not 401: the session is fine, only this passkey answer failed, and a
+		// 401 would sign the owner out and lose what they were doing.
+		return c.JSON(http.StatusBadRequest, errorBody("the passkey check failed or took too long; try again"))
 	default:
 		return mapAuthError(c, err)
 	}
@@ -257,7 +261,8 @@ func (h *AutomationHandlers) ListEnrollments(c echo.Context) error {
 	return c.JSON(http.StatusOK, out)
 }
 
-// BeginEnrollment handles POST /api/automation/enrollments/begin.
+// BeginEnrollment handles POST /api/automation/enrollments/begin. The body
+// names the key, folders and days; the passkey answer is bound to them.
 func (h *AutomationHandlers) BeginEnrollment(c echo.Context) error {
 	userID, ok := h.owner(c)
 	if !ok {
@@ -266,7 +271,12 @@ func (h *AutomationHandlers) BeginEnrollment(c echo.Context) error {
 	if !h.enabled {
 		return automationDisabled(c)
 	}
-	options, expires, err := h.enrollments.BeginEnrollment(c.Request().Context(), userID, bearerToken(c.Request()))
+	var req AutomationEnrollRequest
+	if err := c.Bind(&req); err != nil {
+		return badRequest(c, "invalid request body")
+	}
+	options, expires, err := h.enrollments.BeginEnrollment(c.Request().Context(), userID, bearerToken(c.Request()),
+		services.AutomationEnrollmentRequest{Name: req.Name, GroupIDs: req.GroupIDs, Days: req.Days})
 	if err != nil {
 		return mapAutomationError(c, err)
 	}

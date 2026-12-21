@@ -142,7 +142,7 @@ func TestAutomationRoutesSwitchedOffAndPasskeyOnly(t *testing.T) {
 	expect(http.MethodGet, "/off"+plan, nil, "", http.StatusUnauthorized, "")
 	expect(http.MethodPost, "/on/enrollments/begin", nil, "", http.StatusUnauthorized, "")
 
-	expect(http.MethodPost, "/off/enrollments/begin", nil, login.Token, http.StatusNotFound, "not enabled")
+	expect(http.MethodPost, "/off/enrollments/begin", map[string]any{"group_ids": []int64{3}, "days": 7}, login.Token, http.StatusNotFound, "not enabled")
 	expect(http.MethodPost, "/off/enrollments/finish", map[string]any{"credential": map[string]any{}}, login.Token, http.StatusNotFound, "not enabled")
 	expect(http.MethodPost, "/off"+plan+"/approve/begin", nil, login.Token, http.StatusNotFound, "not enabled")
 	expect(http.MethodPost, "/off"+plan+"/approve/finish", map[string]any{"credential": map[string]any{}}, login.Token, http.StatusNotFound, "not enabled")
@@ -152,7 +152,9 @@ func TestAutomationRoutesSwitchedOffAndPasskeyOnly(t *testing.T) {
 	expect(http.MethodDelete, "/off/enrollments/5", nil, login.Token, http.StatusNoContent, "")
 
 	expect(http.MethodGet, "/on"+plan, nil, login.Token, http.StatusOK, `"can_approve":true`)
-	expect(http.MethodPost, "/on/enrollments/begin", nil, login.Token, http.StatusNotFound, "no passkeys")
+	choice := map[string]any{"name": "bot", "group_ids": []int64{3}, "days": 7}
+	expect(http.MethodPost, "/on/enrollments/begin", map[string]any{"days": 7}, login.Token, http.StatusBadRequest, "folders")
+	expect(http.MethodPost, "/on/enrollments/begin", choice, login.Token, http.StatusNotFound, "no passkeys")
 	expect(http.MethodPost, "/on"+plan+"/approve/begin", nil, login.Token, http.StatusNotFound, "no passkeys")
 	if stub.issued != 0 {
 		t.Fatal("an owner without a passkey got a challenge")
