@@ -116,6 +116,9 @@ spec:
             {{- with (include "phoenix.gatewaySignerEnv" . | trim) }}
             {{- . | nindent 12 }}
             {{- end }}
+            {{- with (include "phoenix.mcpOAuthEnv" . | trim) }}
+            {{- . | nindent 12 }}
+            {{- end }}
             {{- with .Values.config.env }}
             {{- toYaml . | nindent 12 }}
             {{- end }}

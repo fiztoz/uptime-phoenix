@@ -52,8 +52,9 @@ type mcpAuthorizationServerView struct {
 // forwarding headers, and it advertises only what is implemented: public
 // pre-registered clients, the code flow with S256 PKCE, refresh rotation and
 // the one read scope. No registration, revocation or OpenID endpoints.
-// NewRouter mounts neither document until the whole OAuth runtime ships:
-// advertising a server that cannot complete a flow would strand clients.
+// NewRouter mounts both documents only with the rest of the OAuth runtime
+// (MCP_OAUTH_ENABLED): advertising a server that cannot complete a flow would
+// strand clients.
 type MCPOAuthDiscoveryHandlers struct {
 	resource mcpProtectedResourceView
 	server   mcpAuthorizationServerView
