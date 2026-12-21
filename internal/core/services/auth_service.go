@@ -239,6 +239,10 @@ type realClock struct{}
 
 func (realClock) Now() time.Time { return time.Now().UTC() }
 
+// SystemClock returns the wall clock in UTC, for services wired outside this
+// package that take a ports.Clock.
+func SystemClock() ports.Clock { return realClock{} }
+
 // SetUserChangeHook registers a callback after a user row is written (update,
 // delete, TOTP). Used to drop AccessService's in-process user cache.
 func (s *AuthService) SetUserChangeHook(fn func(userID int64)) {

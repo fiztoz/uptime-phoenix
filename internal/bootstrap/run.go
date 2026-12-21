@@ -892,7 +892,28 @@ func Run(cfg Config) error {
 	if cfg.ProbesEnabled {
 		regions = services.NewMonitorRegionsService(healthSvc, cfg.JWTSecret)
 	}
+	// MCP write access (L01). The store and the enrolled-key check are always
+	// wired so an enrolled key never sees the older direct admin tools; the
+	// flag only decides whether keys can propose and owners can enroll.
+	automationStore := repo.NewAutomationStore(db)
+	var approver ports.WebAuthnApprover
+	if waErr == nil && webAuthnProvider != nil {
+		approver = webAuthnProvider
+	}
+	automationProposals := services.NewAutomationProposals(repos.user, automationStore, automationStore, repos.monitorGroup, accessSvc, nil)
+	automationApproval := services.NewAutomationApproval(repos.user, repos.webAuthnCred, approver, automationStore, automationStore, services.SystemClock()).
+		WithApplier(automationStore, bus, accessSvc)
+	automationHandlers := handlers.NewAutomationHandlers(cfg.MCPAutomationEnabled,
+		services.NewAutomationEnrollments(repos.user, repos.webAuthnCred, approver, automationStore, automationStore, repos.monitorGroup, accessSvc, nil),
+		services.NewAutomationReviews(automationStore, automationApproval))
+	if cfg.MCPAutomationEnabled {
+		log.Info("MCP automation enabled: enrolled keys can prepare plans for passkey approval")
+	}
+	// Always sweep: plans and challenges made while the flag was on still
+	// expire and are pruned after it is switched off.
+	go automationSweepLoop(ctx, automationStore, log)
 	httpOpts := httppkg.RouterOptions{
+		Automation:    automationHandlers,
 		Investigation: investigation,
 		HealthSummary: healthSummary,
 		Regions:       regions,
@@ -901,6 +922,7 @@ func Run(cfg Config) error {
 			Investigation: investigation, HealthSummary: healthSummary, Access: accessSvc, Monitors: monitorSvc,
 			Heartbeats: heartbeatSvc, Stats: monitorStatsSvc, Regional: regionalSvc, Alerts: alertSvc,
 			Federation: federation,
+			Automation: automationProposals, AutomationEnabled: cfg.MCPAutomationEnabled,
 			CatalogReads: phoenixmcp.CatalogReads{
 				Auth: authSvc, Incidents: statusPageSvc, Maintenance: maintenanceSvc, Extensions: extensionHandlers,
 			},
@@ -1540,6 +1562,31 @@ func deliveryConsumerLoop(ctx context.Context, consumer *services.DeliveryOutbox
 			}
 			if processed > 0 {
 				log.Info("deliveries processed", "count", processed)
+			}
+		}
+	}
+}
+
+// automationSweepLoop records expired plans and removes settled plans and
+// spent or expired challenges past their retention. Every replica may run it:
+// each statement is idempotent on the database clock.
+func automationSweepLoop(ctx context.Context, store *repo.AutomationStore, log *logger.SlogLogger) {
+	ticker := time.NewTicker(10 * time.Minute)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+			sweepCtx, cancel := context.WithTimeout(ctx, time.Minute)
+			expired, pruned, err := store.Sweep(sweepCtx)
+			cancel()
+			if err != nil {
+				log.Error("MCP automation sweep failed", "error", err)
+				continue
+			}
+			if expired+pruned > 0 {
+				log.Info("MCP automation sweep", "expired", expired, "pruned", pruned)
 			}
 		}
 	}
