@@ -66,3 +66,21 @@ type AutomationApplier interface {
 	// monitor and returns the receipt and the created monitor.
 	ApplyAutomationCreate(ctx context.Context, policy domain.AutomationPolicy, c domain.AutomationChallenge, approverID int64) (domain.AutomationReceipt, *domain.Monitor, error)
 }
+
+// AutomationKeyEnroller creates enrolled keys for owner self-enrollment (L01).
+// A new key and its enrollment are made in the same commit that spends the
+// owner's passkey challenge, so a key is never left half enrolled and an
+// answer is never used twice.
+type AutomationKeyEnroller interface {
+	// IssueEnrollmentChallenge stores a challenge for the active owner in one
+	// session, valid for at most 60 seconds of database time. It replaces any
+	// unspent enrollment challenge of that owner and session.
+	IssueEnrollmentChallenge(ctx context.Context, c domain.AutomationEnrollmentChallenge) (domain.AutomationEnrollmentChallenge, error)
+	// CreateEnrolledKey spends c, stores key and stores e for it, all in one
+	// commit. It sets key.ID and returns the stored enrollment. A spent,
+	// expired or mismatched challenge is ErrNotFound and stores nothing.
+	CreateEnrolledKey(ctx context.Context, c domain.AutomationEnrollmentChallenge, key *domain.APIKey, e domain.AutomationEnrollment) (domain.AutomationEnrollment, error)
+	// ListEnrollments returns the owner's enrollments, newest first, revoked
+	// ones included.
+	ListEnrollments(ctx context.Context, ownerID int64) ([]domain.AutomationEnrollmentSummary, error)
+}

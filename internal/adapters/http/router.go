@@ -30,6 +30,11 @@ const (
 // RouterOptions configures global HTTP middleware (Phase 3 hardening).
 type RouterOptions struct {
 	MCP echo.HandlerFunc
+	// Automation is the signed-in side of MCP write access (L01): enrolled
+	// keys, plan review, cancel and passkey approval. Nil leaves the routes
+	// unregistered; the handlers themselves refuse enrolling and approving
+	// while MCP_AUTOMATION_ENABLED is off.
+	Automation *handlers.AutomationHandlers
 	// MCPOAuth lets /api/mcp accept OAuth access tokens as a distinct read-only
 	// principal. Nil (MCP_OAUTH_ENABLED off) leaves the route on session and
 	// API-key authentication only.
@@ -657,6 +662,20 @@ func NewRouter(
 		maintMonGroup.POST("", maintenanceHandlers.AssignMonitor, sessionAuth, requireMaintenance)
 		maintMonGroup.DELETE("/:monitor_id", maintenanceHandlers.UnassignMonitor, sessionAuth, requireMaintenance)
 		maintMonGroup.GET("", maintenanceHandlers.ListMonitors, readAuth)
+	}
+
+	// MCP automation (L01). Session only: an API key or OAuth token can never
+	// review, approve or enroll. Passkey ceremonies share the sign-in budgets.
+	if opts.Automation != nil && authSvc != nil {
+		automation := e.Group("/api/automation", sessionAuth)
+		automation.GET("/operations/:id", opts.Automation.GetPlan)
+		automation.POST("/operations/:id/cancel", opts.Automation.CancelPlan)
+		automation.POST("/operations/:id/approve/begin", opts.Automation.BeginApproval, authBeginLimit)
+		automation.POST("/operations/:id/approve/finish", opts.Automation.FinishApproval, signInLimit)
+		automation.GET("/enrollments", opts.Automation.ListEnrollments)
+		automation.POST("/enrollments/begin", opts.Automation.BeginEnrollment, authBeginLimit)
+		automation.POST("/enrollments/finish", opts.Automation.FinishEnrollment, signInLimit)
+		automation.DELETE("/enrollments/:id", opts.Automation.RevokeEnrollment)
 	}
 
 	// API key routes — ADMIN-ONLY, reads included. An API key is a credential that
