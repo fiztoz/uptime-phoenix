@@ -19,8 +19,8 @@ import (
 // session, so any replica can verify the answer.
 //
 // Verifying a proof applies nothing. VerifyApproval returns the challenge
-// binding, and the applying commit (a later P02 slice) spends it in the same
-// transaction as its effect. No route calls this service yet.
+// binding, and the applying commit spends it in the same transaction as its
+// effect. The signed-in review routes (L01) call it through AutomationReviews.
 type AutomationApproval struct {
 	users      ports.UserRepository
 	creds      ports.WebAuthnCredentialRepository

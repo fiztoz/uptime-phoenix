@@ -195,3 +195,31 @@ func TestValidateAutomationChallenge(t *testing.T) {
 		t.Fatal("challenge lifetime drifted from the plan's 60 seconds")
 	}
 }
+
+func TestValidateAutomationEnrollmentChallenge(t *testing.T) {
+	a, b := strings.Repeat("ab", 32), strings.Repeat("cd", 32)
+	valid := AutomationEnrollmentChallenge{OwnerID: 1, SessionDigest: a, ChallengeDigest: b}
+	if err := ValidateAutomationEnrollmentChallenge(valid); err != nil {
+		t.Fatal(err)
+	}
+	for name, mutate := range map[string]func(*AutomationEnrollmentChallenge){
+		"owner":       func(c *AutomationEnrollmentChallenge) { c.OwnerID = 0 },
+		"session":     func(c *AutomationEnrollmentChallenge) { c.SessionDigest = "" },
+		"challenge":   func(c *AutomationEnrollmentChallenge) { c.ChallengeDigest = strings.ToUpper(b) },
+		"same digest": func(c *AutomationEnrollmentChallenge) { c.ChallengeDigest = a },
+	} {
+		c := valid
+		mutate(&c)
+		if err := ValidateAutomationEnrollmentChallenge(c); !errors.Is(err, ErrValidation) {
+			t.Errorf("%s: expected validation error, got %v", name, err)
+		}
+	}
+	actions := AutomationEnrollableActions()
+	if len(actions) != 1 || actions[0] != ActionMonitorCreate {
+		t.Fatalf("this release enrolls monitor.create only, got %v", actions)
+	}
+	actions[0] = ActionMonitorDelete
+	if AutomationEnrollableActions()[0] != ActionMonitorCreate {
+		t.Fatal("callers must not be able to widen the enrollable actions")
+	}
+}

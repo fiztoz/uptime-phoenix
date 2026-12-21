@@ -166,8 +166,8 @@ const (
 
 // AuthorizeProposal allows a proposal only at the intersection of the
 // enrollment, the owner's live rights and the target. With no enrollment it
-// always refuses. Enrollments can be stored since P02, but nothing creates
-// one yet, so this is still the state of every key.
+// always refuses, which is the state of every key made before L01 and of
+// every key not made through owner self-enrollment.
 func AuthorizeProposal(policy AutomationPolicy, req ProposalRequest, now time.Time) error {
 	if req.Caller != CallerAPIKey {
 		// Sessions approve rather than propose, and OAuth apps stay read-only.

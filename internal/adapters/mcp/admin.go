@@ -98,13 +98,16 @@ func mcpWritable(p principal) bool {
 // canAdminister resolves the current owner from storage, not from the token that
 // was presented, so a demoted administrator loses the mutation tools on the very
 // next request. Mutations additionally require an API key holding the full mcp
-// scope: a session cookie or a mcp:read key never exposes them.
+// scope that was never enrolled for automation: a session cookie, a mcp:read
+// key or an enrolled key never exposes them.
 func (r *Reads) canAdminister(ctx context.Context, p principal) bool {
 	if r == nil || r.Access == nil || p.UserID <= 0 || p.OAuth != nil || !mcpWritable(p) {
 		return false
 	}
 	admin, err := r.Access.IsAdmin(services.WithLiveAccess(ctx), p.UserID)
-	return err == nil && admin
+	// A key enrolled for automation, even revoked or expired, never gets
+	// direct mutations: its writes go through a plan its owner approves.
+	return err == nil && admin && !r.keyEnrolled(ctx, p)
 }
 
 // adminTool registers one mutation. Registration already proves a live admin

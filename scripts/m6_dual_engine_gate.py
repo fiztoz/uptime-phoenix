@@ -228,7 +228,8 @@ REQUIRED |= {
         "PrivilegeChangeEndsAutomation", "CancelExpireAndPrune", "ConcurrentPrepare",
         "RevokeEnrollment", "ChallengeLifecycle", "ChallengeBindings",
         "ConcurrentConsume", "ApplyCreate", "ApplyRefusals",
-        "ApplyRollsBackWithoutAudit", "ConcurrentApply", "JournalMigration",
+        "ApplyRollsBackWithoutAudit", "ConcurrentApply", "EnrolledKeyLifecycle",
+        "EnrolledKeyRefusals", "JournalMigration",
     )
 }
 
