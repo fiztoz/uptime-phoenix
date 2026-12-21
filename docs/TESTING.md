@@ -297,7 +297,7 @@ owner's active default notifications, the creator grant, a settled plan with
 its receipt, a spent challenge and an audit record that outlives pruning; a
 repeat to create nothing; every refusal (other approver, key deactivated,
 narrowed or expired, enrollment revoked, capability changed, plan expired or
-canceled, other session or plan digest, expired or spent challenge, disabled
+canceled, folder deleted, other session or plan digest, expired or spent challenge, disabled
 owner, non-admin under the pilot) to leave no effect; a failed audit write
 to roll everything back; and two concurrent approvals to commit once. The challenge cases require a challenge to last at most 60 seconds
 and never past its plan, to be spent once across replicas, to be refused for
