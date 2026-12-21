@@ -990,7 +990,7 @@ func verifyAutomationJournal(t *testing.T, f totpReplayFixture, scenario string)
 			op, _, err := a.Prepare(ctx, intent(u, e, request))
 			return op, err
 		}
-		var waiting []domain.AutomationOperation
+		waiting := make([]domain.AutomationOperation, 0, domain.AutomationMaxPendingPlansPerKey)
 		for i := range domain.AutomationMaxPendingPlansPerKey {
 			op, err := prepare(t, fmt.Sprintf("pending-%d", i))
 			must(t, err)
