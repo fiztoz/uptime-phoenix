@@ -1651,8 +1651,9 @@ export const realtime = createWsStore(`${location.protocol === 'https:' ? 'wss' 
 
 ### External MCP authorization
 
-**Internal services only.** Phoenix does not yet advertise an OAuth server,
-expose token issuance or accept OAuth credentials at `/api/mcp`. Existing OIDC login makes Phoenix a
+**Opt-in.** With `MCP_OAUTH_ENABLED=true`, Phoenix is an OAuth authorization
+server for operator-registered MCP apps and accepts their access tokens at
+`/api/mcp`. Otherwise none of it is mounted (see Enablement below). Existing OIDC login makes Phoenix a
 relying party. It and passkeys establish a Phoenix browser session, not an
 external application's grant. Unattended API keys remain a separate path.
 
@@ -1671,7 +1672,7 @@ external application's grant. Unattended API keys remain a separate path.
   resource and challenge against both the request and current registration.
   Never persist or log a verifier. No browser JWT or API key is exchanged.
 
-**Browser request and review (test router only).** The initial profile
+**Browser request and review.** The initial profile
 requires the eight singleton fields `client_id`, `redirect_uri`, `resource`,
 `scope`, `response_type`, `code_challenge`, `code_challenge_method` and
 `state` (1–512 printable ASCII bytes). Reject malformed, extra or repeated
@@ -1709,7 +1710,7 @@ at all, because the decision may already have committed. A successful
 decision navigates only to a `redirect_uri` that starts with the reviewed
 callback followed by `?`.
 
-**Review can repeat; it is not consent.** In the test router only,
+**Review can repeat; it is not consent.**
 `POST /api/auth/mcp-consent/decision` accepts one JSON object (at most
 512 bytes) containing exactly `review_id` and `decision` (`allow` or
 `deny`). Require the same HTTPS, exact Origin, single handoff cookie and
@@ -1724,7 +1725,7 @@ gets the original opaque `state`, the trusted origin as `iss`, and either
 a code or `error=access_denied`. Invalid decisions, replay and storage
 errors return no callback. The SPA must never retry an ambiguous decision.
 Do not log request queries, cookies, review IDs or authorization responses
-at any layer. No production route is registered.
+at any layer.
 
 `MCPOAuthCodes` starts **after** browser consent. Migration 102 (MariaDB)
 or 103 (SQLite) adds `mcp_oauth_grants`. One pending row records the subject,
@@ -1801,7 +1802,7 @@ than retrying. Never prune individual entries from a live grant. Deleting a
 grant cascades to its history. Upgrade indexes pre-existing refresh digests;
 downgrade revokes rotated grants before discarding their replay history.
 
-**Token endpoint (test router only).** `POST /oauth/token` serves
+**Token endpoint.** `POST /oauth/token` serves
 pre-registered public clients: `authorization_code` with S256 PKCE, and
 `refresh_token` rotation. It requires HTTPS on the configured host, as the
 browser routes do; otherwise it answers 403 with no body. The body must be
@@ -1831,8 +1832,13 @@ There is no CORS: browser-based clients are out of this profile.
 client IP, as derived by the router's trusted-proxy extractor, before any
 body is read. Every request counts. Redis shares the budget across
 replicas; a Redis failure falls back to a per-replica limit.
+`middleware.MCPOAuthAuthorizeAdmission` gives `GET /oauth/authorize` its
+own budget of 30 a minute per client IP. Starting a request stores nothing,
+but each consent decision needs the request cookie it issues, so this also
+bounds decisions. Both 429s carry `Cache-Control: no-store` and
+`Referrer-Policy: no-referrer`.
 
-**Discovery (unmounted).** `MCPOAuthDiscoveryHandlers` serves RFC 9728
+**Discovery.** `MCPOAuthDiscoveryHandlers` serves RFC 9728
 protected-resource metadata, meant for both
 `/.well-known/oauth-protected-resource/api/mcp` (which MCP clients try
 first) and `/.well-known/oauth-protected-resource`. It also serves RFC 8414
@@ -1853,8 +1859,10 @@ only what is implemented:
 
 There is no registration, revocation, OpenID or client-metadata-document
 endpoint. The route paths are exported constants, because the metadata
-names them. Discovery is published only in the release that mounts the
-routes, so no client is pointed at a flow it cannot complete.
+names them. Discovery is mounted only together with the routes it names,
+so no client is pointed at a flow it cannot complete. With OAuth off, the
+three metadata paths, `GET /oauth/authorize` and `POST /oauth/token` answer
+a bare 404 from their own routes, not the SPA shell's HTML and 200.
 
 `MCPOAuthAccess.Authenticate` accepts only the access credential type. It
 resolves the current digest, issued grant, both unexpired deadlines and
@@ -1864,7 +1872,7 @@ identity contains only user ID, grant ID, client ID and scope. For each
 MCP request, authenticate anew and invoke the returned check before
 releasing evidence. Checking only the grant ID would miss rotation.
 
-**Bearer access at `/api/mcp` (not wired in production).** With
+**Bearer access at `/api/mcp`.** With
 `RouterOptions.MCPOAuth` set, `middleware.MCPCredential` sends an
 `Authorization: Bearer mcpa_…` request to `MCPOAuthAccess.Authenticate` and
 nowhere else: such a value is never tried as a session token or API key.
@@ -1898,7 +1906,7 @@ recheck, and releases it only if the token is still current: a refresh or
 revocation during the call gets 401 `invalid_token` instead of the answer.
 A failed recheck that is not a refusal gets 503 and nothing else.
 
-**Connected Applications (test router only).** A Phoenix session can list
+**Connected Applications.** A Phoenix session can list
 its own issued, unrevoked grants before their absolute expiry with
 `GET /api/auth/connected-applications`. This includes grants whose access
 token expired but excludes pending codes. Each connection is separate, even
@@ -1929,8 +1937,7 @@ redemption, rotation and revocation. Updating the grant row first
 deadlocks InnoDB against a concurrent refresh (`Error 1213`). A read-only
 check skips the transaction when no write is due. If the write fails,
 `Authenticate` denies the call instead of leaving an accepted credential
-unrecorded. Nothing calls `Authenticate` in production until bearer access
-to `/api/mcp` is enabled.
+unrecorded. With OAuth off, nothing calls `Authenticate`.
 
 `DELETE /api/auth/connected-applications/:id` requires the exact trusted
 Origin. Both operations require session-only middleware and HTTPS on the
@@ -1944,8 +1951,8 @@ working client registration or unexpired access token.
 
 **Connected apps settings section.** Settings probes the list endpoint once
 and renders the section, and its jump-nav entry, only when the endpoint
-exists. A 404 or 405 (the production router today) hides both, so nothing
-links to a disabled feature and enabling the backend needs no UI change.
+exists. A 404 or 405 (OAuth off) hides both, so nothing links to a
+disabled feature and enabling the backend needs no UI change.
 Every user sees only their own connections; admin status adds nothing.
 Pages load only on an explicit "Show more". The client rejects a page
 unless IDs strictly decrease below the requested cursor and any next cursor
@@ -1957,7 +1964,7 @@ DELETE. An unclear answer keeps the row and reports the failure; nothing is
 resent automatically. A manual retry is safe, because a repeat returns 404
 and the row is then removed as already disconnected.
 
-**Configuration (opt-in; refused in this release).** OAuth for external MCP
+**Configuration (opt-in).** OAuth for external MCP
 clients is off unless `MCP_OAUTH_ENABLED=true`. `MCP_OAUTH_CLIENTS` is the
 operator's client registry: exactly one JSON array of at most 64 objects,
 each with exactly `id`, `name` and `redirect_uri`, under 64 KiB. Startup
@@ -1968,22 +1975,42 @@ credentials. That origin, with its host lowercased and a default `:443`
 dropped, is the issuer, the MCP audience and the only host the OAuth routes
 answer on. The browser handoff's installation key is `JWT_SECRET`,
 domain-separated by HMAC; rotating it voids in-flight consent requests
-(ten minutes at most), not issued grants. Until `/api/mcp` accepts OAuth
-access tokens, startup **refuses** `MCP_OAUTH_ENABLED=true` with an error
-saying so, rather than letting the switch turn on consent and token
-issuance for credentials nothing accepts.
+(ten minutes at most), not issued grants. Phoenix does not terminate TLS,
+and every OAuth route requires HTTPS, which it can see only through a
+trusted proxy's `X-Forwarded-Proto`. So startup **refuses**
+`MCP_OAUTH_ENABLED=true` unless `TRUSTED_PROXY_CIDRS` lists that proxy.
 
 On the enabled path only, `run.go` starts `mcpOAuthCleanupLoop`, which
 calls `PruneExpired` once a minute until shutdown. Each replica may run it.
 A failed pass is logged and retried on the next tick. Disabled
 installations run no OAuth worker at all.
 
-Before enabling this flow: mount the routes with their admission limits,
-publish discovery and lift the `MCP_OAUTH_ENABLED` refusal. (The token endpoint, the
-consent page and the Connected apps settings section already exist; the
-pages appear only once the backend does.) Set
-`RouterOptions.MCPOAuth` in `run.go` so `/api/mcp` accepts the tokens it
-issues. Keep resource authorization in `AccessService`; do not infer rights
+**Enablement.** On the enabled path, `newMCPOAuthRuntime` builds one
+policy and one store, and from them both `RouterOptions.MCPOAuth` (the
+bearer check at `/api/mcp`) and `RouterOptions.MCPOAuthRoutes`. NewRouter
+mounts the routes only when both are set, so Phoenix never issues tokens
+that `/api/mcp` would refuse:
+
+| Route | Guard |
+| --- | --- |
+| `GET /.well-known/oauth-protected-resource[/api/mcp]`, `GET /.well-known/oauth-authorization-server` | none; built from configuration |
+| `GET /oauth/authorize` | `MCPOAuthAuthorizeAdmission`; HTTPS on the configured origin |
+| `POST /oauth/token` | `MCPOAuthTokenAdmission`; HTTPS on the configured origin |
+| `POST /api/auth/mcp-consent/review`, `/decision` | session-only `AuthMiddleware`; HTTPS, exact Origin, handoff cookie |
+| `GET /api/auth/connected-applications`, `DELETE …/:id` | session-only `AuthMiddleware`; HTTPS; exact Origin on DELETE |
+
+The global per-IP rate limit applies to all of them as well. API keys and
+OAuth tokens are refused on the session routes by the handlers too. The
+consent page and the Connected apps section need no flag: they appear
+once their APIs answer. Helm exposes `mcpOAuth.enabled` and
+`mcpOAuth.clients` and renders them only into the pods that serve the API,
+with the same prerequisites checked at render time. Turning OAuth off
+unmounts everything and stops `/api/mcp` accepting the tokens; grants stay
+stored and work again if it is turned back on before they expire. Removing
+a client from `MCP_OAUTH_CLIENTS` invalidates its grants, because each
+token is checked against the current registration.
+
+Keep resource authorization in `AccessService`; do not infer rights
 from the owner's login or carry cached owner privileges across calls.
 Login and app consent are not approval for a sensitive operation.
 

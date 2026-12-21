@@ -381,7 +381,7 @@ cannot revoke the grant. Racing refresh with owner revocation must leave
 neither generation usable, regardless of which operation committed first.
 No skipped engine counts as a pass.
 
-### MCP OAuth connected applications (test router only)
+### MCP OAuth connected applications
 
 Use an **owned disposable database only**; these fixtures reset tables.
 
@@ -454,17 +454,63 @@ go test -race -count=1 -v -run 'MCPOAuth' ./internal/bootstrap
 is off by default and needs nothing else to stay off. A registry is
 validated as soon as `MCP_OAUTH_CLIENTS` is set: it needs an https
 `PUBLIC_URL` and a well-formed document. A complete, valid configuration
-still gets the explicit not-available refusal for `MCP_OAUTH_ENABLED=true`.
+turns OAuth on; without `TRUSTED_PROXY_CIDRS` it is refused, since Phoenix
+would never see HTTPS.
 The parser and origin tests pin the accepted shapes: unknown fields, null
 entries, trailing data, size and count are rejected, and host case and a
 default port are normalized.
+
+`TestNewMCPOAuthRuntime` builds the runtime as `run.go` does and mounts it
+in the production router. Discovery and an authorization redirect must work
+through the trusted proxy, and the same HTTPS claim from another peer must
+get 403. A weak browser key must be refused.
 
 `TestMCPOAuthCleanupLoop` checks that cleanup survives failed passes,
 logging one warning each. It waits a full interval before its first pass
 and stops with its context. The prune itself is covered by
 `PruneLifecycle` and `PruneBounds` in the retention contract.
 
-### MCP OAuth token endpoint (test router only)
+### MCP OAuth enablement
+
+```sh
+go test -race -count=1 -v -run '^TestMCPOAuthRoutesOff$' ./internal/adapters/http
+go test -race -count=1 -v -run '^TestMCPOAuth(Token|Authorize)Admission$' ./internal/adapters/http/middleware
+python3 -B scripts/test-helm-mcp-oauth.py
+# Destructive repository fixtures: use ONLY an owned disposable MariaDB database.
+: "${TEST_MARIADB_DSN:?Set an owned disposable MariaDB test database}"
+go test -race -count=1 -v -run '^TestMCPOAuthEnablement$' ./internal/adapters/repository
+```
+
+`TestMCPOAuthRoutesOff` checks that with OAuth off, the three metadata
+paths, `GET /oauth/authorize` and `POST /oauth/token` answer a bare 404
+from their own routes rather than the SPA shell. The session APIs the
+consent page and the Connected apps section probe must answer 404 or 405
+to a signed-in user, so both stay hidden. Routes passed without the bearer
+check stay off too.
+
+`TestMCPOAuthEnablement` mounts OAuth in the production router as bootstrap
+does, behind a trusted TLS-terminating proxy, on two replicas with separate
+database handles. Each step runs on a different replica from the one before.
+On **each** engine require:
+- `Discovery`: both metadata documents, and the resource-metadata challenge
+  on an unauthenticated `/api/mcp` call.
+- `ConsentAndExchange`: authorize, review, allow, then exchange the code.
+- `BearerAcrossReplicas`: `phoenix_whoami` reports the OAuth caller on both
+  replicas, and the owner's visibility applies.
+- `ConnectedApplications`: the session lists the connection, with its
+  recorded use. The OAuth token and an API key can neither list nor revoke
+  it.
+- `RevocationEverywhere`: after a session revokes it, the access token gets
+  `invalid_token` on the other replica and the refresh token `invalid_grant`.
+- `Admission`: 30 token requests and 30 authorizations per client IP, as the
+  proxy reports it, then 429; each budget is separate.
+
+The MariaDB gate requires all six. The Helm test renders `mcpOAuth` and
+requires `MCP_OAUTH_ENABLED` only in the pods that serve the API. Render
+must fail without clients, an https `config.publicUrl` or
+`TRUSTED_PROXY_CIDRS`, or with an unknown client field.
+
+### MCP OAuth token endpoint
 
 ```sh
 go test -race -count=1 -v -run '^TestMCPOAuthTokenHTTP$' ./internal/adapters/http/handlers
@@ -496,7 +542,7 @@ code, or reusing a superseded refresh token, must revoke the grant's newest
 pair. The fourth rotation in a burst gets 429 with `Retry-After` and leaves
 the token current. The MariaDB gate requires this case.
 
-### MCP OAuth discovery metadata (unmounted)
+### MCP OAuth discovery metadata
 
 ```sh
 go test -race -count=1 -v -run '^TestMCPOAuthDiscoveryHTTP$' ./internal/adapters/http/handlers
@@ -510,7 +556,7 @@ and `plain` PKCE, another scope, client authentication and unadvertised
 grants are refused. Advertising `plain` or an extra grant, or taking the
 issuer from the request, fails it.
 
-### MCP OAuth bearer access at `/api/mcp` (not wired in production)
+### MCP OAuth bearer access at `/api/mcp`
 
 ```sh
 go test -race -count=1 -v -run '^TestMCPCredential$' ./internal/adapters/http/middleware
@@ -540,7 +586,7 @@ the next call), `FailedRefreshKeepsToken`, `RefreshSupersedes`,
 `ReplayRevokesEverywhere`, `OwnerRevocation`, `SessionAndKeyUnchanged` and
 `InactiveOwner`. The MariaDB gate requires all eight.
 
-### MCP OAuth browser handoff (test router only)
+### MCP OAuth browser handoff
 
 ```sh
 go test -race -count=1 -v -run '^Test(MCPOAuthBrowserHandoff|MCPOAuthBrowserDecision|MCPOAuthBrowserHTTP|ExtensionTicketHTTP)$' \
