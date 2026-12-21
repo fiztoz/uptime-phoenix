@@ -123,3 +123,12 @@ export const automationApi = {
     return api.del(`/automation/enrollments/${id}`);
   },
 };
+
+/** Fetch the default evidence window. Validate the wire response before sharing it. */
+export function fetchInvestigation(monitorId: number, signal: AbortSignal) {
+  return api.get<unknown>(
+    `/automation/v1/monitors/${monitorId}/investigation`,
+    undefined,
+    signal,
+  );
+}

@@ -83,8 +83,10 @@ type Config struct {
 	RateLimitRPS   float64 `env:"RATE_LIMIT_RPS" envDefault:"50"`
 	RateLimitBurst int     `env:"RATE_LIMIT_BURST" envDefault:"100"`
 
-	// MCPOAuthEnabled would turn on OAuth for external MCP clients. This
-	// release refuses true: /api/mcp does not accept OAuth access tokens yet.
+	// MCPOAuthEnabled turns on OAuth for external MCP clients: authorization,
+	// consent, token, discovery, Connected Applications and OAuth bearer access
+	// at /api/mcp. It requires MCP_OAUTH_CLIENTS, an https PUBLIC_URL and the
+	// HTTPS proxy in TRUSTED_PROXY_CIDRS.
 	MCPOAuthEnabled bool `env:"MCP_OAUTH_ENABLED" envDefault:"false"`
 	// MCPOAuthClients is a JSON array of pre-registered public clients, each
 	// {"id","name","redirect_uri"}. Validated whenever set, against an https

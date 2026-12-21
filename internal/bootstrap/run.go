@@ -801,8 +801,13 @@ func Run(cfg Config) error {
 			}()
 		}
 	}
+	var mcpOAuth *services.MCPOAuthAccess
+	var mcpOAuthRoutes *httppkg.MCPOAuthRoutes
 	if cfg.MCPOAuthEnabled {
-		// LoadConfig refuses this until /api/mcp accepts OAuth access tokens.
+		mcpOAuth, mcpOAuthRoutes, err = newMCPOAuthRuntime(cfg, db, trustedProxyCIDRs)
+		if err != nil {
+			return err
+		}
 		// Cleanup belongs to the OAuth runtime and never runs without it.
 		go mcpOAuthCleanupLoop(ctx, repo.NewMCPOAuthStore(db), mcpOAuthCleanupInterval, log)
 	}
@@ -920,6 +925,8 @@ func Run(cfg Config) error {
 				Auth: authSvc, Incidents: statusPageSvc, Maintenance: maintenanceSvc, Extensions: extensionHandlers,
 			},
 		}),
+		MCPOAuth:            mcpOAuth,
+		MCPOAuthRoutes:      mcpOAuthRoutes,
 		RegionalMonitors:    regionalHandlers,
 		ProbeFleet:          handlers.NewProbeFleetHandlers(fleetSvc, cfg.ProbesEnabled),
 		ProbeAdmin:          handlers.NewProbeAdminHandlers(adminSvc, fleetSvc, cfg.ProbesEnabled),
