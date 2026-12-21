@@ -40,6 +40,12 @@ type Reads struct {
 	Regional      *services.MonitorRegionalService
 	Alerts        *services.AlertService
 	Federation    *Federation
+	// Automation is the enrolled-key side of write access (L01). It must be
+	// set whenever enrollments can exist: a key that was ever enrolled never
+	// receives the older direct admin tools. AutomationEnabled additionally
+	// registers the proposal tools; it is off unless MCP_AUTOMATION_ENABLED.
+	Automation        *services.AutomationProposals
+	AutomationEnabled bool
 	CatalogReads
 }
 
@@ -60,6 +66,10 @@ func NewHandler(reads *Reads) echo.HandlerFunc {
 		// tools/call without any cached claim being trusted.
 		if reads.canAdminister(r.Context(), p) {
 			registerAdmin(s, reads, p)
+		}
+		// An enrolled key can only prepare plans that its owner approves.
+		if reads.canPropose(r.Context(), p) {
+			registerAutomation(s, reads, p)
 		}
 		s.AddReceivingMiddleware(func(next sdk.MethodHandler) sdk.MethodHandler {
 			return func(ctx context.Context, method string, req sdk.Request) (sdk.Result, error) {

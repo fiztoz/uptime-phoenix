@@ -276,6 +276,7 @@ admin's key list shows the key's last use after an accepted read.
 
 ```sh
 go test -race -count=1 -run 'Automation|SamePrivileges|OperationID|Pilot|Proposal' ./internal/core/domain
+go test -race -count=1 -run '^TestAutomationApproval' ./internal/core/services
 # Destructive repository fixtures: use ONLY an owned disposable MariaDB database.
 : "${TEST_MARIADB_DSN:?Set an owned disposable MariaDB test database}"
 go test -race -count=1 -v -run '^TestAutomationJournalContract$' ./internal/adapters/repository
@@ -288,8 +289,23 @@ digests (every binding changes them; the request ID and state do not) and
 `EnrollmentInvariants`, `PrepareAndReplay`, `PrepareNeedsLiveEnrollment`,
 `PrivilegeChangeEndsAutomation`, `CancelExpireAndPrune`, `ConcurrentPrepare`,
 `RevokeEnrollment`, `ChallengeLifecycle`, `ChallengeBindings`,
-`ConcurrentConsume` and `JournalMigration`; the MariaDB gate requires all
-eleven. The challenge cases require a challenge to last at most 60 seconds
+`ConcurrentConsume`, `ApplyCreate`, `ApplyRefusals`,
+`ApplyRollsBackWithoutAudit`, `ConcurrentApply`, `EnrolledKeyLifecycle`,
+`EnrolledKeyRefusals` and `JournalMigration`; the MariaDB gate requires all
+seventeen. The enrolled-key cases require one owner passkey challenge, answered
+on another replica, to store exactly one new key with its enrollment, a replay
+to store nothing, and every refusal (other session, other owner, stale
+privileges, over-long lifetime, expired challenge, a key that is not new, a
+disabled owner) to leave no key and, where the challenge matched, the
+challenge unspent. The apply cases require one approved plan
+to create exactly one paused HTTP monitor with its local assignment, only the
+owner's active default notifications, the creator grant, a settled plan with
+its receipt, a spent challenge and an audit record that outlives pruning; a
+repeat to create nothing; every refusal (other approver, key deactivated,
+narrowed or expired, enrollment revoked, capability changed, plan expired or
+canceled, folder deleted, other session or plan digest, expired or spent challenge, disabled
+owner, non-admin under the pilot) to leave no effect; a failed audit write
+to roll everything back; and two concurrent approvals to commit once. The challenge cases require a challenge to last at most 60 seconds
 and never past its plan, to be spent once across replicas, to be refused for
 another owner, session, plan digest or challenge, and to die with a settled
 or invalidated plan. Nothing calls this storage from a route or tool, so no

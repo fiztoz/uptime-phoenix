@@ -91,9 +91,11 @@ type AutomationOperation struct {
 	State         AutomationOperationState
 	StateVersion  int64
 	InvalidReason string
-	CreatedAt     time.Time
-	ExpiresAt     time.Time
-	SettledAt     *time.Time
+	// Receipt is the stored outcome of an applied plan (EncodeAutomationReceipt).
+	Receipt   string
+	CreatedAt time.Time
+	ExpiresAt time.Time
+	SettledAt *time.Time
 }
 
 // ValidateAutomationIntent checks the parts of a plan the caller supplies
@@ -247,4 +249,38 @@ func ValidateAutomationChallenge(c AutomationChallenge) error {
 		return validation("challenge needs an owner, plan, plan digest, session and challenge digest")
 	}
 	return nil
+}
+
+// AutomationEnrollableActions returns the actions an owner can enroll a key
+// for in this release. L01 ships monitor.create only; later slices add more.
+func AutomationEnrollableActions() []AutomationAction {
+	return []AutomationAction{ActionMonitorCreate}
+}
+
+// AutomationEnrollmentChallenge is the single-use passkey challenge an owner
+// answers to create an enrolled key. Only digests are stored, bound to the
+// owner and the signed-in session.
+type AutomationEnrollmentChallenge struct {
+	OwnerID         int64
+	SessionDigest   string
+	ChallengeDigest string
+	ExpiresAt       time.Time
+}
+
+// ValidateAutomationEnrollmentChallenge checks the binding's shape.
+func ValidateAutomationEnrollmentChallenge(c AutomationEnrollmentChallenge) error {
+	if c.OwnerID <= 0 || !ValidAutomationDigest(c.SessionDigest) || !ValidAutomationDigest(c.ChallengeDigest) ||
+		c.SessionDigest == c.ChallengeDigest {
+		return validation("enrollment challenge needs an owner and two distinct digests")
+	}
+	return nil
+}
+
+// AutomationEnrollmentSummary is one enrollment as its owner sees it in
+// settings, with the name and last use of its key.
+type AutomationEnrollmentSummary struct {
+	Enrollment    AutomationEnrollment
+	KeyName       string
+	KeyLastUsedAt *time.Time
+	CreatedAt     time.Time
 }

@@ -24,7 +24,8 @@ func TestAutomationJournalContract(t *testing.T) {
 				"EnrollmentInvariants", "PrepareAndReplay", "PrepareNeedsLiveEnrollment",
 				"PrivilegeChangeEndsAutomation", "CancelExpireAndPrune", "ConcurrentPrepare",
 				"RevokeEnrollment", "ChallengeLifecycle", "ChallengeBindings", "ConcurrentConsume",
-				"JournalMigration",
+				"ApplyCreate", "ApplyRefusals", "ApplyRollsBackWithoutAudit", "ConcurrentApply",
+				"EnrolledKeyLifecycle", "EnrolledKeyRefusals", "JournalMigration",
 			} {
 				t.Run(name, func(t *testing.T) { verifyAutomationJournal(t, f, name) })
 			}
@@ -121,6 +122,55 @@ func verifyAutomationJournal(t *testing.T, f totpReplayFixture, scenario string)
 			SessionDigest: digestOf("session-" + op.OperationID), ChallengeDigest: digestOf(rand.Text()),
 		}
 	}
+	group := func(t *testing.T, owner int64) int64 {
+		t.Helper()
+		now := time.Now().UTC().Truncate(time.Second)
+		g := &repository.MonitorGroupModel{UserID: owner, Name: "group-" + rand.Text(), CreatedAt: now, UpdatedAt: now}
+		_, err := f.db.NewInsert().Model(g).Exec(ctx)
+		must(t, err)
+		return g.ID
+	}
+	notification := func(t *testing.T, owner int64, isDefault, active bool) int64 {
+		t.Helper()
+		now := time.Now().UTC().Truncate(time.Second)
+		n := &repository.NotificationModel{UserID: owner, Name: "n-" + rand.Text(), Type: "webhook", Active: active,
+			IsDefault: isDefault, Config: repository.JSONField{}, CreatedAt: now, UpdatedAt: now}
+		_, err := f.db.NewInsert().Model(n).Exec(ctx)
+		must(t, err)
+		return n.ID
+	}
+	// createPlan enrolls a fresh admin for monitor.create in a new group,
+	// prepares a paused HTTP create and issues its approval challenge.
+	createPlan := func(t *testing.T) (*domain.User, int64, domain.AutomationOperation, domain.AutomationChallenge) {
+		t.Helper()
+		u := admin(t)
+		g := group(t, u.ID)
+		x := enrollment(t, u, key(t, u.ID, "mcp"))
+		x.Actions, x.MonitorIDs, x.GroupIDs = []domain.AutomationAction{domain.ActionMonitorCreate}, nil, []int64{g}
+		id, err := enroller.CreateEnrollment(ctx, x)
+		must(t, err)
+		e, err := a.EnrollmentForKey(ctx, read(t, "SELECT key_id FROM automation_enrollments WHERE id=?", id))
+		must(t, err)
+		_, command, err := domain.NormalizeAutomationHTTPCreate(map[string]any{
+			"name": "Checkout " + rand.Text(), "url": "https://shop.example.com/health", "interval": float64(120),
+		})
+		must(t, err)
+		op := intent(u, e, "create-"+rand.Text())
+		op.Action, op.Target, op.Command = domain.ActionMonitorCreate, domain.AutomationTarget{GroupID: &g}, command
+		stored, _, err := a.Prepare(ctx, op)
+		must(t, err)
+		c := challenge(stored, u.ID)
+		_, err = a.IssueChallenge(ctx, c)
+		must(t, err)
+		return u, g, stored, c
+	}
+	monitorsNamed := func(t *testing.T, op domain.AutomationOperation) int64 {
+		t.Helper()
+		cmd, err := domain.DecodeAutomationHTTPCreate(op.Command)
+		must(t, err)
+		return read(t, "SELECT COUNT(*) FROM monitors WHERE name=?", cmd.Name)
+	}
+	pilot := domain.PilotAutomationPolicy()
 	state := func(t *testing.T, operationID string) string {
 		t.Helper()
 		var s string
@@ -572,21 +622,390 @@ func verifyAutomationJournal(t *testing.T, f totpReplayFixture, scenario string)
 			}
 		}
 
-	case "JournalMigration":
-		journal, challenges := "108_automation_journal", "109_automation_challenges"
-		if f.engine == "mariadb" {
-			journal, challenges = "107_automation_journal", "108_automation_challenges"
+	case "ApplyCreate":
+		u, g, op, c := createPlan(t)
+		def := notification(t, u.ID, true, true)
+		notification(t, u.ID, false, true) // not a default
+		notification(t, u.ID, true, false) // a paused default
+		receipt, created, err := b.ApplyAutomationCreate(ctx, pilot, c, u.ID)
+		must(t, err)
+		if receipt.OperationID != op.OperationID || receipt.MonitorID == 0 || created == nil || created.ID != receipt.MonitorID {
+			t.Fatalf("unexpected receipt %+v", receipt)
 		}
+		// The stored monitor is paused, local, in the group and owned by the owner.
+		model := new(repository.MonitorModel)
+		must(t, f.db.NewSelect().Model(model).Where("id = ?", receipt.MonitorID).Scan(ctx))
+		m := model.ToDomain()
+		if m.Active || m.Type != "http" || m.UserID != u.ID || m.GroupID == nil || *m.GroupID != g ||
+			m.Interval != 120 || m.Config["url"] != "https://shop.example.com/health" || m.Config["method"] != "GET" {
+			t.Fatalf("unexpected monitor %+v", m)
+		}
+		if read(t, "SELECT COUNT(*) FROM monitor_probe_assignments WHERE monitor_id=? AND probe_id=?", m.ID, domain.LocalProbeID) != 1 {
+			t.Fatal("monitor has no local assignment")
+		}
+		if read(t, "SELECT COUNT(*) FROM monitor_notification WHERE monitor_id=?", m.ID) != 1 ||
+			read(t, "SELECT COUNT(*) FROM monitor_notification WHERE monitor_id=? AND notification_id=?", m.ID, def) != 1 {
+			t.Fatal("only the owner's active default notification should be linked")
+		}
+		if read(t, "SELECT COUNT(*) FROM user_permissions WHERE user_id=? AND monitor_id=?", u.ID, m.ID) != 1 {
+			t.Fatal("creator grant missing")
+		}
+		got, err := a.Operation(ctx, u.ID, op.OperationID)
+		must(t, err)
+		if got.State != domain.OperationApplied || got.SettledAt == nil || got.Receipt != domain.EncodeAutomationReceipt(receipt) {
+			t.Fatalf("plan not settled with its receipt: %+v", got)
+		}
+		if read(t, "SELECT COUNT(*) FROM automation_challenges WHERE challenge_digest=? AND spent_at IS NOT NULL", c.ChallengeDigest) != 1 {
+			t.Fatal("challenge not spent")
+		}
+		if read(t, `SELECT COUNT(*) FROM automation_audit WHERE operation_id=? AND owner_id=? AND approver_id=?
+			AND key_id=? AND result_monitor_id=? AND target_group_id=? AND digest=?`,
+			op.OperationID, u.ID, u.ID, op.KeyID, m.ID, g, op.Digest) != 1 {
+			t.Fatal("audit record missing or wrong")
+		}
+		// A lost response is answered by reading the plan; a repeat applies nothing.
+		_, _, err = a.ApplyAutomationCreate(ctx, pilot, c, u.ID)
+		refused(t, err, ports.ErrConflict)
+		if monitorsNamed(t, op) != 1 {
+			t.Fatal("a repeated approval created a second monitor")
+		}
+		// The audit record outlives the plan's pruning.
+		exec(t, "UPDATE automation_operations SET replay_until=? WHERE id=?", now(t)-1, op.ID)
+		_, _, err = a.Sweep(ctx)
+		must(t, err)
+		if read(t, "SELECT COUNT(*) FROM automation_audit WHERE operation_id=?", op.OperationID) != 1 {
+			t.Fatal("pruning removed the audit record")
+		}
+
+	case "ApplyRefusals":
+		cases := map[string]func(t *testing.T, u *domain.User, op domain.AutomationOperation, c *domain.AutomationChallenge){
+			"another approver": func(t *testing.T, u *domain.User, op domain.AutomationOperation, c *domain.AutomationChallenge) {},
+			"key deactivated": func(t *testing.T, u *domain.User, op domain.AutomationOperation, c *domain.AutomationChallenge) {
+				exec(t, "UPDATE api_keys SET active=? WHERE id=?", false, op.KeyID)
+			},
+			"key narrowed": func(t *testing.T, u *domain.User, op domain.AutomationOperation, c *domain.AutomationChallenge) {
+				exec(t, "UPDATE api_keys SET scopes=? WHERE id=?", `["mcp:read"]`, op.KeyID)
+			},
+			"key expired": func(t *testing.T, u *domain.User, op domain.AutomationOperation, c *domain.AutomationChallenge) {
+				exec(t, "UPDATE api_keys SET expires_at=? WHERE id=?", time.Now().UTC().Add(-time.Minute).Truncate(time.Second), op.KeyID)
+			},
+			"enrollment revoked": func(t *testing.T, u *domain.User, op domain.AutomationOperation, c *domain.AutomationChallenge) {
+				must(t, a.RevokeEnrollment(ctx, u.ID, op.EnrollmentID))
+			},
+			"capability changed": func(t *testing.T, u *domain.User, op domain.AutomationOperation, c *domain.AutomationChallenge) {
+				changed, err := users.GetByID(ctx, u.ID)
+				must(t, err)
+				changed.CanCreateGroups = true
+				must(t, users.Update(ctx, changed))
+			},
+			"plan expired": func(t *testing.T, u *domain.User, op domain.AutomationOperation, c *domain.AutomationChallenge) {
+				exec(t, "UPDATE automation_operations SET expires_at=? WHERE id=?", now(t)-1, op.ID)
+			},
+			"plan canceled": func(t *testing.T, u *domain.User, op domain.AutomationOperation, c *domain.AutomationChallenge) {
+				must(t, a.Cancel(ctx, u.ID, op.OperationID))
+			},
+			"another session": func(t *testing.T, u *domain.User, op domain.AutomationOperation, c *domain.AutomationChallenge) {
+				c.SessionDigest = digestOf(rand.Text())
+			},
+			"challenge expired": func(t *testing.T, u *domain.User, op domain.AutomationOperation, c *domain.AutomationChallenge) {
+				exec(t, "UPDATE automation_challenges SET created_at=?, expires_at=? WHERE challenge_digest=?", now(t)-10, now(t), c.ChallengeDigest)
+			},
+			"challenge spent": func(t *testing.T, u *domain.User, op domain.AutomationOperation, c *domain.AutomationChallenge) {
+				must(t, a.ConsumeChallenge(ctx, *c))
+			},
+			"another plan digest": func(t *testing.T, u *domain.User, op domain.AutomationOperation, c *domain.AutomationChallenge) {
+				c.OperationDigest = digestOf(rand.Text())
+			},
+			"owner disabled": func(t *testing.T, u *domain.User, op domain.AutomationOperation, c *domain.AutomationChallenge) {
+				exec(t, "UPDATE users SET active=? WHERE id=?", false, u.ID)
+			},
+			"folder deleted": func(t *testing.T, u *domain.User, op domain.AutomationOperation, c *domain.AutomationChallenge) {
+				exec(t, "DELETE FROM monitor_groups WHERE id=?", *op.Target.GroupID)
+			},
+		}
+		for name, mutate := range cases {
+			t.Run(name, func(t *testing.T) {
+				u, _, op, c := createPlan(t)
+				mutate(t, u, op, &c)
+				approver := u.ID
+				if name == "another approver" {
+					approver = admin(t).ID
+				}
+				if _, _, err := a.ApplyAutomationCreate(ctx, pilot, c, approver); err == nil {
+					t.Fatal("refused approval applied")
+				}
+				if monitorsNamed(t, op) != 0 || read(t, "SELECT COUNT(*) FROM automation_audit WHERE operation_id=?", op.OperationID) != 0 {
+					t.Fatal("a refused approval left an effect")
+				}
+			})
+		}
+		t.Run("deleted folder is a validation refusal, not a storage error", func(t *testing.T) {
+			u, g, op, c := createPlan(t)
+			exec(t, "DELETE FROM monitor_groups WHERE id=?", g)
+			_, _, err := a.ApplyAutomationCreate(ctx, pilot, c, u.ID)
+			refused(t, err, domain.ErrValidation)
+			if state(t, op.OperationID) != string(domain.OperationPending) {
+				t.Fatal("a refused approval settled the plan")
+			}
+		})
+		t.Run("non-admin under the pilot", func(t *testing.T) {
+			u, _, op, c := createPlan(t)
+			// Demotion would invalidate the plan; check the pilot gate itself.
+			exec(t, "UPDATE users SET is_admin=? WHERE id=?", false, u.ID)
+			if _, _, err := a.ApplyAutomationCreate(ctx, pilot, c, u.ID); err == nil {
+				t.Fatal("pilot applied a non-admin's plan")
+			}
+			if monitorsNamed(t, op) != 0 {
+				t.Fatal("pilot refusal left an effect")
+			}
+		})
+
+	case "ApplyRollsBackWithoutAudit":
+		u, _, op, c := createPlan(t)
+		// Occupy the audit row so the final write of the commit fails.
+		exec(t, `INSERT INTO automation_audit (operation_id, owner_id, approver_id, initiator_kind, key_id,
+			enrollment_id, enrollment_revision, owner_privilege_revision, origin, action, digest, applied_at)
+			VALUES (?, 0, 0, 'api_key', 0, 0, 0, 0, 'mcp', 'monitor.create', ?, 0)`, op.OperationID, op.Digest)
+		if _, _, err := a.ApplyAutomationCreate(ctx, pilot, c, u.ID); err == nil {
+			t.Fatal("apply succeeded without its audit record")
+		}
+		if monitorsNamed(t, op) != 0 || state(t, op.OperationID) != string(domain.OperationPending) ||
+			read(t, "SELECT COUNT(*) FROM automation_challenges WHERE challenge_digest=? AND spent_at IS NULL", c.ChallengeDigest) != 1 {
+			t.Fatal("a failed commit left a monitor, a settled plan or a spent challenge")
+		}
+		exec(t, "DELETE FROM automation_audit WHERE operation_id=?", op.OperationID)
+		_, _, err := a.ApplyAutomationCreate(ctx, pilot, c, u.ID)
+		must(t, err)
+		if monitorsNamed(t, op) != 1 {
+			t.Fatal("retry after the failure did not apply exactly once")
+		}
+
+	case "ConcurrentApply":
+		for round := range 3 {
+			u, _, op, c := createPlan(t)
+			start := make(chan struct{})
+			out := make(chan error, 2)
+			for _, s := range []*repository.AutomationStore{a, b} {
+				go func() {
+					<-start
+					_, _, err := s.ApplyAutomationCreate(ctx, pilot, c, u.ID)
+					out <- err
+				}()
+			}
+			close(start)
+			x, y := <-out, <-out
+			if (x == nil) == (y == nil) {
+				t.Fatalf("round %d: expected exactly one apply, got %v and %v", round, x, y)
+			}
+			if monitorsNamed(t, op) != 1 || read(t, "SELECT COUNT(*) FROM automation_audit WHERE operation_id=?", op.OperationID) != 1 {
+				t.Fatalf("round %d: concurrent approvals did not commit exactly one effect", round)
+			}
+		}
+
+	case "EnrolledKeyLifecycle":
+		u := admin(t)
+		g := group(t, u.ID)
+		session := digestOf("session-" + rand.Text())
+		c := domain.AutomationEnrollmentChallenge{OwnerID: u.ID, SessionDigest: session, ChallengeDigest: digestOf(rand.Text())}
+		issued, err := a.IssueEnrollmentChallenge(ctx, c)
+		must(t, err)
+		if left := issued.ExpiresAt.Unix() - now(t); left < 55 || left > 60 {
+			t.Fatalf("enrollment challenge lasts %ds, want at most 60", left)
+		}
+		// A second ceremony in the same session replaces the unanswered one.
+		superseded := c
+		superseded.ChallengeDigest = digestOf(rand.Text())
+		_, err = a.IssueEnrollmentChallenge(ctx, superseded)
+		must(t, err)
+		_, err = a.IssueEnrollmentChallenge(ctx, c)
+		must(t, err)
+		if read(t, "SELECT COUNT(*) FROM automation_enrollment_challenges WHERE owner_id=? AND spent_at IS NULL", u.ID) != 1 {
+			t.Fatal("a new enrollment ceremony did not replace the unanswered one")
+		}
+		k := &domain.APIKey{UserID: u.ID, Name: "deploy bot", KeyHash: digestOf(rand.Text()), Active: true, Scopes: []string{"mcp"}}
+		x := domain.AutomationEnrollment{
+			OwnerID: u.ID, EnrolledBy: u.ID, OwnerPrivilegeRevision: u.PrivilegeRevision,
+			Actions: domain.AutomationEnrollableActions(), GroupIDs: []int64{g}, ExpiresAt: time.Unix(now(t)+3600, 0),
+		}
+		// Another replica answers the ceremony.
+		stored, err := b.CreateEnrolledKey(ctx, c, k, x)
+		must(t, err)
+		if k.ID == 0 || stored.KeyID != k.ID || stored.ID == 0 || len(stored.GroupIDs) != 1 || stored.GroupIDs[0] != g ||
+			len(stored.Actions) != 1 || stored.Actions[0] != domain.ActionMonitorCreate || stored.RevokedAt != nil {
+			t.Fatalf("unexpected enrolled key %+v / %+v", k, stored)
+		}
+		if read(t, "SELECT COUNT(*) FROM api_keys WHERE id=? AND user_id=? AND last_used_at IS NULL", k.ID, u.ID) != 1 {
+			t.Fatal("the enrolled key was not stored for its owner")
+		}
+		// The answer is spent: replaying it creates no second key.
+		again := &domain.APIKey{UserID: u.ID, Name: "replay", KeyHash: digestOf(rand.Text()), Active: true, Scopes: []string{"mcp"}}
+		_, err = a.CreateEnrolledKey(ctx, c, again, x)
+		refused(t, err, ports.ErrNotFound)
+		if read(t, "SELECT COUNT(*) FROM api_keys WHERE user_id=?", u.ID) != 1 {
+			t.Fatal("a replayed enrollment answer created a key")
+		}
+		list, err := a.ListEnrollments(ctx, u.ID)
+		must(t, err)
+		if len(list) != 1 || list[0].KeyName != "deploy bot" || list[0].Enrollment.ID != stored.ID || list[0].KeyLastUsedAt != nil {
+			t.Fatalf("unexpected enrollment list %+v", list)
+		}
+		other, err := a.ListEnrollments(ctx, admin(t).ID)
+		must(t, err)
+		if len(other) != 0 {
+			t.Fatal("an owner saw another owner's enrollments")
+		}
+		// Revoking keeps the row listed, and the key stays an enrolled key.
+		must(t, a.RevokeEnrollment(ctx, u.ID, stored.ID))
+		list, err = a.ListEnrollments(ctx, u.ID)
+		must(t, err)
+		if len(list) != 1 || list[0].Enrollment.RevokedAt == nil {
+			t.Fatal("a revoked enrollment disappeared from the list")
+		}
+		// Sweep removes challenges that can no longer be answered.
+		late := domain.AutomationEnrollmentChallenge{OwnerID: u.ID, SessionDigest: digestOf(rand.Text()), ChallengeDigest: digestOf(rand.Text())}
+		_, err = a.IssueEnrollmentChallenge(ctx, late)
+		must(t, err)
+		exec(t, "UPDATE automation_enrollment_challenges SET created_at=?, expires_at=? WHERE challenge_digest=?",
+			now(t)-120, now(t)-60, late.ChallengeDigest)
+		_, _, err = a.Sweep(ctx)
+		must(t, err)
+		if read(t, "SELECT COUNT(*) FROM automation_enrollment_challenges WHERE challenge_digest=?", late.ChallengeDigest) != 0 {
+			t.Fatal("sweep kept an expired enrollment challenge")
+		}
+
+	case "EnrolledKeyRefusals":
+		u := admin(t)
+		g := group(t, u.ID)
+		fresh := func(t *testing.T, owner int64) domain.AutomationEnrollmentChallenge {
+			t.Helper()
+			c := domain.AutomationEnrollmentChallenge{OwnerID: owner, SessionDigest: digestOf(rand.Text()), ChallengeDigest: digestOf(rand.Text())}
+			_, err := a.IssueEnrollmentChallenge(ctx, c)
+			must(t, err)
+			return c
+		}
+		newKey := func(owner int64) *domain.APIKey {
+			return &domain.APIKey{UserID: owner, Name: "bot", KeyHash: digestOf(rand.Text()), Active: true, Scopes: []string{"mcp"}}
+		}
+		plan := func(owner *domain.User) domain.AutomationEnrollment {
+			return domain.AutomationEnrollment{
+				OwnerID: owner.ID, EnrolledBy: owner.ID, OwnerPrivilegeRevision: owner.PrivilegeRevision,
+				Actions: domain.AutomationEnrollableActions(), GroupIDs: []int64{g}, ExpiresAt: time.Unix(now(t)+3600, 0),
+			}
+		}
+		keys := func(t *testing.T, owner int64) int64 {
+			t.Helper()
+			return read(t, "SELECT COUNT(*) FROM api_keys WHERE user_id=?", owner)
+		}
+		unspent := func(t *testing.T, c domain.AutomationEnrollmentChallenge) bool {
+			t.Helper()
+			return read(t, "SELECT COUNT(*) FROM automation_enrollment_challenges WHERE challenge_digest=? AND spent_at IS NULL", c.ChallengeDigest) == 1
+		}
+		t.Run("other session", func(t *testing.T) {
+			c := fresh(t, u.ID)
+			wrong := c
+			wrong.SessionDigest = digestOf(rand.Text())
+			_, err := b.CreateEnrolledKey(ctx, wrong, newKey(u.ID), plan(u))
+			refused(t, err, ports.ErrNotFound)
+			if keys(t, u.ID) != 0 || !unspent(t, c) {
+				t.Fatal("a mismatched session stored a key or spent the challenge")
+			}
+		})
+		t.Run("other owner", func(t *testing.T) {
+			c := fresh(t, u.ID)
+			v := admin(t)
+			stolen := c
+			stolen.OwnerID = v.ID
+			_, err := b.CreateEnrolledKey(ctx, stolen, newKey(v.ID), plan(v))
+			refused(t, err, ports.ErrNotFound)
+			if keys(t, v.ID) != 0 || !unspent(t, c) {
+				t.Fatal("another owner used the challenge")
+			}
+		})
+		t.Run("stale privileges roll back", func(t *testing.T) {
+			c := fresh(t, u.ID)
+			x := plan(u)
+			x.OwnerPrivilegeRevision++
+			_, err := b.CreateEnrolledKey(ctx, c, newKey(u.ID), x)
+			refused(t, err, ports.ErrNotFound)
+			if keys(t, u.ID) != 0 || !unspent(t, c) {
+				t.Fatal("a refused enrollment kept its key or spent the challenge")
+			}
+		})
+		t.Run("lifetime beyond ceiling", func(t *testing.T) {
+			c := fresh(t, u.ID)
+			x := plan(u)
+			x.ExpiresAt = time.Unix(now(t)+int64(domain.AutomationEnrollmentAgeCeiling/time.Second)+60, 0)
+			_, err := b.CreateEnrolledKey(ctx, c, newKey(u.ID), x)
+			refused(t, err, domain.ErrValidation)
+			if keys(t, u.ID) != 0 {
+				t.Fatal("an over-long enrollment stored a key")
+			}
+		})
+		t.Run("expired challenge", func(t *testing.T) {
+			c := fresh(t, u.ID)
+			exec(t, "UPDATE automation_enrollment_challenges SET created_at=?, expires_at=? WHERE challenge_digest=?",
+				now(t)-120, now(t)-1, c.ChallengeDigest)
+			_, err := b.CreateEnrolledKey(ctx, c, newKey(u.ID), plan(u))
+			refused(t, err, ports.ErrNotFound)
+		})
+		t.Run("key not new", func(t *testing.T) {
+			c := fresh(t, u.ID)
+			k := newKey(u.ID)
+			k.ID = key(t, u.ID, "mcp")
+			_, err := b.CreateEnrolledKey(ctx, c, k, plan(u))
+			refused(t, err, domain.ErrValidation)
+			used := newKey(u.ID)
+			at := time.Now().UTC()
+			used.LastUsedAt = &at
+			_, err = b.CreateEnrolledKey(ctx, c, used, plan(u))
+			refused(t, err, domain.ErrValidation)
+			if !unspent(t, c) {
+				t.Fatal("a refused key spent the challenge")
+			}
+			exec(t, "DELETE FROM api_keys WHERE id=?", k.ID)
+		})
+		t.Run("disabled owner", func(t *testing.T) {
+			v := admin(t)
+			c := fresh(t, v.ID)
+			exec(t, "UPDATE users SET active=? WHERE id=?", false, v.ID)
+			_, err := b.CreateEnrolledKey(ctx, c, newKey(v.ID), plan(v))
+			refused(t, err, ports.ErrNotFound)
+			_, err = a.IssueEnrollmentChallenge(ctx, domain.AutomationEnrollmentChallenge{
+				OwnerID: v.ID, SessionDigest: digestOf(rand.Text()), ChallengeDigest: digestOf(rand.Text()),
+			})
+			refused(t, err, ports.ErrNotFound)
+		})
+		if keys(t, u.ID) != 0 {
+			t.Fatal("a refused enrollment left a key behind")
+		}
+
+	case "JournalMigration":
+		journal, challenges, apply, enroll := "108_automation_journal", "109_automation_challenges", "110_automation_apply", "111_automation_enrollment_challenges"
+		if f.engine == "mariadb" {
+			journal, challenges, apply, enroll = "107_automation_journal", "108_automation_challenges", "109_automation_apply", "110_automation_enrollment_challenges"
+		}
+		_, before := enrolled(t)
 		u := admin(t)
 		// Down then up: the tables and the revision column come back empty.
+		must(t, runEngineMigration(t, f.db, f.engine, enroll, "down"))
+		// A rollback must not leave an enrolled key active for a release that
+		// would hand it the older direct admin tools.
+		if read(t, "SELECT COUNT(*) FROM api_keys WHERE id=? AND active=?", before.KeyID, true) != 0 {
+			t.Fatal("rolling back left an enrolled key active")
+		}
+		must(t, runEngineMigration(t, f.db, f.engine, apply, "down"))
 		must(t, runEngineMigration(t, f.db, f.engine, challenges, "down"))
 		must(t, runEngineMigration(t, f.db, f.engine, journal, "down"))
 		must(t, runEngineMigration(t, f.db, f.engine, journal, "up"))
 		must(t, runEngineMigration(t, f.db, f.engine, challenges, "up"))
+		must(t, runEngineMigration(t, f.db, f.engine, apply, "up"))
+		must(t, runEngineMigration(t, f.db, f.engine, enroll, "up"))
 		if read(t, "SELECT privilege_revision FROM users WHERE id=?", u.ID) != 0 ||
 			read(t, "SELECT COUNT(*) FROM automation_enrollments") != 0 ||
 			read(t, "SELECT COUNT(*) FROM automation_operations") != 0 ||
-			read(t, "SELECT COUNT(*) FROM automation_challenges") != 0 {
+			read(t, "SELECT COUNT(*) FROM automation_audit") != 0 ||
+			read(t, "SELECT COUNT(*) FROM automation_challenges") != 0 ||
+			read(t, "SELECT COUNT(*) FROM automation_enrollment_challenges") != 0 {
 			t.Fatal("migration did not restore empty automation storage")
 		}
 		_, e := enrolled(t)

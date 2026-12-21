@@ -92,6 +92,12 @@ type Config struct {
 	// {"id","name","redirect_uri"}. Validated whenever set, against an https
 	// PUBLIC_URL. See docs/ARCHITECTURE.md (External MCP authorization).
 	MCPOAuthClients string `env:"MCP_OAUTH_CLIENTS" envDefault:""`
+	// MCPAutomationEnabled switches on MCP write access (L01): owners can make
+	// an enrolled key in settings, and that key can prepare plans that the
+	// owner approves in Phoenix with a passkey. Off by default. Switched off,
+	// enrolled keys still never receive the older direct admin tools, and
+	// owners can still read, cancel and revoke what exists.
+	MCPAutomationEnabled bool `env:"MCP_AUTOMATION_ENABLED" envDefault:"false"`
 
 	// TrustedProxyCIDRs is a comma-separated, explicit proxy-only allow-list.
 	// Empty ignores forwarding headers; never trust private networks implicitly.

@@ -227,7 +227,9 @@ REQUIRED |= {
         "EnrollmentInvariants", "PrepareAndReplay", "PrepareNeedsLiveEnrollment",
         "PrivilegeChangeEndsAutomation", "CancelExpireAndPrune", "ConcurrentPrepare",
         "RevokeEnrollment", "ChallengeLifecycle", "ChallengeBindings",
-        "ConcurrentConsume", "JournalMigration",
+        "ConcurrentConsume", "ApplyCreate", "ApplyRefusals",
+        "ApplyRollsBackWithoutAudit", "ConcurrentApply", "EnrolledKeyLifecycle",
+        "EnrolledKeyRefusals", "JournalMigration",
     )
 }
 
