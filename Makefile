@@ -350,6 +350,8 @@ helm-validate: ## Assert the MariaDB topology renders its workload and the guard
 	@echo "==> static extension launch credentials must be rejected"
 	@bash scripts/issue67-ext-token-checksum.sh
 	@python3 -B scripts/test-helm-extension-tickets.py
+	@echo "==> MCP OAuth renders only into API pods, and only with its prerequisites"
+	@python3 -B scripts/test-helm-mcp-oauth.py
 	@echo "==> remote-probe flag renders only with an explicit secret reference"
 	@./scripts/helm-probes-check.sh
 	@python3 -B scripts/test-helm-probe-installer.py

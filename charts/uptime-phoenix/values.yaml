@@ -551,6 +551,23 @@ config:
   # Additional env vars for the Go binary
   env: []
 
+# ── OAuth for external MCP clients (opt-in) ───────────────────────────────────
+# Lets a pre-registered MCP app (for example a desktop assistant) connect to
+# /api/mcp after the user signs in and approves it, instead of with an API key.
+# Access is read-only (mcp:read), uses the user's own monitor visibility, and
+# each user can disconnect it under Settings → Connected apps.
+# Enabling requires config.publicUrl to be an https origin and config.env to set
+# TRUSTED_PROXY_CIDRS to the HTTPS proxy (ingress) in front of Phoenix.
+# Rendered only into the pods that serve the API. See docs/guides/mcp.md.
+mcpOAuth:
+  enabled: false
+  # Pre-registered public clients, each with exactly id, name and redirectUri:
+  # one exact callback, https or http on 127.0.0.1 / [::1] with a fixed port.
+  #   - id: desktop-assistant
+  #     name: Desktop Assistant
+  #     redirectUri: http://127.0.0.1:33418/callback
+  clients: []
+
 # ── Outbound guard for monitors and notifications (#88) ───────────────────────
 # Monitors and notifications owned by an ADMIN may reach any address except the
 # always-blocked floor (link-local 169.254.0.0/16 and fe80::/10, cloud metadata

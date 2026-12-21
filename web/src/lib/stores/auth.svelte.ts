@@ -17,6 +17,7 @@ import { clearMonitorSnapshotCache } from "#lib/monitor-snapshot-cache.js";
 import { webauthnApi } from "#lib/api/webauthn.js";
 import { toast } from "svelte-sonner";
 import { CONSENT_LOGIN_PATH } from "#lib/oauth/consent.js";
+import { webMcpConsent } from "#lib/stores/webmcpConsent.svelte.js";
 
 function createAuthStore() {
   let user = $state<User | null>(null);
@@ -124,6 +125,8 @@ function createAuthStore() {
     user = null;
     jwt = null;
     api.clearAuthHeader();
+    // Browser assistant access ends with the sign-in, in every tab.
+    webMcpConsent.revoke();
     clearMonitorSnapshotCache();
     monitorGroupsCatalog.clear();
     tagsCatalog.clear();
@@ -150,6 +153,7 @@ function createAuthStore() {
       user = null;
       jwt = null;
       api.clearAuthHeader();
+      webMcpConsent.revoke();
       clearMonitorSnapshotCache();
       monitorGroupsCatalog.clear();
       tagsCatalog.clear();

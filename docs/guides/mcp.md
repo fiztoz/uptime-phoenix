@@ -2,7 +2,8 @@
 
 Connect an MCP client to `POST /api/mcp` to read monitor health, recent checks,
 alerts, maintenance and extension discovery. Use a Phoenix API key with the
-`mcp` or `mcp:read` scope. An administrator must enable key creation on
+`mcp` or `mcp:read` scope, or, where an operator has turned it on,
+[sign in with OAuth](#connect-an-mcp-app-with-sign-in-oauth). An administrator must enable key creation on
 delegated accounts. A session bearer token also works. The authenticated
 account’s current permissions apply on every request. Each tool call produces
 an audit log entry with the user ID, key ID, tool name and outcome.
@@ -33,7 +34,7 @@ your personal configuration and revoke it in Phoenix when you remove access.
 | `phoenix_find_related_failures` | Visible monitors whose down evidence overlaps one monitor. This is time overlap, not a diagnosed cause. |
 | `phoenix_get_availability_report` | Existing 24-hour and 30-day sample uptime for one visible local monitor. Overall monitors do not reuse local samples. |
 | `phoenix_compare_monitors` | Safe summaries for two or three explicitly selected visible monitors. One hidden monitor fails the entire comparison. |
-| `phoenix_investigate_monitor` | Up to 100 recent observations for one visible monitor, with live pause, maintenance and alert context. [REST equivalent](#investigate-one-monitor). |
+| `phoenix_investigate_monitor` | Up to 100 recent observations for one visible monitor, with live pause, maintenance and alert context. [REST and browser equivalents](#investigate-one-monitor). |
 | `phoenix_list_alerts` | Open, firing, acknowledged or resolved alerts for visible monitors |
 | `phoenix_list_incidents` | Installation-wide status page incidents, available to administrators |
 | `phoenix_list_maintenance` | Visible schedules, optionally active now or upcoming within 168 hours |
@@ -41,6 +42,74 @@ your personal configuration and revoke it in Phoenix when you remove access.
 
 Use `phoenix_whoami` to check the grants attached to a connection. Extension
 gateway access also needs an appropriate `ext:` scope on an API key.
+
+## Connect an MCP app with sign-in (OAuth)
+
+If your administrator has turned on OAuth and registered your MCP app, you
+can connect it without an API key:
+
+1. Add `https://phoenix.example.com/api/mcp` to the app. It opens Phoenix in
+   your browser.
+2. Sign in if Phoenix asks you to.
+3. Check the request: your account, the app's name and ID, where it sends
+   you back, the resource and the time left. Choose **Allow** or **Deny**.
+
+The app then reads Phoenix as you, read-only (`mcp:read`), with whatever
+monitors you can see at the time of each call. It gets the monitor, health,
+investigation, alert and maintenance tools, but never the administrator,
+incident, extension, regional or federation tools, even if you are an
+administrator. Its access tokens last ten minutes and the connection at
+most 30 days. To cut it off, open **Settings → Connected apps** and choose
+**Disconnect**; the app's next call is refused.
+
+The app must support a pre-registered client ID and a fixed callback
+address. Phoenix has no dynamic client registration, so an app that relies
+on it cannot connect this way; use an API key instead.
+
+### Turn on OAuth (operators)
+
+OAuth is off by default. To turn it on, set:
+
+| Setting | Value |
+| --- | --- |
+| `MCP_OAUTH_ENABLED` | `true` |
+| `MCP_OAUTH_CLIENTS` | A JSON array of up to 64 apps, each with exactly `id`, `name` and `redirect_uri` |
+| `PUBLIC_URL` | Phoenix's `https` origin with no path. It is the issuer, the MCP audience and the only host the OAuth routes answer on. |
+| `TRUSTED_PROXY_CIDRS` | The HTTPS proxy in front of Phoenix, which must send `X-Forwarded-Proto: https`. Phoenix does not terminate TLS, so it refuses to start OAuth without one. |
+
+```sh
+MCP_OAUTH_CLIENTS='[{"id":"desktop-assistant","name":"Desktop Assistant","redirect_uri":"http://127.0.0.1:33418/callback"}]'
+```
+
+Each callback is matched exactly. It must be `https`, or `http` on
+`127.0.0.1` or `[::1]` with a fixed port, with no query or fragment. The
+`name` is what users see on the consent page, so use the app's real name.
+Startup checks the whole configuration and refuses a mistake with a message
+naming it.
+
+With Helm, set `mcpOAuth.enabled` and `mcpOAuth.clients` (`id`, `name`,
+`redirectUri`), plus `config.publicUrl` and `TRUSTED_PROXY_CIDRS` in
+`config.env`. The chart checks the same prerequisites when it renders.
+
+```yaml
+mcpOAuth:
+  enabled: true
+  clients:
+    - id: desktop-assistant
+      name: Desktop Assistant
+      redirectUri: http://127.0.0.1:33418/callback
+```
+
+Each client IP may start 30 authorizations and make 30 token requests a
+minute. With `REDIS_URL` set, all replicas share those budgets.
+`JWT_SECRET` also keys the consent handoff: rotating it cancels consent
+requests in progress (at most ten minutes old), not connections.
+
+To stop all OAuth access, set `MCP_OAUTH_ENABLED=false`. The OAuth routes
+then answer 404 and `/api/mcp` stops accepting the tokens. Connections stay
+stored and work again if you turn OAuth back on before they expire.
+Removing an app from `MCP_OAUTH_CLIENTS` ends its connections, because every
+token is checked against the current registration.
 
 ## Read health changes
 
@@ -131,6 +200,39 @@ checker message, credentials, probe ID or maintenance title is returned.
   optional lookup yields `null` and a gap. `complete` means no such gaps were
   detected, not that every expected sample arrived. `truncated` is independent.
   Failure of the required history read returns an error instead of an empty success.
+
+### Optional browser assistant pilot
+
+Build the frontend with `VITE_WEBMCP_ENABLED=true bun run build` from `web/`
+**before** embedding it in the Go binary. The default build omits this tool.
+This is a build-time flag, not a server environment toggle. The pilot targets the
+[evolving WebMCP document API](https://webmachinelearning.github.io/webmcp/);
+no browser extension, agent or external model is installed by Phoenix.
+
+On a secure, top-level, authenticated monitor detail page with a same-origin API
+and browser support, **Browser assistant access** shows **Turn on…**. Phoenix asks
+once per sign-in: a confirmation explains what an assistant can read, and after
+you allow it, every monitor detail page you open in this browser registers
+`phoenix_investigate_current_monitor` for that monitor only. The tool takes no
+arguments. The browser assistant can receive the current monitor ID, default
+evidence window, statuses, timings and coverage gaps. Allow it only if you intend
+to share those details. It uses normal session authorization, not an API key.
+
+The choice is kept only in this browser and bound to the current sign-in: other
+tabs of the same sign-in share it, while signing out, signing in again or another
+account signing in starts with it off. No server setting can turn it on. **Turn
+off** withdraws it in every tab. Leaving a monitor page withdraws that page's
+tool and cancels its outstanding reads; the next monitor page registers its own.
+Withdrawal cannot recall data already shared. Browsers without WebMCP keep the
+normal dashboard without the control.
+
+Chrome 159 exposes the API behind `chrome://flags/#enable-webmcp-testing` ("WebMCP
+for testing"), off by default. Chrome does not cancel a tool call that is already
+running when the tool is withdrawn, so Phoenix aborts its own reads and returns
+`unavailable` instead of a stale result.
+
+This pilot has no write or confirmation tool. Federation and admin operations
+are separate remote MCP features and are not available through the browser pilot.
 
 ## Federate ECS and Kafka summaries (operator opt-in)
 

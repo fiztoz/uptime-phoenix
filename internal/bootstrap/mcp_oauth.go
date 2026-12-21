@@ -7,18 +7,24 @@ import (
 	"fmt"
 	"io"
 	"net"
+	"net/netip"
 	"net/url"
 	"strings"
 	"time"
 
+	"github.com/uptrace/bun"
+
+	httppkg "github.com/fiztoz/uptime-phoenix/internal/adapters/http"
+	"github.com/fiztoz/uptime-phoenix/internal/adapters/http/handlers"
+	repo "github.com/fiztoz/uptime-phoenix/internal/adapters/repository"
 	"github.com/fiztoz/uptime-phoenix/internal/core/services"
 )
 
 // OAuth for external MCP clients is opt-in and off by default. Its settings are
-// validated now so that a mistake shows up early, but MCP_OAUTH_ENABLED=true is
-// refused until /api/mcp accepts OAuth access tokens: a switch that turned on
-// consent and token issuance without that would issue credentials nothing
-// accepts.
+// validated whenever they are set, so a mistake shows up before anyone depends
+// on them. MCP_OAUTH_ENABLED=true mounts authorization, consent, token,
+// discovery and Connected Applications, and lets /api/mcp accept the access
+// tokens they issue, all from one policy.
 
 const (
 	// mcpOAuthCleanupInterval paces the enabled-only cleanup loop. One pass
@@ -30,8 +36,10 @@ const (
 	maxMCPOAuthClientsBytes = 64 << 10
 )
 
-// errMCPOAuthUnavailable is what MCP_OAUTH_ENABLED=true gets in this release.
-var errMCPOAuthUnavailable = errors.New("MCP_OAUTH_ENABLED: OAuth for external MCP clients is not available in this release, because /api/mcp does not accept OAuth access tokens yet; unset it or set it to false")
+// errMCPOAuthNeedsProxy refuses an enabled configuration that could never
+// work. Phoenix does not terminate TLS itself, and every OAuth route requires
+// HTTPS, which it can only see through a trusted proxy's X-Forwarded-Proto.
+var errMCPOAuthNeedsProxy = errors.New("MCP_OAUTH_ENABLED: OAuth requires TRUSTED_PROXY_CIDRS to list the HTTPS proxy in front of Phoenix, because every OAuth route requires HTTPS and Phoenix does not terminate TLS itself")
 
 type mcpOAuthClientConfig struct {
 	ID          string `json:"id"`
@@ -89,36 +97,66 @@ func mcpOAuthOrigin(publicURL string) (string, error) {
 	return "https://" + host, nil
 }
 
-// checkMCPOAuthPolicy validates the opt-in configuration as one unit by
-// building the real policy from it. Nothing uses that policy in this release.
-func checkMCPOAuthPolicy(publicURL, clientsRaw string) error {
+// mcpOAuthPolicy builds the one policy every OAuth component shares, from
+// PUBLIC_URL and MCP_OAUTH_CLIENTS validated as a unit.
+func mcpOAuthPolicy(publicURL, clientsRaw string) (*services.MCPOAuthPolicy, error) {
 	origin, err := mcpOAuthOrigin(publicURL)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	clients, err := parseMCPOAuthClients(clientsRaw)
 	if err != nil {
-		return err
+		return nil, err
 	}
-	if _, err := services.NewMCPOAuthPolicy(origin, clients); err != nil {
-		return fmt.Errorf("MCP_OAUTH_CLIENTS: %w", err)
+	policy, err := services.NewMCPOAuthPolicy(origin, clients)
+	if err != nil {
+		return nil, fmt.Errorf("MCP_OAUTH_CLIENTS: %w", err)
 	}
-	return nil
+	return policy, nil
 }
 
-// validateMCPOAuthConfig checks MCP_OAUTH_CLIENTS whenever it is set, then
-// refuses MCP_OAUTH_ENABLED=true for this release.
+// validateMCPOAuthConfig checks MCP_OAUTH_CLIENTS whenever it is set. Enabling
+// OAuth also needs a trusted HTTPS proxy, without which every route refuses.
 func validateMCPOAuthConfig(cfg Config) error {
 	if !cfg.MCPOAuthEnabled && strings.TrimSpace(cfg.MCPOAuthClients) == "" {
 		return nil
 	}
-	if err := checkMCPOAuthPolicy(cfg.PublicURL, cfg.MCPOAuthClients); err != nil {
+	if _, err := mcpOAuthPolicy(cfg.PublicURL, cfg.MCPOAuthClients); err != nil {
 		return err
 	}
 	if cfg.MCPOAuthEnabled {
-		return errMCPOAuthUnavailable
+		proxies, err := parseTrustedProxyCIDRs(cfg.TrustedProxyCIDRs)
+		if err != nil {
+			return err
+		}
+		if len(proxies) == 0 {
+			return errMCPOAuthNeedsProxy
+		}
 	}
 	return nil
+}
+
+// newMCPOAuthRuntime builds what MCP_OAUTH_ENABLED=true turns on: the bearer
+// check /api/mcp uses and the routes that issue its tokens, from one policy
+// and one store. The browser handoff key is JWT_SECRET, domain-separated.
+func newMCPOAuthRuntime(cfg Config, db *bun.DB, trusted []netip.Prefix) (*services.MCPOAuthAccess, *httppkg.MCPOAuthRoutes, error) {
+	policy, err := mcpOAuthPolicy(cfg.PublicURL, cfg.MCPOAuthClients)
+	if err != nil {
+		return nil, nil, err
+	}
+	store := repo.NewMCPOAuthStore(db)
+	browser, err := services.NewMCPOAuthBrowser(policy, cfg.JWTSecret, store)
+	if err != nil {
+		return nil, nil, fmt.Errorf("MCP OAuth: %w", err)
+	}
+	access := services.NewMCPOAuthAccess(policy, store)
+	routes := &httppkg.MCPOAuthRoutes{
+		Browser:      handlers.NewMCPOAuthBrowserHandlers(browser, trusted),
+		Token:        handlers.NewMCPOAuthTokenHandlers(services.NewMCPOAuthCodes(policy, store), trusted),
+		Discovery:    handlers.NewMCPOAuthDiscoveryHandlers(policy),
+		Applications: handlers.NewMCPOAuthApplicationHandlers(access, trusted),
+	}
+	return access, routes, nil
 }
 
 type mcpOAuthPruner interface {
