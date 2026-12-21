@@ -75,7 +75,7 @@ type AutomationPolicy struct {
 // PilotAutomationPolicy is the ratified pilot: administrators only, and an
 // enrollment lasts at most 30 days.
 func PilotAutomationPolicy() AutomationPolicy {
-	return AutomationPolicy{AdminOnly: true, MaxEnrollmentAge: 30 * 24 * time.Hour}
+	return AutomationPolicy{AdminOnly: true, MaxEnrollmentAge: AutomationEnrollmentAgeCeiling}
 }
 
 // AutomationOwner is the key owner as read from storage for this request,
@@ -85,7 +85,7 @@ type AutomationOwner struct {
 	Active  bool
 	IsAdmin bool
 	// PrivilegeRevision changes on every role or capability change, including
-	// demotion followed by re-promotion. Storage for it arrives with P02.
+	// demotion followed by re-promotion (User.PrivilegeRevision).
 	PrivilegeRevision int64
 }
 
@@ -166,7 +166,8 @@ const (
 
 // AuthorizeProposal allows a proposal only at the intersection of the
 // enrollment, the owner's live rights and the target. With no enrollment it
-// always refuses, which is the state of every key until P02 stores them.
+// always refuses, which is the state of every key made before L01 and of
+// every key not made through owner self-enrollment.
 func AuthorizeProposal(policy AutomationPolicy, req ProposalRequest, now time.Time) error {
 	if req.Caller != CallerAPIKey {
 		// Sessions approve rather than propose, and OAuth apps stay read-only.

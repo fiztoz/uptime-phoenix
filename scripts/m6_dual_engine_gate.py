@@ -220,6 +220,19 @@ REQUIRED |= {
     )
 }
 
+# P02 enrollment and plan storage must hold under InnoDB locks and clocks.
+REQUIRED |= {
+    f"TestAutomationJournalContract/mariadb/{case}"
+    for case in (
+        "EnrollmentInvariants", "PrepareAndReplay", "PrepareNeedsLiveEnrollment",
+        "PrivilegeChangeEndsAutomation", "CancelExpireAndPrune", "ConcurrentPrepare",
+        "RevokeEnrollment", "ChallengeLifecycle", "ChallengeBindings",
+        "ConcurrentConsume", "ApplyCreate", "ApplyRefusals",
+        "ApplyRollsBackWithoutAudit", "ConcurrentApply", "EnrolledKeyLifecycle",
+        "EnrolledKeyRefusals", "JournalMigration",
+    )
+}
+
 # Grant-level throttling and expiry require real database clocks and cascades.
 REQUIRED |= {
     f"TestMCPOAuthRetentionContract/mariadb/{case}"

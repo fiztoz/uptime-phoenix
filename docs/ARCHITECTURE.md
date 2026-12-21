@@ -2018,6 +2018,88 @@ References: [MCP authorization (2025-11-25)](https://modelcontextprotocol.io/spe
 [RFC 7636](https://www.rfc-editor.org/rfc/rfc7636.txt) and
 [RFC 9700](https://www.rfc-editor.org/rfc/rfc9700.txt).
 
+### MCP key automation storage (P02, unused)
+
+MariaDB 107 and SQLite 108 add storage for the ratified P01 enrollment
+model (`advisor-plans/001-api-mcp-webmcp.md`, sections 5 and 7). No route,
+tool or service calls it yet, so no credential gains a power from it.
+
+- `users.privilege_revision` changes whenever `active`, `is_admin` or any
+  capability flag changes (`domain.SamePrivileges`), including the legacy
+  extension view flag set by a grant replacement. User updates never write
+  it directly. The bump commits with the change and, in the same
+  transaction, revokes the user's enrollments and invalidates their pending
+  plans, so a demotion followed by re-promotion revives nothing.
+- `automation_enrollments` holds one enrollment per key, created by its
+  owner (`enrolled_by = owner_id`), with a canonical sorted action list,
+  explicit monitor and group targets in `automation_enrollment_targets` and
+  epoch-second times from the database clock. `AutomationStore` accepts only
+  an active, never-used key of the owner with `mcp` or `write`, a matching
+  privilege revision and an expiry within 30 days and before the key's own.
+  Deleting the key cascades to its enrollment.
+- `automation_operations` is the plan journal. `Prepare` locks the owner
+  first, rechecks the live enrollment, revision, action and target, and
+  stores a pending plan that expires after five minutes of database time,
+  never after its enrollment. The same owner, key, action and request ID
+  returns the stored plan for 24 hours (different content is a conflict).
+  The intent digest identifies a replay; the plan digest also covers the
+  opaque operation ID and expiry and is what a confirmation will have to
+  name. A pending plan past its expiry reads as expired; `Sweep` records it
+  at its own deadline and deletes settled plans past the replay retention.
+  Key and enrollment IDs have no foreign keys, so a plan's record outlives
+  a deleted key until then. No proof, session or secret is stored.
+
+- `automation_challenges` (MariaDB 108, SQLite 109) holds single-use
+  approval challenges. Each binds one pending plan by its digest (which
+  covers action, owner, original key and revisions and expiry) to one
+  signed-in session by the SHA-256 of its token, and lasts at most 60
+  seconds, never past the plan. Issuing a new one replaces an unspent one.
+  Spending is a conditional update under the owner lock, so exactly one
+  replica wins; `consumeAutomationChallenge` also runs inside a caller's
+  transaction so the applying commit can spend it with its effect. Only
+  digests are stored. Which human proof may answer a challenge is still an
+  open decision; WebAuthn ceremony state today lives in one process's
+  memory, so a proof flow must bind its challenge here instead.
+
+**Approval proof (passkey only, ratified 2026-12-20).** `AutomationApproval`
+is the only way to answer a challenge. `BeginApproval` loads the active
+owner, their pending plan and their passkeys (none means they add a passkey
+first; there is no password, TOTP or login fallback), asks the WebAuthn
+adapter for assertion options with user verification required and stores the
+challenge's digest bound to the plan and session. `VerifyApproval` reads the
+challenge the answer claims, verifies the signature, user-verified flag and
+credential ownership against it on any replica (the adapter rebuilds the
+library's session from a fresh template plus the stored challenge, so no
+ceremony state lives in a process), records the passkey's use and returns
+the binding. It spends nothing: the applying commit must spend that binding
+in the same transaction as its effect, which is what makes a login or
+factor-management assertion useless here (it has no stored approval
+challenge). No route calls the service yet.
+
+**Applying a plan (MariaDB 109, SQLite 110).** The only command a plan can
+apply is a paused, local HTTP monitor create (`domain.AutomationHTTPCreate`):
+an explicit allowlist of name, description, URL, GET or HEAD, interval,
+timeout, retries and accepted codes. A URL with user info, a query string or
+a fragment is refused, as is any other field, because nothing that can carry
+a secret goes through a plan (maintainer decision, 2026-12-21). `AutomationApproval.ApproveAndApply` verifies
+the passkey answer and calls `AutomationStore.ApplyAutomationCreate`, one
+transaction that locks the owner row, then the local probe row, then writes
+the new rows. It rechecks the owner (active, admin under the pilot, same
+privilege revision), the plan (pending, same digest), the enrollment and the
+key (active, unexpired, full scope), spends the challenge, inserts the
+monitor with `active = false`, its local assignment, the owner's active
+default notification links and the creator grant, settles the plan as
+`applied` with a receipt and inserts an `automation_audit` row (owner,
+approver, key, enrollment and revisions, target group, created monitor,
+digest, time). The audit table has no foreign keys and is never pruned. Any
+failure, including the audit write, rolls everything back, leaving the plan
+pending and the challenge unspent. The `monitor.update` event and the access
+cache refresh happen only after the commit. A lost response is answered by
+reading the plan's receipt; a repeated approval is a conflict.
+
+No route, MCP tool or review page calls this yet, and nothing activates the
+monitor. Recovery and restart tests are a separate P02 slice.
+
 ### Factor-management step-up
 
 An ordinary session may list its passkeys, but it cannot add or delete a

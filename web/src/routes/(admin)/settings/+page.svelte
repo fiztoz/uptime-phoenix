@@ -25,6 +25,7 @@
   } from "@lucide/svelte";
   import UserPermissionEditor from "#lib/components/settings/UserPermissionEditor.svelte";
   import ConnectedApplications from "#lib/components/settings/ConnectedApplications.svelte";
+  import AutomationKeys from "#lib/components/settings/AutomationKeys.svelte";
   import EmptyState from "#lib/components/EmptyState.svelte";
   import Skeleton from "#lib/components/Skeleton.svelte";
   import { confirmAction } from "#lib/stores/confirm.svelte.js";
@@ -1925,6 +1926,8 @@
   {/if}
 
   <ConnectedApplications onavailable={(shown) => (connectedAppsShown = shown)} />
+
+  <AutomationKeys />
 
   {#if canManageKeys}
     <!-- API Keys -->

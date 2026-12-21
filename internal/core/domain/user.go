@@ -62,6 +62,26 @@ type User struct {
 	// It is read-only outside UserRepository's TOTP methods and is never
 	// exposed through user views or exports.
 	TOTPGeneration int64
-	CreatedAt      time.Time
-	UpdatedAt      time.Time
+	// PrivilegeRevision changes whenever Active, IsAdmin or any capability flag
+	// changes, so a demotion followed by re-promotion still differs. Storage
+	// owns it: user updates never write it directly. Changing it ends the
+	// user's automation enrollments and pending plans (see SamePrivileges).
+	PrivilegeRevision int64
+	CreatedAt         time.Time
+	UpdatedAt         time.Time
+}
+
+// SamePrivileges reports whether a and b carry the same role and capability
+// flags. Any difference bumps User.PrivilegeRevision on update.
+func SamePrivileges(a, b *User) bool {
+	return a.Active == b.Active && a.IsAdmin == b.IsAdmin &&
+		a.CanManageNotifications == b.CanManageNotifications &&
+		a.CanManageMaintenance == b.CanManageMaintenance &&
+		a.CanViewExtensions == b.CanViewExtensions &&
+		a.CanCreateAPIKeys == b.CanCreateAPIKeys &&
+		a.CanViewAllMonitors == b.CanViewAllMonitors &&
+		a.CanCreateMonitors == b.CanCreateMonitors &&
+		a.CanCreateTopLevelMonitors == b.CanCreateTopLevelMonitors &&
+		a.CanCreateGroups == b.CanCreateGroups &&
+		a.CanEditGroupMetadata == b.CanEditGroupMetadata
 }

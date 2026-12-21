@@ -101,6 +101,9 @@ func (r *UserRepo) ReplaceExtensionGrants(_ context.Context, actorID, userID int
 		}
 	}
 	r.extensions[userID] = grants
-	target.CanViewExtensions = grants["*"].Level == domain.ExtensionView
+	if view := grants["*"].Level == domain.ExtensionView; target.CanViewExtensions != view {
+		target.CanViewExtensions = view
+		target.PrivilegeRevision++
+	}
 	return nil
 }

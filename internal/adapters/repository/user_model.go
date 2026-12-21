@@ -32,9 +32,13 @@ type UserModel struct {
 	// TOTPGeneration is read for replay fencing. UserModelFromDomain never
 	// sets it (inserts take the column default) and Update excludes it, so
 	// only the TOTP statements in user_totp.go change it (migration 090).
-	TOTPGeneration int64     `bun:"totp_generation,notnull,default:0"`
-	CreatedAt      time.Time `bun:"created_at,notnull"`
-	UpdatedAt      time.Time `bun:"updated_at,notnull"`
+	TOTPGeneration int64 `bun:"totp_generation,notnull,default:0"`
+	// PrivilegeRevision is read-only here like TOTPGeneration: inserts take
+	// the column default and Update excludes it. UpdateUserWithAccess bumps
+	// it when a role or capability flag changes (migration 107/108).
+	PrivilegeRevision int64     `bun:"privilege_revision,notnull,default:0"`
+	CreatedAt         time.Time `bun:"created_at,notnull"`
+	UpdatedAt         time.Time `bun:"updated_at,notnull"`
 }
 
 // ToDomain converts a UserModel to a domain.User.
@@ -58,6 +62,7 @@ func (m *UserModel) ToDomain() *domain.User {
 		TOTPSecret:                m.TOTPSeed,
 		TOTPEnabled:               m.TOTPOn,
 		TOTPGeneration:            m.TOTPGeneration,
+		PrivilegeRevision:         m.PrivilegeRevision,
 		CreatedAt:                 m.CreatedAt,
 		UpdatedAt:                 m.UpdatedAt,
 	}

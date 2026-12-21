@@ -136,6 +136,7 @@ func mcpPolicyServer(t *testing.T, reads *Reads) *httptest.Server {
 var policyKeys = map[string]domain.APIKeyPrincipal{
 	"21": {ID: 21, Scopes: []string{"mcp"}},
 	"22": {ID: 22, Scopes: []string{"mcp:read"}},
+	"23": {ID: 23, Scopes: []string{"mcp"}},
 }
 
 type policyTransport struct {
