@@ -15,6 +15,7 @@ import (
 
 	"github.com/fiztoz/uptime-phoenix/internal/adapters/http/handlers"
 	"github.com/fiztoz/uptime-phoenix/internal/adapters/http/middleware"
+	"github.com/fiztoz/uptime-phoenix/internal/core/domain"
 	"github.com/fiztoz/uptime-phoenix/internal/core/ports"
 	"github.com/fiztoz/uptime-phoenix/internal/core/services"
 )
@@ -35,6 +36,10 @@ type RouterOptions struct {
 	// unregistered; the handlers themselves refuse enrolling and approving
 	// while MCP_AUTOMATION_ENABLED is off.
 	Automation *handlers.AutomationHandlers
+	// AutomationREST is the key-facing REST twin of the MCP prepare tool. Nil
+	// leaves the routes unregistered; the handlers answer a typed 404 while
+	// MCP_AUTOMATION_ENABLED is off.
+	AutomationREST *handlers.AutomationRESTHandlers
 	// MCPOAuth lets /api/mcp accept OAuth access tokens as a distinct read-only
 	// principal. Nil (MCP_OAUTH_ENABLED off) leaves the route on session and
 	// API-key authentication only.
@@ -662,6 +667,14 @@ func NewRouter(
 		maintMonGroup.POST("", maintenanceHandlers.AssignMonitor, sessionAuth, requireMaintenance)
 		maintMonGroup.DELETE("/:monitor_id", maintenanceHandlers.UnassignMonitor, sessionAuth, requireMaintenance)
 		maintMonGroup.GET("", maintenanceHandlers.ListMonitors, readAuth)
+	}
+
+	// MCP automation over REST (L01): only an API key with the mcp:automation
+	// scope passes the handler; it prepares plans and reads its own plans.
+	if opts.AutomationREST != nil && authSvc != nil {
+		keyAuth := middleware.SessionOrAPIKey(authSvc, apiKeyRepo, domain.MCPAutomationScope)
+		e.POST("/api/automation/v1/plans/monitors", opts.AutomationREST.PrepareMonitor, keyAuth)
+		e.GET("/api/automation/v1/plans/:id", opts.AutomationREST.GetPlan, keyAuth)
 	}
 
 	// MCP automation (L01). Session only: an API key or OAuth token can never

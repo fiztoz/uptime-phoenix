@@ -55,13 +55,16 @@ func TestAuthorizeProposalAllowsOnlyTheEnrolledIntersection(t *testing.T) {
 		{"mcp:read key", func(r *ProposalRequest) { r.KeyScopes = []string{"mcp:read"} }, DenyTransportScope},
 		{"full mcp key", func(r *ProposalRequest) { r.KeyScopes = []string{"mcp"} }, DenyTransportScope},
 		{"REST read key", func(r *ProposalRequest) { r.Transport, r.KeyScopes = TransportREST, []string{"read"} }, DenyTransportScope},
-		{"automation key used on REST", func(r *ProposalRequest) { r.Transport = TransportREST }, DenyTransportScope},
+		{"REST write key", func(r *ProposalRequest) { r.Transport, r.KeyScopes = TransportREST, []string{"write"} }, DenyTransportScope},
 		{"unknown transport", func(r *ProposalRequest) { r.Transport = "" }, DenyTransportScope},
 		// An existing full key keeps its contract: without an enrollment it
 		// proposes nothing, including for a live administrator.
 		{"existing admin mcp key without enrollment", func(r *ProposalRequest) { r.Enrollment = nil }, DenyNotEnrolled},
 		{"existing REST write key without enrollment", func(r *ProposalRequest) {
 			r.Transport, r.KeyScopes, r.Enrollment = TransportREST, []string{"write"}, nil
+		}, DenyTransportScope},
+		{"automation key on REST without enrollment", func(r *ProposalRequest) {
+			r.Transport, r.Enrollment = TransportREST, nil
 		}, DenyNotEnrolled},
 		// Owner transfer attempts and borrowed enrollments.
 		{"enrollment of another key", func(r *ProposalRequest) { r.KeyID = 8 }, DenyWrongKey},
@@ -150,6 +153,9 @@ func TestValidateAutomationEnrollment(t *testing.T) {
 		{"plain full mcp key", func(_ *AutomationEnrollment, _ *AutomationOwner, s *[]string, _ *bool) {
 			*s = []string{"mcp"}
 		}, DenyTransportScope},
+		{"REST write key", func(_ *AutomationEnrollment, _ *AutomationOwner, s *[]string, _ *bool) {
+			*s = []string{"read", "write"}
+		}, DenyTransportScope},
 		{"targets the owner cannot edit", func(_ *AutomationEnrollment, _ *AutomationOwner, _ *[]string, ok *bool) { *ok = false }, DenyOwnerRights},
 	}
 	for _, tc := range denials {
@@ -178,5 +184,13 @@ func TestValidateAutomationEnrollment(t *testing.T) {
 	}
 	if err := ValidateAutomationEnrollment(AutomationPolicy{AdminOnly: true}, valid(), owner, []string{MCPAutomationScope}, true, policyNow); !errors.Is(err, ErrValidation) {
 		t.Fatalf("a policy without a lifetime bound must refuse every enrollment, got %v", err)
+	}
+}
+
+func TestAutomationKeyMayProposeOverREST(t *testing.T) {
+	req := enrolledRequest()
+	req.Transport = TransportREST
+	if err := AuthorizeProposal(PilotAutomationPolicy(), req, policyNow); err != nil {
+		t.Fatalf("an enrolled automation key must propose over REST too: %v", err)
 	}
 }

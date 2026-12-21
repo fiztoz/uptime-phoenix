@@ -44,8 +44,9 @@ const (
 	CallerOAuth   AutomationCallerKind = "oauth"
 )
 
-// AutomationTransport is the surface a proposal arrives on. MCP needs the
-// dedicated MCPAutomationScope, never mcp or mcp:read; REST needs write.
+// AutomationTransport is the surface a proposal arrives on. Both need the
+// dedicated MCPAutomationScope: never mcp, mcp:read or a broad REST write
+// key, so only a key made through enrollment can propose.
 type AutomationTransport string
 
 const (
@@ -58,7 +59,7 @@ func (t AutomationTransport) requiredScope() string {
 	case TransportMCP:
 		return MCPAutomationScope
 	case TransportREST:
-		return "write"
+		return MCPAutomationScope
 	}
 	return ""
 }
@@ -222,7 +223,7 @@ func ValidateAutomationEnrollment(policy AutomationPolicy, e AutomationEnrollmen
 		return deny(DenyAdminOnly)
 	case e.OwnerPrivilegeRevision != owner.PrivilegeRevision:
 		return deny(DenyPrivilegeChange)
-	case !slices.Contains(keyScopes, MCPAutomationScope) && !slices.Contains(keyScopes, "write"):
+	case !slices.Contains(keyScopes, MCPAutomationScope):
 		return deny(DenyTransportScope)
 	case !ownerMayActOnTargets:
 		return deny(DenyOwnerRights)
