@@ -215,3 +215,69 @@ func TestAutomationApprovalRefusals(t *testing.T) {
 		}
 	})
 }
+
+type fakeApplier struct {
+	got    []domain.AutomationChallenge
+	policy domain.AutomationPolicy
+	err    error
+}
+
+func (f *fakeApplier) ApplyAutomationCreate(_ context.Context, policy domain.AutomationPolicy, c domain.AutomationChallenge, approverID int64) (domain.AutomationReceipt, *domain.Monitor, error) {
+	if approverID != c.OwnerID {
+		return domain.AutomationReceipt{}, nil, errors.New("approver must be the owner")
+	}
+	f.got, f.policy = append(f.got, c), policy
+	if f.err != nil {
+		return domain.AutomationReceipt{}, nil, f.err
+	}
+	return domain.AutomationReceipt{OperationID: c.OperationID, MonitorID: 41}, &domain.Monitor{ID: 41, UserID: c.OwnerID}, nil
+}
+
+type recordingBus struct{ events []ports.Event }
+
+func (b *recordingBus) Publish(_ context.Context, e ports.Event) error {
+	b.events = append(b.events, e)
+	return nil
+}
+
+func (b *recordingBus) Subscribe(string) <-chan ports.Event { return nil }
+
+func (b *recordingBus) Close() {}
+
+type recordingScopes struct{ invalidated []int64 }
+
+func (s *recordingScopes) InvalidateUser(id int64) { s.invalidated = append(s.invalidated, id) }
+
+func TestAutomationApprovalApproveAndApply(t *testing.T) {
+	ctx := context.Background()
+	f := newApprovalFixture(t)
+	if _, err := f.svc.ApproveAndApply(ctx, f.owner.ID, "session-token", f.journal.op.OperationID, []byte(`{}`)); !errors.Is(err, domain.ErrValidation) {
+		t.Fatalf("applying without an applier must be refused, got %v", err)
+	}
+	applier, bus, scopes := &fakeApplier{}, &recordingBus{}, &recordingScopes{}
+	f.svc.WithApplier(applier, bus, scopes)
+	receipt, err := f.svc.ApproveAndApply(ctx, f.owner.ID, "session-token", f.journal.op.OperationID, []byte(`{}`))
+	if err != nil || receipt.MonitorID != 41 {
+		t.Fatalf("apply: %+v, %v", receipt, err)
+	}
+	if len(applier.got) != 1 || applier.got[0].SessionDigest != sha256Hex("session-token") ||
+		applier.got[0].ChallengeDigest != sha256Hex("challenge-1") || !applier.policy.AdminOnly {
+		t.Fatal("the verified binding was not applied under the pilot policy")
+	}
+	if len(bus.events) != 1 || bus.events[0].Type != "monitor.update" || len(scopes.invalidated) != 1 || scopes.invalidated[0] != f.owner.ID {
+		t.Fatal("event or access refresh missing after the commit")
+	}
+
+	// A failed commit publishes nothing, and a failed proof never reaches the store.
+	applier.err = ports.ErrConflict
+	if _, err := f.svc.ApproveAndApply(ctx, f.owner.ID, "session-token", f.journal.op.OperationID, []byte(`{}`)); !errors.Is(err, ports.ErrConflict) {
+		t.Fatalf("want conflict, got %v", err)
+	}
+	f.approver.finishErr = errors.New("no user verification")
+	if _, err := f.svc.ApproveAndApply(ctx, f.owner.ID, "session-token", f.journal.op.OperationID, []byte(`{}`)); !errors.Is(err, ErrWebAuthnChallenge) {
+		t.Fatalf("want challenge error, got %v", err)
+	}
+	if len(applier.got) != 2 || len(bus.events) != 1 || len(scopes.invalidated) != 1 {
+		t.Fatal("a failed approval published an event, refreshed access or reached the store")
+	}
+}
