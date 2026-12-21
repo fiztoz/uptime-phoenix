@@ -91,6 +91,22 @@ type WebAuthnUser struct {
 	Credentials []*domain.WebAuthnCredential
 }
 
+// WebAuthnApprover runs the passkey assertion that approves one automation
+// plan. The caller stores the challenge durably (AutomationChallengeStore), so
+// any replica can verify the answer and no ceremony state stays in a process.
+// User verification (PIN or biometric) is always required.
+type WebAuthnApprover interface {
+	// BeginApproval returns assertion options for the user's passkeys and the
+	// challenge string they embed.
+	BeginApproval(user WebAuthnUser) (options []byte, challenge string, err error)
+	// ApprovalChallenge returns the challenge a response claims to answer. It
+	// verifies nothing; use it only to find the stored challenge.
+	ApprovalChallenge(response []byte) (string, error)
+	// FinishApproval verifies the response against challenge with user
+	// verification required and returns the matched credential.
+	FinishApproval(user WebAuthnUser, challenge string, response []byte) (*domain.WebAuthnCredential, error)
+}
+
 // WebAuthnAuthenticator defines passkey (WebAuthn) ceremonies for both
 // registration and login.
 //

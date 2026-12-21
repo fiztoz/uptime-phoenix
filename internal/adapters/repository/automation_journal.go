@@ -22,7 +22,8 @@ import (
 // engines. Every write locks the owner's users row first, the same order as
 // user updates, so a role change and a prepare or enrollment cannot
 // interleave. Times are epoch seconds from the database clock, shared by all
-// replicas. Nothing in this release calls the store from a route or tool.
+// replicas. The L01 routes and MCP tools reach it only through services, and
+// only while MCP_AUTOMATION_ENABLED is on (revoking and canceling always).
 type AutomationStore struct {
 	db    *bun.DB
 	clock string
@@ -31,6 +32,8 @@ type AutomationStore struct {
 var (
 	_ ports.AutomationEnrollmentStore = (*AutomationStore)(nil)
 	_ ports.AutomationJournal         = (*AutomationStore)(nil)
+	_ ports.AutomationChallengeStore  = (*AutomationStore)(nil)
+	_ ports.AutomationApplier         = (*AutomationStore)(nil)
 )
 
 // NewAutomationStore uses the database UTC epoch clock across all replicas.
@@ -147,20 +150,33 @@ func validTargetIDs(ids []int64) bool {
 	return true
 }
 
+// validateEnrollmentShape checks what CreateEnrollment can see without the
+// database and returns the canonical action list.
+func validateEnrollmentShape(e domain.AutomationEnrollment) (string, error) {
+	if e.OwnerID <= 0 || e.EnrolledBy != e.OwnerID || e.RevokedAt != nil {
+		return "", ports.ErrNotFound
+	}
+	actions, err := encodeAutomationActions(e.Actions)
+	if err != nil {
+		return "", err
+	}
+	if len(e.MonitorIDs)+len(e.GroupIDs) == 0 || !validTargetIDs(e.MonitorIDs) || !validTargetIDs(e.GroupIDs) {
+		return "", fmt.Errorf("%w: enrollment needs distinct monitor or group targets", domain.ErrValidation)
+	}
+	return actions, nil
+}
+
 // CreateEnrollment stores an enrollment for a key its owner has never used or
 // enrolled. The caller has already checked domain.ValidateAutomationEnrollment
 // and the owner's live rights on every target; storage re-checks what it can
 // see: owner, revision, key, scope and lifetime against the database clock.
 func (s *AutomationStore) CreateEnrollment(ctx context.Context, e domain.AutomationEnrollment) (int64, error) {
-	if e.OwnerID <= 0 || e.KeyID <= 0 || e.EnrolledBy != e.OwnerID || e.RevokedAt != nil {
+	if e.KeyID <= 0 {
 		return 0, ports.ErrNotFound
 	}
-	actions, err := encodeAutomationActions(e.Actions)
+	actions, err := validateEnrollmentShape(e)
 	if err != nil {
 		return 0, err
-	}
-	if len(e.MonitorIDs)+len(e.GroupIDs) == 0 || !validTargetIDs(e.MonitorIDs) || !validTargetIDs(e.GroupIDs) {
-		return 0, fmt.Errorf("%w: enrollment needs distinct monitor or group targets", domain.ErrValidation)
 	}
 	var id int64
 	err = s.db.RunInTx(ctx, nil, func(ctx context.Context, tx bun.Tx) error {
@@ -168,68 +184,76 @@ func (s *AutomationStore) CreateEnrollment(ctx context.Context, e domain.Automat
 		if err != nil {
 			return err
 		}
-		if revision != e.OwnerPrivilegeRevision {
-			return ports.ErrNotFound
-		}
-		key := new(APIKeyModel)
-		if err := tx.NewSelect().Model(key).Where("id = ?", e.KeyID).Scan(ctx); err != nil {
-			if errors.Is(err, sql.ErrNoRows) {
-				return ports.ErrNotFound
-			}
-			return err
-		}
-		var scopes []string
-		_ = json.Unmarshal([]byte(key.Scopes), &scopes)
-		// Only a fresh key can be enrolled: an existing key keeps exactly its
-		// current contract, which is how old keys never gain proposals.
-		if key.UserID != e.OwnerID || !key.Active || key.LastUsedAt != nil ||
-			(!slices.Contains(scopes, "mcp") && !slices.Contains(scopes, "write")) {
-			return ports.ErrNotFound
-		}
-		now, err := s.now(ctx, tx)
-		if err != nil {
-			return err
-		}
-		expires := e.ExpiresAt.Unix()
-		ceiling := now + int64(domain.AutomationEnrollmentAgeCeiling/time.Second)
-		if key.ExpiresAt != nil {
-			if key.ExpiresAt.Unix() <= now {
-				return ports.ErrNotFound
-			}
-			ceiling = min(ceiling, key.ExpiresAt.Unix())
-		}
-		if expires <= now || expires > ceiling {
-			return fmt.Errorf("%w: expiry is outside the allowed lifetime", domain.ErrValidation)
-		}
-		var enrolled int64
-		if err := tx.NewRaw("SELECT COUNT(*) FROM automation_enrollments WHERE key_id=?", e.KeyID).Scan(ctx, &enrolled); err != nil {
-			return err
-		}
-		if enrolled != 0 {
-			return ports.ErrConflict
-		}
-		res, err := tx.ExecContext(ctx, `INSERT INTO automation_enrollments
-			(key_id, owner_id, enrolled_by, owner_privilege_revision, actions, created_at, expires_at)
-			VALUES (?, ?, ?, ?, ?, ?, ?)`,
-			e.KeyID, e.OwnerID, e.EnrolledBy, revision, actions, now, expires)
-		if err != nil {
-			return err
-		}
-		if id, err = res.LastInsertId(); err != nil {
-			return err
-		}
-		for kind, ids := range map[string][]int64{"monitor": e.MonitorIDs, "group": e.GroupIDs} {
-			for _, target := range ids {
-				if _, err := tx.ExecContext(ctx, `INSERT INTO automation_enrollment_targets
-					(enrollment_id, kind, target_id) VALUES (?, ?, ?)`, id, kind, target); err != nil {
-					return err
-				}
-			}
-		}
-		return nil
+		id, err = s.insertEnrollment(ctx, tx, revision, e, actions)
+		return err
 	})
 	if err != nil {
 		return 0, err
+	}
+	return id, nil
+}
+
+// insertEnrollment checks the key and lifetime and inserts the enrollment and
+// its targets. The caller holds the owner lock and passes the live revision.
+func (s *AutomationStore) insertEnrollment(ctx context.Context, tx bun.Tx, revision int64, e domain.AutomationEnrollment, actions string) (int64, error) {
+	if revision != e.OwnerPrivilegeRevision {
+		return 0, ports.ErrNotFound
+	}
+	key := new(APIKeyModel)
+	if err := tx.NewSelect().Model(key).Where("id = ?", e.KeyID).Scan(ctx); err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return 0, ports.ErrNotFound
+		}
+		return 0, err
+	}
+	var scopes []string
+	_ = json.Unmarshal([]byte(key.Scopes), &scopes)
+	// Only a fresh key can be enrolled: an existing key keeps exactly its
+	// current contract, which is how old keys never gain proposals.
+	if key.UserID != e.OwnerID || !key.Active || key.LastUsedAt != nil ||
+		(!slices.Contains(scopes, "mcp") && !slices.Contains(scopes, "write")) {
+		return 0, ports.ErrNotFound
+	}
+	now, err := s.now(ctx, tx)
+	if err != nil {
+		return 0, err
+	}
+	expires := e.ExpiresAt.Unix()
+	ceiling := now + int64(domain.AutomationEnrollmentAgeCeiling/time.Second)
+	if key.ExpiresAt != nil {
+		if key.ExpiresAt.Unix() <= now {
+			return 0, ports.ErrNotFound
+		}
+		ceiling = min(ceiling, key.ExpiresAt.Unix())
+	}
+	if expires <= now || expires > ceiling {
+		return 0, fmt.Errorf("%w: expiry is outside the allowed lifetime", domain.ErrValidation)
+	}
+	var enrolled int64
+	if err := tx.NewRaw("SELECT COUNT(*) FROM automation_enrollments WHERE key_id=?", e.KeyID).Scan(ctx, &enrolled); err != nil {
+		return 0, err
+	}
+	if enrolled != 0 {
+		return 0, ports.ErrConflict
+	}
+	res, err := tx.ExecContext(ctx, `INSERT INTO automation_enrollments
+		(key_id, owner_id, enrolled_by, owner_privilege_revision, actions, created_at, expires_at)
+		VALUES (?, ?, ?, ?, ?, ?, ?)`,
+		e.KeyID, e.OwnerID, e.EnrolledBy, revision, actions, now, expires)
+	if err != nil {
+		return 0, err
+	}
+	id, err := res.LastInsertId()
+	if err != nil {
+		return 0, err
+	}
+	for kind, ids := range map[string][]int64{"monitor": e.MonitorIDs, "group": e.GroupIDs} {
+		for _, target := range ids {
+			if _, err := tx.ExecContext(ctx, `INSERT INTO automation_enrollment_targets
+				(enrollment_id, kind, target_id) VALUES (?, ?, ?)`, id, kind, target); err != nil {
+				return 0, err
+			}
+		}
 	}
 	return id, nil
 }
@@ -310,21 +334,21 @@ func (s *AutomationStore) RevokeEnrollment(ctx context.Context, ownerID, enrollm
 const operationColumns = `id, operation_id, owner_id, key_id, enrollment_id, enrollment_revision,
 	owner_privilege_revision, origin, action, schema_version, request_id, target_monitor_id,
 	target_group_id, command, intent_digest, digest, state, state_version, invalid_reason,
-	created_at, expires_at, settled_at, replay_until`
+	created_at, expires_at, settled_at, replay_until, receipt`
 
 // readOperation returns the matching plan and its replay deadline. A pending
 // plan past its expiry reads as expired; Sweep records that later.
 func readOperation(ctx context.Context, db bun.IDB, now int64, where string, args ...any) (domain.AutomationOperation, int64, error) {
 	var op domain.AutomationOperation
 	var monitor, group, settled sql.NullInt64
-	var reason sql.NullString
+	var reason, receipt sql.NullString
 	var origin, action, state string
 	var created, expires, replayUntil int64
 	err := db.NewRaw("SELECT "+operationColumns+" FROM automation_operations WHERE "+where, args...).
 		Scan(ctx, &op.ID, &op.OperationID, &op.OwnerID, &op.KeyID, &op.EnrollmentID, &op.EnrollmentRevision,
 			&op.OwnerPrivilegeRevision, &origin, &action, &op.SchemaVersion, &op.RequestID, &monitor,
 			&group, &op.Command, &op.IntentDigest, &op.Digest, &state, &op.StateVersion, &reason,
-			&created, &expires, &settled, &replayUntil)
+			&created, &expires, &settled, &replayUntil, &receipt)
 	if errors.Is(err, sql.ErrNoRows) {
 		return op, 0, ports.ErrNotFound
 	}
@@ -340,6 +364,7 @@ func readOperation(ctx context.Context, db bun.IDB, now int64, where string, arg
 		op.Target.GroupID = &g
 	}
 	op.InvalidReason = reason.String
+	op.Receipt = receipt.String
 	op.CreatedAt = time.Unix(created, 0).UTC()
 	op.ExpiresAt = time.Unix(expires, 0).UTC()
 	switch {
@@ -503,6 +528,13 @@ func (s *AutomationStore) Sweep(ctx context.Context) (expired, pruned int64, err
 	if expired, err = res.RowsAffected(); err != nil {
 		return 0, 0, err
 	}
+	// Expired challenges can never be spent; settled plans take theirs along.
+	if _, err := s.db.ExecContext(ctx, `DELETE FROM automation_challenges WHERE expires_at <= `+s.clock); err != nil {
+		return expired, 0, err
+	}
+	if _, err := s.db.ExecContext(ctx, `DELETE FROM automation_enrollment_challenges WHERE expires_at <= `+s.clock); err != nil {
+		return expired, 0, err
+	}
 	res, err = s.db.ExecContext(ctx, `DELETE FROM automation_operations
 		WHERE replay_until <= `+s.clock+` AND state <> 'pending_confirmation'`)
 	if err != nil {
@@ -510,4 +542,108 @@ func (s *AutomationStore) Sweep(ctx context.Context) (expired, pruned int64, err
 	}
 	pruned, err = res.RowsAffected()
 	return expired, pruned, err
+}
+
+// pendingPlanRow returns the row ID and plan expiry of the owner's plan when
+// it is pending, unexpired and still carries digest. A settled or expired plan
+// is ErrConflict; a missing plan, another owner's plan or another digest is
+// ErrNotFound. The caller holds the owner lock.
+func pendingPlanRow(ctx context.Context, tx bun.Tx, now, ownerID int64, operationID, digest string) (int64, int64, error) {
+	var id, expires int64
+	var state, stored string
+	err := tx.NewRaw(`SELECT id, state, expires_at, digest FROM automation_operations
+		WHERE operation_id=? AND owner_id=?`, operationID, ownerID).Scan(ctx, &id, &state, &expires, &stored)
+	if errors.Is(err, sql.ErrNoRows) {
+		return 0, 0, ports.ErrNotFound
+	}
+	if err != nil {
+		return 0, 0, err
+	}
+	if stored != digest {
+		return 0, 0, ports.ErrNotFound
+	}
+	if state != string(domain.OperationPending) || expires <= now {
+		return 0, 0, ports.ErrConflict
+	}
+	return id, expires, nil
+}
+
+// IssueChallenge binds a fresh challenge to a pending plan and one session.
+func (s *AutomationStore) IssueChallenge(ctx context.Context, c domain.AutomationChallenge) (domain.AutomationChallenge, error) {
+	if err := domain.ValidateAutomationChallenge(c); err != nil {
+		return domain.AutomationChallenge{}, err
+	}
+	err := s.db.RunInTx(ctx, nil, func(ctx context.Context, tx bun.Tx) error {
+		if _, err := lockAutomationOwner(ctx, tx, c.OwnerID); err != nil {
+			return err
+		}
+		now, err := s.now(ctx, tx)
+		if err != nil {
+			return err
+		}
+		row, planExpires, err := pendingPlanRow(ctx, tx, now, c.OwnerID, c.OperationID, c.OperationDigest)
+		if err != nil {
+			return err
+		}
+		// One live challenge per plan: a new ceremony supersedes the old one.
+		if _, err := tx.ExecContext(ctx, `DELETE FROM automation_challenges
+			WHERE operation_row_id=? AND spent_at IS NULL`, row); err != nil {
+			return err
+		}
+		expires := min(now+int64(domain.AutomationChallengeLifetime/time.Second), planExpires)
+		if _, err := tx.ExecContext(ctx, `INSERT INTO automation_challenges
+			(operation_row_id, owner_id, challenge_digest, operation_digest, session_digest, created_at, expires_at)
+			VALUES (?, ?, ?, ?, ?, ?, ?)`,
+			row, c.OwnerID, c.ChallengeDigest, c.OperationDigest, c.SessionDigest, now, expires); err != nil {
+			return err
+		}
+		c.ExpiresAt = time.Unix(expires, 0).UTC()
+		return nil
+	})
+	if err != nil {
+		return domain.AutomationChallenge{}, err
+	}
+	return c, nil
+}
+
+// ConsumeChallenge spends the matching challenge once.
+func (s *AutomationStore) ConsumeChallenge(ctx context.Context, c domain.AutomationChallenge) error {
+	if err := domain.ValidateAutomationChallenge(c); err != nil {
+		return ports.ErrNotFound
+	}
+	return s.db.RunInTx(ctx, nil, func(ctx context.Context, tx bun.Tx) error {
+		if _, err := lockAutomationOwner(ctx, tx, c.OwnerID); err != nil {
+			return err
+		}
+		return consumeAutomationChallenge(ctx, tx, s.clock, c)
+	})
+}
+
+// consumeAutomationChallenge spends the challenge inside the caller's
+// transaction, so the later applying commit can spend it in the same commit
+// as its effect. The caller holds the owner lock.
+func consumeAutomationChallenge(ctx context.Context, tx bun.Tx, clock string, c domain.AutomationChallenge) error {
+	var now int64
+	if err := tx.NewRaw("SELECT "+clock).Scan(ctx, &now); err != nil {
+		return err
+	}
+	row, _, err := pendingPlanRow(ctx, tx, now, c.OwnerID, c.OperationID, c.OperationDigest)
+	if err != nil {
+		return ports.ErrNotFound
+	}
+	res, err := tx.ExecContext(ctx, `UPDATE automation_challenges SET spent_at=?
+		WHERE challenge_digest=? AND operation_row_id=? AND owner_id=? AND operation_digest=?
+		AND session_digest=? AND spent_at IS NULL AND expires_at > ?`,
+		now, c.ChallengeDigest, row, c.OwnerID, c.OperationDigest, c.SessionDigest, now)
+	if err != nil {
+		return err
+	}
+	n, err := res.RowsAffected()
+	if err != nil {
+		return err
+	}
+	if n != 1 {
+		return ports.ErrNotFound
+	}
+	return nil
 }

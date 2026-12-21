@@ -276,6 +276,7 @@ admin's key list shows the key's last use after an accepted read.
 
 ```sh
 go test -race -count=1 -run 'Automation|SamePrivileges|OperationID|Pilot|Proposal' ./internal/core/domain
+go test -race -count=1 -run '^TestAutomationApproval' ./internal/core/services
 # Destructive repository fixtures: use ONLY an owned disposable MariaDB database.
 : "${TEST_MARIADB_DSN:?Set an owned disposable MariaDB test database}"
 go test -race -count=1 -v -run '^TestAutomationJournalContract$' ./internal/adapters/repository
@@ -287,11 +288,46 @@ digests (every binding changes them; the request ID and state do not) and
 `User` without a decision. On **each** engine the contract requires
 `EnrollmentInvariants`, `PrepareAndReplay`, `PrepareNeedsLiveEnrollment`,
 `PrivilegeChangeEndsAutomation`, `CancelExpireAndPrune`, `ConcurrentPrepare`,
-`RevokeEnrollment` and `JournalMigration`; the MariaDB gate requires all
-eight. Nothing calls this storage from a route or tool, so no credential
-gains a power from it.
+`RevokeEnrollment`, `ChallengeLifecycle`, `ChallengeBindings`,
+`ConcurrentConsume`, `ApplyCreate`, `ApplyRefusals`,
+`ApplyRollsBackWithoutAudit`, `ConcurrentApply`, `EnrolledKeyLifecycle`,
+`EnrolledKeyRefusals` and `JournalMigration`; the MariaDB gate requires all
+seventeen. The enrolled-key cases require one owner passkey challenge, answered
+on another replica, to store exactly one new key with its enrollment, a replay
+to store nothing, and every refusal (other session, other owner, stale
+privileges, over-long lifetime, expired challenge, a key that is not new, a
+disabled owner) to leave no key and, where the challenge matched, the
+challenge unspent. The apply cases require one approved plan
+to create exactly one paused HTTP monitor with its local assignment, only the
+owner's active default notifications, the creator grant, a settled plan with
+its receipt, a spent challenge and an audit record that outlives pruning; a
+repeat to create nothing; every refusal (other approver, key deactivated,
+narrowed or expired, enrollment revoked, capability changed, plan expired or
+canceled, folder deleted, other session or plan digest, expired or spent challenge, disabled
+owner, non-admin under the pilot) to leave no effect; a failed audit write
+to roll everything back; and two concurrent approvals to commit once. The challenge cases require a challenge to last at most 60 seconds
+and never past its plan, to be spent once across replicas, to be refused for
+another owner, session, plan digest or challenge, and to die with a settled
+or invalidated plan. Nothing calls this storage from a route or tool, so no
+credential gains a power from it.
 
-### MCP OAuth browser decision storage
+### MCP key plan approval with a passkey (P02)
+
+```sh
+go test -race -count=1 -run '^TestWebAuthnProvider_Approval$' ./internal/adapters/auth
+go test -race -count=1 -run '^TestAutomationApproval' ./internal/core/services
+```
+
+The adapter test signs real ES256 assertions with a software passkey. It
+requires approval options to demand user verification and to embed the
+returned challenge, accepts a verified answer, and refuses presence without
+verification, an answer to another challenge, another key's signature and a
+malformed answer. The service tests require the stored challenge to bind the
+plan digest, the session token's digest and the challenge's digest, refuse an
+owner without a passkey, an inactive owner, a settled or expired plan,
+another owner's plan, a missing session, an unconfigured relying party, a
+failed assertion and another user's passkey, and never spend a challenge.
+
 
 Run only on an **owned disposable MariaDB database**: the fixture resets
 tables and exercises down/up migrations.

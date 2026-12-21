@@ -41,3 +41,46 @@ type AutomationJournal interface {
 	// the replay retention.
 	Sweep(ctx context.Context) (expired, pruned int64, err error)
 }
+
+// AutomationChallengeStore keeps the single-use challenges a human proof must
+// answer before a plan is applied. It stores digests only and decides nothing
+// about which proof is acceptable.
+type AutomationChallengeStore interface {
+	// IssueChallenge binds a new challenge to the owner's pending, unexpired
+	// plan and session, replacing any unspent challenge for that plan. It sets
+	// ExpiresAt to at most 60 seconds of database time, never past the plan.
+	// A settled plan is ErrConflict; anyone else's plan is ErrNotFound.
+	IssueChallenge(ctx context.Context, c domain.AutomationChallenge) (domain.AutomationChallenge, error)
+	// ConsumeChallenge spends the matching challenge once, across replicas,
+	// while its plan is still pending and unexpired. Any mismatch or reuse is
+	// ErrNotFound and spends nothing. Spending applies nothing by itself.
+	ConsumeChallenge(ctx context.Context, c domain.AutomationChallenge) error
+}
+
+// AutomationApplier applies one approved plan in a single transaction that
+// rechecks every authority, spends the approval challenge, writes the effect,
+// settles the plan with a receipt and writes the audit record. Any failure
+// leaves no effect, the plan pending and the challenge unspent.
+type AutomationApplier interface {
+	// ApplyAutomationCreate applies a monitor.create plan as a paused HTTP
+	// monitor and returns the receipt and the created monitor.
+	ApplyAutomationCreate(ctx context.Context, policy domain.AutomationPolicy, c domain.AutomationChallenge, approverID int64) (domain.AutomationReceipt, *domain.Monitor, error)
+}
+
+// AutomationKeyEnroller creates enrolled keys for owner self-enrollment (L01).
+// A new key and its enrollment are made in the same commit that spends the
+// owner's passkey challenge, so a key is never left half enrolled and an
+// answer is never used twice.
+type AutomationKeyEnroller interface {
+	// IssueEnrollmentChallenge stores a challenge for the active owner in one
+	// session, valid for at most 60 seconds of database time. It replaces any
+	// unspent enrollment challenge of that owner and session.
+	IssueEnrollmentChallenge(ctx context.Context, c domain.AutomationEnrollmentChallenge) (domain.AutomationEnrollmentChallenge, error)
+	// CreateEnrolledKey spends c, stores key and stores e for it, all in one
+	// commit. It sets key.ID and returns the stored enrollment. A spent,
+	// expired or mismatched challenge is ErrNotFound and stores nothing.
+	CreateEnrolledKey(ctx context.Context, c domain.AutomationEnrollmentChallenge, key *domain.APIKey, e domain.AutomationEnrollment) (domain.AutomationEnrollment, error)
+	// ListEnrollments returns the owner's enrollments, newest first, revoked
+	// ones included.
+	ListEnrollments(ctx context.Context, ownerID int64) ([]domain.AutomationEnrollmentSummary, error)
+}
