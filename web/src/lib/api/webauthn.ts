@@ -34,7 +34,7 @@ interface PublicKeyCredentialCreationOptionsJSON {
   user?: { id: string; name: string; displayName: string };
   excludeCredentials?: { id: string; type: string; transports?: string[] }[];
 }
-interface PublicKeyCredentialRequestOptionsJSON {
+export interface PublicKeyCredentialRequestOptionsJSON {
   challenge: string;
   allowCredentials?: { id: string; type: string; transports?: string[] }[];
 }
@@ -137,6 +137,20 @@ function encodeAssertionCredential(cred: PublicKeyCredential): unknown {
         : undefined,
     },
   };
+}
+
+/**
+ * Ask the browser for a passkey assertion against server request options and
+ * return the JSON the server parses. Throws when the user cancels.
+ */
+export async function passkeyAssertion(
+  publicKey: PublicKeyCredentialRequestOptionsJSON,
+): Promise<unknown> {
+  const credential = (await navigator.credentials.get({
+    publicKey: decodeRequestOptions(publicKey),
+  })) as PublicKeyCredential | null;
+  if (!credential) throw new Error("Passkey verification was cancelled");
+  return encodeAssertionCredential(credential);
 }
 
 export const webauthnApi = {
