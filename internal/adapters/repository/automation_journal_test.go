@@ -213,8 +213,9 @@ func verifyAutomationJournal(t *testing.T, f totpReplayFixture, scenario string)
 			"inactive key": func(t *testing.T, x *domain.AutomationEnrollment) {
 				exec(t, "UPDATE api_keys SET active=? WHERE id=?", false, x.KeyID)
 			},
+			"REST write key": func(t *testing.T, x *domain.AutomationEnrollment) { x.KeyID = key(t, u.ID, "write") },
 			"previously used key": func(t *testing.T, x *domain.AutomationEnrollment) {
-				x.KeyID = key(t, u.ID, "write")
+				x.KeyID = key(t, u.ID, domain.MCPAutomationScope)
 				exec(t, "UPDATE api_keys SET last_used_at=? WHERE id=?", time.Now().UTC().Truncate(time.Second), x.KeyID)
 			},
 			"expired key": func(t *testing.T, x *domain.AutomationEnrollment) {
@@ -325,7 +326,7 @@ func verifyAutomationJournal(t *testing.T, f totpReplayFixture, scenario string)
 		// The enrolled group admits a create into it (the create action must
 		// itself be enrolled, so use a separate enrollment for it).
 		v := admin(t)
-		ce := enrollment(t, v, key(t, v.ID, "write"))
+		ce := enrollment(t, v, key(t, v.ID, domain.MCPAutomationScope))
 		ce.Actions = []domain.AutomationAction{domain.ActionMonitorCreate}
 		id, err := enroller.CreateEnrollment(ctx, ce)
 		must(t, err)
