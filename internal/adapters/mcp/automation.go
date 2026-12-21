@@ -164,7 +164,7 @@ func registerAutomation(s *sdk.Server, r *Reads, p principal) {
 			slog.WarnContext(ctx, "MCP automation proposal", append(audit, "outcome", "denied")...)
 			return nil, nil, errDenied
 		}
-		op, replay, err := r.Automation.PrepareCreate(ctx, p.UserID, *p.Key, a.RequestID, a.GroupID, a.fields())
+		op, replay, err := r.Automation.PrepareCreate(ctx, p.UserID, *p.Key, domain.TransportMCP, a.RequestID, a.GroupID, a.fields())
 		if err != nil {
 			slog.WarnContext(ctx, "MCP automation proposal", append(audit, "outcome", "refused")...)
 			return nil, nil, mapProposalError(err)

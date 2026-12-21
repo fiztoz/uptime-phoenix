@@ -300,10 +300,11 @@ func (p *AutomationProposals) Enrolled(ctx context.Context, keyID int64) (bool, 
 	return err == nil, err
 }
 
-// PrepareCreate stores a plan for a paused HTTP monitor in groupID. It
-// creates nothing. The same request ID with the same fields within 24 hours
-// returns the plan already stored, with replay true.
-func (p *AutomationProposals) PrepareCreate(ctx context.Context, userID int64, key domain.APIKeyPrincipal, requestID string, groupID int64, fields map[string]any) (domain.AutomationOperation, bool, error) {
+// PrepareCreate stores a plan for a paused HTTP monitor in groupID, arriving
+// over transport (MCP or REST). It creates nothing. The same request ID with
+// the same fields within 24 hours returns the plan already stored, with
+// replay true.
+func (p *AutomationProposals) PrepareCreate(ctx context.Context, userID int64, key domain.APIKeyPrincipal, transport domain.AutomationTransport, requestID string, groupID int64, fields map[string]any) (domain.AutomationOperation, bool, error) {
 	var enrollment *domain.AutomationEnrollment
 	if e, err := p.enrollments.EnrollmentForKey(ctx, key.ID); err == nil {
 		enrollment = &e
@@ -324,7 +325,7 @@ func (p *AutomationProposals) PrepareCreate(ctx context.Context, userID int64, k
 	}
 	target := domain.AutomationTarget{GroupID: &groupID}
 	if err := domain.AuthorizeProposal(domain.PilotAutomationPolicy(), domain.ProposalRequest{
-		Caller: domain.CallerAPIKey, Transport: domain.TransportMCP, KeyID: key.ID, KeyScopes: key.Scopes,
+		Caller: domain.CallerAPIKey, Transport: transport, KeyID: key.ID, KeyScopes: key.Scopes,
 		Owner: automationOwner(user), Enrollment: enrollment, Action: domain.ActionMonitorCreate,
 		Target: target, OwnerMayActOnTarget: mayAct,
 	}, p.clock.Now()); err != nil {
@@ -332,7 +333,7 @@ func (p *AutomationProposals) PrepareCreate(ctx context.Context, userID int64, k
 	}
 	return p.journal.Prepare(ctx, domain.AutomationOperation{
 		OwnerID: userID, KeyID: key.ID, EnrollmentID: enrollment.ID, EnrollmentRevision: enrollment.Revision,
-		OwnerPrivilegeRevision: user.PrivilegeRevision, Origin: domain.TransportMCP, Action: domain.ActionMonitorCreate,
+		OwnerPrivilegeRevision: user.PrivilegeRevision, Origin: transport, Action: domain.ActionMonitorCreate,
 		SchemaVersion: domain.AutomationSchemaVersion, RequestID: requestID, Target: target, Command: command,
 	})
 }

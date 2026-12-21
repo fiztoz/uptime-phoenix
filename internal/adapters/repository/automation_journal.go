@@ -211,7 +211,7 @@ func (s *AutomationStore) insertEnrollment(ctx context.Context, tx bun.Tx, revis
 	// Only a fresh key can be enrolled: an existing key keeps exactly its
 	// current contract, which is how old keys never gain proposals.
 	if key.UserID != e.OwnerID || !key.Active || key.LastUsedAt != nil ||
-		(!slices.Contains(scopes, domain.MCPAutomationScope) && !slices.Contains(scopes, "write")) {
+		!slices.Contains(scopes, domain.MCPAutomationScope) {
 		return 0, ports.ErrNotFound
 	}
 	now, err := s.now(ctx, tx)
