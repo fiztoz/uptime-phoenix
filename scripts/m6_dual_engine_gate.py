@@ -229,7 +229,7 @@ REQUIRED |= {
         "RevokeEnrollment", "ChallengeLifecycle", "ChallengeBindings",
         "ConcurrentConsume", "ApplyCreate", "ApplyRefusals",
         "ApplyRollsBackWithoutAudit", "ConcurrentApply", "EnrolledKeyLifecycle",
-        "EnrolledKeyRefusals", "JournalMigration",
+        "EnrolledKeyRefusals", "PlanLimits", "JournalMigration",
     )
 }
 

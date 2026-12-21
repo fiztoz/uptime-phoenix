@@ -162,7 +162,7 @@ func TestAutomationEnrollmentMakesEnrolledKey(t *testing.T) {
 	key := f.keys.keys[0]
 	wantExpiry := f.now.Add(30*24*time.Hour - time.Minute)
 	if !strings.HasPrefix(plaintext, "phx_") || key.KeyHash != FingerprintAPIKey(plaintext) || key.Name != "deploy bot" ||
-		!slices.Equal(key.Scopes, []string{"mcp"}) || key.ExpiresAt == nil || !key.ExpiresAt.Equal(wantExpiry) ||
+		!slices.Equal(key.Scopes, []string{domain.MCPAutomationScope}) || key.ExpiresAt == nil || !key.ExpiresAt.Equal(wantExpiry) ||
 		!key.Active || key.LastUsedAt != nil || key.UserID != f.owner.ID {
 		t.Fatalf("unexpected key %+v", key)
 	}
@@ -273,7 +273,7 @@ func TestAutomationProposalsPrepareCreate(t *testing.T) {
 		t.Fatal(err)
 	}
 	now := time.Unix(1_800_000_000, 0).UTC()
-	enrolledKey := domain.APIKeyPrincipal{ID: 50, Scopes: []string{"mcp"}}
+	enrolledKey := domain.APIKeyPrincipal{ID: 50, Scopes: []string{domain.MCPAutomationScope}}
 	store := &fakeEnrollmentStore{byKey: map[int64]domain.AutomationEnrollment{50: {
 		ID: 8, Revision: 3, KeyID: 50, OwnerID: owner.ID, EnrolledBy: owner.ID, OwnerPrivilegeRevision: 2,
 		Actions: []domain.AutomationAction{domain.ActionMonitorCreate}, GroupIDs: []int64{3}, ExpiresAt: now.Add(time.Hour),
@@ -305,7 +305,8 @@ func TestAutomationProposalsPrepareCreate(t *testing.T) {
 		fields map[string]any
 		want   error
 	}{
-		"key never enrolled":          {key: domain.APIKeyPrincipal{ID: 51, Scopes: []string{"mcp"}}, group: 3, fields: fields, want: domain.ErrUnauthorized},
+		"key never enrolled":          {key: domain.APIKeyPrincipal{ID: 51, Scopes: []string{domain.MCPAutomationScope}}, group: 3, fields: fields, want: domain.ErrUnauthorized},
+		"full mcp scope instead":      {key: domain.APIKeyPrincipal{ID: 50, Scopes: []string{"mcp"}}, group: 3, fields: fields, want: domain.ErrUnauthorized},
 		"read-only scope":             {key: domain.APIKeyPrincipal{ID: 50, Scopes: []string{"mcp:read"}}, group: 3, fields: fields, want: domain.ErrUnauthorized},
 		"folder outside enrollment":   {key: enrolledKey, group: 9, fields: fields, want: domain.ErrUnauthorized},
 		"missing folder":              {key: enrolledKey, group: 404, fields: fields, want: domain.ErrUnauthorized},

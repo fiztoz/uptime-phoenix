@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
+	"fmt"
 	"testing"
 	"time"
 
@@ -25,7 +26,7 @@ func TestAutomationJournalContract(t *testing.T) {
 				"PrivilegeChangeEndsAutomation", "CancelExpireAndPrune", "ConcurrentPrepare",
 				"RevokeEnrollment", "ChallengeLifecycle", "ChallengeBindings", "ConcurrentConsume",
 				"ApplyCreate", "ApplyRefusals", "ApplyRollsBackWithoutAudit", "ConcurrentApply",
-				"EnrolledKeyLifecycle", "EnrolledKeyRefusals", "JournalMigration",
+				"EnrolledKeyLifecycle", "EnrolledKeyRefusals", "PlanLimits", "JournalMigration",
 			} {
 				t.Run(name, func(t *testing.T) { verifyAutomationJournal(t, f, name) })
 			}
@@ -98,7 +99,7 @@ func verifyAutomationJournal(t *testing.T, f totpReplayFixture, scenario string)
 	enrolled := func(t *testing.T) (*domain.User, domain.AutomationEnrollment) {
 		t.Helper()
 		u := admin(t)
-		id, err := enroller.CreateEnrollment(ctx, enrollment(t, u, key(t, u.ID, "mcp")))
+		id, err := enroller.CreateEnrollment(ctx, enrollment(t, u, key(t, u.ID, domain.MCPAutomationScope)))
 		must(t, err)
 		e, err := a.EnrollmentForKey(ctx, read(t, "SELECT key_id FROM automation_enrollments WHERE id=?", id))
 		must(t, err)
@@ -145,7 +146,7 @@ func verifyAutomationJournal(t *testing.T, f totpReplayFixture, scenario string)
 		t.Helper()
 		u := admin(t)
 		g := group(t, u.ID)
-		x := enrollment(t, u, key(t, u.ID, "mcp"))
+		x := enrollment(t, u, key(t, u.ID, domain.MCPAutomationScope))
 		x.Actions, x.MonitorIDs, x.GroupIDs = []domain.AutomationAction{domain.ActionMonitorCreate}, nil, []int64{g}
 		id, err := enroller.CreateEnrollment(ctx, x)
 		must(t, err)
@@ -181,7 +182,7 @@ func verifyAutomationJournal(t *testing.T, f totpReplayFixture, scenario string)
 	switch scenario {
 	case "EnrollmentInvariants":
 		u := admin(t)
-		keyID := key(t, u.ID, "mcp")
+		keyID := key(t, u.ID, domain.MCPAutomationScope)
 		e := enrollment(t, u, keyID)
 		id, err := enroller.CreateEnrollment(ctx, e)
 		must(t, err)
@@ -194,7 +195,7 @@ func verifyAutomationJournal(t *testing.T, f totpReplayFixture, scenario string)
 			len(got.GroupIDs) != 1 || got.GroupIDs[0] != 9 {
 			t.Fatalf("enrollment did not round-trip: %+v", got)
 		}
-		_, err = a.EnrollmentForKey(ctx, key(t, u.ID, "mcp"))
+		_, err = a.EnrollmentForKey(ctx, key(t, u.ID, domain.MCPAutomationScope))
 		refused(t, err, ports.ErrNotFound)
 		// A key enrolls once; a second enrollment is a conflict, not a widening.
 		_, err = enroller.CreateEnrollment(ctx, e)
@@ -202,10 +203,13 @@ func verifyAutomationJournal(t *testing.T, f totpReplayFixture, scenario string)
 
 		other := admin(t)
 		cases := map[string]func(*testing.T, *domain.AutomationEnrollment){
-			"another owner's key":  func(t *testing.T, x *domain.AutomationEnrollment) { x.KeyID = key(t, other.ID, "mcp") },
+			"another owner's key": func(t *testing.T, x *domain.AutomationEnrollment) {
+				x.KeyID = key(t, other.ID, domain.MCPAutomationScope)
+			},
 			"enrolled for someone": func(t *testing.T, x *domain.AutomationEnrollment) { x.EnrolledBy = other.ID },
 			"stale privileges":     func(t *testing.T, x *domain.AutomationEnrollment) { x.OwnerPrivilegeRevision++ },
 			"read-only key":        func(t *testing.T, x *domain.AutomationEnrollment) { x.KeyID = key(t, u.ID, "mcp:read", "read") },
+			"plain full mcp key":   func(t *testing.T, x *domain.AutomationEnrollment) { x.KeyID = key(t, u.ID, "mcp") },
 			"inactive key": func(t *testing.T, x *domain.AutomationEnrollment) {
 				exec(t, "UPDATE api_keys SET active=? WHERE id=?", false, x.KeyID)
 			},
@@ -228,13 +232,13 @@ func verifyAutomationJournal(t *testing.T, f totpReplayFixture, scenario string)
 			"repeated target": func(t *testing.T, x *domain.AutomationEnrollment) { x.MonitorIDs = []int64{1, 1} },
 			"disabled owner": func(t *testing.T, x *domain.AutomationEnrollment) {
 				d := admin(t)
-				*x = enrollment(t, d, key(t, d.ID, "mcp"))
+				*x = enrollment(t, d, key(t, d.ID, domain.MCPAutomationScope))
 				exec(t, "UPDATE users SET active=? WHERE id=?", false, d.ID)
 			},
 		}
 		for name, mutate := range cases {
 			t.Run(name, func(t *testing.T) {
-				x := enrollment(t, u, key(t, u.ID, "mcp"))
+				x := enrollment(t, u, key(t, u.ID, domain.MCPAutomationScope))
 				mutate(t, &x)
 				_, err := enroller.CreateEnrollment(ctx, x)
 				if !errors.Is(err, ports.ErrNotFound) && !errors.Is(err, domain.ErrValidation) {
@@ -822,7 +826,7 @@ func verifyAutomationJournal(t *testing.T, f totpReplayFixture, scenario string)
 		if read(t, "SELECT COUNT(*) FROM automation_enrollment_challenges WHERE owner_id=? AND spent_at IS NULL", u.ID) != 1 {
 			t.Fatal("a new enrollment ceremony did not replace the unanswered one")
 		}
-		k := &domain.APIKey{UserID: u.ID, Name: "deploy bot", KeyHash: digestOf(rand.Text()), Active: true, Scopes: []string{"mcp"}}
+		k := &domain.APIKey{UserID: u.ID, Name: "deploy bot", KeyHash: digestOf(rand.Text()), Active: true, Scopes: []string{domain.MCPAutomationScope}}
 		x := domain.AutomationEnrollment{
 			OwnerID: u.ID, EnrolledBy: u.ID, OwnerPrivilegeRevision: u.PrivilegeRevision,
 			Actions: domain.AutomationEnrollableActions(), GroupIDs: []int64{g}, ExpiresAt: time.Unix(now(t)+3600, 0),
@@ -838,7 +842,7 @@ func verifyAutomationJournal(t *testing.T, f totpReplayFixture, scenario string)
 			t.Fatal("the enrolled key was not stored for its owner")
 		}
 		// The answer is spent: replaying it creates no second key.
-		again := &domain.APIKey{UserID: u.ID, Name: "replay", KeyHash: digestOf(rand.Text()), Active: true, Scopes: []string{"mcp"}}
+		again := &domain.APIKey{UserID: u.ID, Name: "replay", KeyHash: digestOf(rand.Text()), Active: true, Scopes: []string{domain.MCPAutomationScope}}
 		_, err = a.CreateEnrolledKey(ctx, c, again, x)
 		refused(t, err, ports.ErrNotFound)
 		if read(t, "SELECT COUNT(*) FROM api_keys WHERE user_id=?", u.ID) != 1 {
@@ -884,7 +888,7 @@ func verifyAutomationJournal(t *testing.T, f totpReplayFixture, scenario string)
 			return c
 		}
 		newKey := func(owner int64) *domain.APIKey {
-			return &domain.APIKey{UserID: owner, Name: "bot", KeyHash: digestOf(rand.Text()), Active: true, Scopes: []string{"mcp"}}
+			return &domain.APIKey{UserID: owner, Name: "bot", KeyHash: digestOf(rand.Text()), Active: true, Scopes: []string{domain.MCPAutomationScope}}
 		}
 		plan := func(owner *domain.User) domain.AutomationEnrollment {
 			return domain.AutomationEnrollment{
@@ -951,7 +955,7 @@ func verifyAutomationJournal(t *testing.T, f totpReplayFixture, scenario string)
 		t.Run("key not new", func(t *testing.T) {
 			c := fresh(t, u.ID)
 			k := newKey(u.ID)
-			k.ID = key(t, u.ID, "mcp")
+			k.ID = key(t, u.ID, domain.MCPAutomationScope)
 			_, err := b.CreateEnrolledKey(ctx, c, k, plan(u))
 			refused(t, err, domain.ErrValidation)
 			used := newKey(u.ID)
@@ -978,6 +982,54 @@ func verifyAutomationJournal(t *testing.T, f totpReplayFixture, scenario string)
 		if keys(t, u.ID) != 0 {
 			t.Fatal("a refused enrollment left a key behind")
 		}
+
+	case "PlanLimits":
+		u, e := enrolled(t)
+		prepare := func(t *testing.T, request string) (domain.AutomationOperation, error) {
+			t.Helper()
+			op, _, err := a.Prepare(ctx, intent(u, e, request))
+			return op, err
+		}
+		waiting := make([]domain.AutomationOperation, 0, domain.AutomationMaxPendingPlansPerKey)
+		for i := range domain.AutomationMaxPendingPlansPerKey {
+			op, err := prepare(t, fmt.Sprintf("pending-%d", i))
+			must(t, err)
+			waiting = append(waiting, op)
+		}
+		_, err := prepare(t, "one-too-many")
+		refused(t, err, domain.ErrAutomationPlanLimit)
+		// A replay of a stored request is not a new plan and is never refused.
+		replayed, replay, err := b.Prepare(ctx, intent(u, e, "pending-0"))
+		must(t, err)
+		if !replay || replayed.OperationID != waiting[0].OperationID {
+			t.Fatal("a replay was refused or made a new plan")
+		}
+		// Ending a waiting plan frees a place.
+		must(t, a.Cancel(ctx, u.ID, waiting[0].OperationID))
+		_, err = prepare(t, "after-cancel")
+		must(t, err)
+		// Another key of the same owner has its own limits.
+		x := enrollment(t, u, key(t, u.ID, domain.MCPAutomationScope))
+		otherID, err := enroller.CreateEnrollment(ctx, x)
+		must(t, err)
+		other, err := a.EnrollmentForKey(ctx, read(t, "SELECT key_id FROM automation_enrollments WHERE id=?", otherID))
+		must(t, err)
+		_, _, err = a.Prepare(ctx, intent(u, other, "other-key"))
+		must(t, err)
+		// The hourly limit counts every plan made in the last hour, ended or not.
+		exec(t, "UPDATE automation_operations SET state='expired', settled_at=? WHERE key_id=? AND state='pending_confirmation'", now(t), e.KeyID)
+		made := read(t, "SELECT COUNT(*) FROM automation_operations WHERE key_id=?", e.KeyID)
+		for i := made; i < domain.AutomationMaxPlansPerKeyPerHour; i++ {
+			op, err := prepare(t, fmt.Sprintf("hourly-%d", i))
+			must(t, err)
+			must(t, a.Cancel(ctx, u.ID, op.OperationID))
+		}
+		_, err = prepare(t, "hourly-over")
+		refused(t, err, domain.ErrAutomationPlanLimit)
+		// An hour later the key can prepare again.
+		exec(t, "UPDATE automation_operations SET created_at=created_at-3600, expires_at=expires_at-3600 WHERE key_id=?", e.KeyID)
+		_, err = prepare(t, "next-hour")
+		must(t, err)
 
 	case "JournalMigration":
 		journal, challenges, apply, enroll := "108_automation_journal", "109_automation_challenges", "110_automation_apply", "111_automation_enrollment_challenges"

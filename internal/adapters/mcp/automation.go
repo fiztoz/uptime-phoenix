@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"log/slog"
+	"slices"
 	"time"
 
 	sdk "github.com/modelcontextprotocol/go-sdk/mcp"
@@ -119,7 +120,8 @@ func (r *Reads) keyEnrolled(ctx context.Context, p principal) bool {
 // on, an API key with the full mcp scope, and an enrollment for that key. The
 // service rechecks the enrollment and the owner's live rights on every call.
 func (r *Reads) canPropose(ctx context.Context, p principal) bool {
-	if r == nil || !r.AutomationEnabled || r.Automation == nil || p.UserID <= 0 || p.OAuth != nil || !mcpWritable(p) {
+	if r == nil || !r.AutomationEnabled || r.Automation == nil || p.UserID <= 0 || p.OAuth != nil ||
+		p.Key == nil || !slices.Contains(p.Key.Scopes, domain.MCPAutomationScope) {
 		return false
 	}
 	enrolled, err := r.Automation.Enrolled(ctx, p.Key.ID)
@@ -135,6 +137,8 @@ func mapProposalError(err error) error {
 		return errors.New("permission denied: " + denied.Reason)
 	case errors.Is(err, domain.ErrUnauthorized):
 		return errDenied
+	case errors.Is(err, domain.ErrAutomationPlanLimit):
+		return errors.New("this key has too many plans waiting or prepared in the last hour; ask the owner to approve or cancel some, then try again")
 	case errors.Is(err, ports.ErrConflict), errors.Is(err, domain.ErrConflict):
 		return errors.New("request_id was already used for a different plan; use a new request_id")
 	case errors.Is(err, domain.ErrValidation):
