@@ -15,7 +15,7 @@ import (
 const mcpRequestCookie = "__Host-phoenix_mcp_request"
 
 // MCPOAuthBrowserHandlers handles the browser portion of the code flow.
-// Keep it off the production router until the full OAuth runtime is ready.
+// NewRouter mounts it only with the rest of the OAuth runtime.
 type MCPOAuthBrowserHandlers struct {
 	browser *services.MCPOAuthBrowser
 	trusted []netip.Prefix

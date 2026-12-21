@@ -263,6 +263,16 @@ REQUIRED |= {
     )
 }
 
+# OAuth for external MCP clients as MCP_OAUTH_ENABLED mounts it: the whole
+# flow through the production router, alternating replicas on InnoDB.
+REQUIRED |= {
+    f"TestMCPOAuthEnablement/mariadb/{case}"
+    for case in (
+        "Discovery", "ConsentAndExchange", "BearerAcrossReplicas",
+        "ConnectedApplications", "RevocationEverywhere", "Admission",
+    )
+}
+
 # TOTP replay protection (#123) is enforced by the database: each scenario
 # must pass on real MariaDB, not only on SQLite or a skipped parent.
 REQUIRED |= {
