@@ -127,7 +127,7 @@ func requireLiveEnrollment(ctx context.Context, tx bun.Tx, op domain.AutomationO
 }
 
 // requireLiveKey rechecks that the plan's key is still the owner's, active,
-// unexpired and carries the full scope of the plan's transport. A key
+// unexpired and carries the automation scope. A key
 // narrowed or revoked after prepare cannot be rescued by the approval.
 func requireLiveKey(ctx context.Context, tx bun.Tx, op domain.AutomationOperation, now int64) error {
 	// Lock the key row first, so a concurrent revoke or delete either commits
@@ -144,11 +144,7 @@ func requireLiveKey(ctx context.Context, tx bun.Tx, op domain.AutomationOperatio
 	}
 	var scopes []string
 	_ = json.Unmarshal([]byte(key.Scopes), &scopes)
-	scope := domain.MCPAutomationScope
-	if op.Origin == domain.TransportREST {
-		scope = "write"
-	}
-	if key.UserID != op.OwnerID || !key.Active || !slices.Contains(scopes, scope) ||
+	if key.UserID != op.OwnerID || !key.Active || !slices.Contains(scopes, domain.MCPAutomationScope) ||
 		(key.ExpiresAt != nil && key.ExpiresAt.Unix() <= now) {
 		return ports.ErrNotFound
 	}

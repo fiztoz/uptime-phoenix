@@ -282,7 +282,7 @@ func TestAutomationProposalsPrepareCreate(t *testing.T) {
 	p := NewAutomationProposals(users, store, journal, &fakeGroups{ids: []int64{3, 9}}, &fakeRights{groups: []int64{3, 9}}, &fakeClock{now: now})
 	fields := map[string]any{"name": "Checkout", "url": "https://shop.example.com/health"}
 
-	op, replay, err := p.PrepareCreate(ctx, owner.ID, enrolledKey, "req-1", 3, fields)
+	op, replay, err := p.PrepareCreate(ctx, owner.ID, enrolledKey, domain.TransportMCP, "req-1", 3, fields)
 	if err != nil || replay {
 		t.Fatalf("prepare: %v (replay %v)", err, replay)
 	}
@@ -315,7 +315,7 @@ func TestAutomationProposalsPrepareCreate(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			before := len(journal.prepared)
-			if _, _, err := p.PrepareCreate(ctx, owner.ID, tc.key, "req-2", tc.group, tc.fields); !errors.Is(err, tc.want) {
+			if _, _, err := p.PrepareCreate(ctx, owner.ID, tc.key, domain.TransportMCP, "req-2", tc.group, tc.fields); !errors.Is(err, tc.want) {
 				t.Fatalf("expected %v, got %v", tc.want, err)
 			}
 			if len(journal.prepared) != before {
@@ -324,6 +324,17 @@ func TestAutomationProposalsPrepareCreate(t *testing.T) {
 		})
 	}
 
+	// The same enrolled key may prepare over REST; the plan records it.
+	if _, _, err := p.PrepareCreate(ctx, owner.ID, enrolledKey, domain.TransportREST, "req-rest", 3, fields); err != nil {
+		t.Fatalf("REST prepare: %v", err)
+	}
+	if last := journal.prepared[len(journal.prepared)-1]; last.Origin != domain.TransportREST || last.RequestID != "req-rest" {
+		t.Fatalf("REST plan recorded as %+v", last)
+	}
+	if _, _, err := p.PrepareCreate(ctx, owner.ID, domain.APIKeyPrincipal{ID: 50, Scopes: []string{"read", "write"}},
+		domain.TransportREST, "req-write", 3, fields); !errors.Is(err, domain.ErrUnauthorized) {
+		t.Fatalf("a REST write key must not propose, got %v", err)
+	}
 	if ok, err := p.Enrolled(ctx, 50); err != nil || !ok {
 		t.Fatalf("enrolled key not recognized: %v", err)
 	}

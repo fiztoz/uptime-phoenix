@@ -913,10 +913,11 @@ func Run(cfg Config) error {
 	// expire and are pruned after it is switched off.
 	go automationSweepLoop(ctx, automationStore, log)
 	httpOpts := httppkg.RouterOptions{
-		Automation:    automationHandlers,
-		Investigation: investigation,
-		HealthSummary: healthSummary,
-		Regions:       regions,
+		Automation:     automationHandlers,
+		AutomationREST: handlers.NewAutomationRESTHandlers(cfg.MCPAutomationEnabled, automationProposals),
+		Investigation:  investigation,
+		HealthSummary:  healthSummary,
+		Regions:        regions,
 		MCP: phoenixmcp.NewHandler(&phoenixmcp.Reads{
 			Regions:       regions,
 			Investigation: investigation, HealthSummary: healthSummary, Access: accessSvc, Monitors: monitorSvc,
