@@ -109,12 +109,15 @@ export const automationApi = {
     groupIds: number[],
     days: number,
   ): Promise<NewEnrolledKey> {
-    const begin = await api.post<PasskeyBegin>("/automation/enrollments/begin");
+    const choice = { name, group_ids: groupIds, days };
+    // The passkey answer is bound to these exact choices on the server.
+    const begin = await api.post<PasskeyBegin>(
+      "/automation/enrollments/begin",
+      choice,
+    );
     const credential = await passkeyAssertion(begin.publicKey);
     return api.post<NewEnrolledKey>("/automation/enrollments/finish", {
-      name,
-      group_ids: groupIds,
-      days,
+      ...choice,
       credential,
     });
   },
