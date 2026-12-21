@@ -200,6 +200,8 @@ func automationInt(raw map[string]any, key string, def int) (int, error) {
 // normalizeAutomationURL accepts an absolute http or https URL with a host
 // and refuses anything that can carry a secret: user info, a query string or
 // a fragment. Those can be added later through the protected native form.
+// The maintainer kept this rule on 2026-12-21: no token in a URL may reach a
+// plan, its digest or the audit record.
 func normalizeAutomationURL(raw string) (string, error) {
 	if raw == "" {
 		return "", automationInvalid("url is required")

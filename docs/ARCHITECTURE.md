@@ -2054,7 +2054,7 @@ apply is a paused, local HTTP monitor create (`domain.AutomationHTTPCreate`):
 an explicit allowlist of name, description, URL, GET or HEAD, interval,
 timeout, retries and accepted codes. A URL with user info, a query string or
 a fragment is refused, as is any other field, because nothing that can carry
-a secret goes through a plan. `AutomationApproval.ApproveAndApply` verifies
+a secret goes through a plan (maintainer decision, 2026-12-21). `AutomationApproval.ApproveAndApply` verifies
 the passkey answer and calls `AutomationStore.ApplyAutomationCreate`, one
 transaction that locks the owner row, then the local probe row, then writes
 the new rows. It rechecks the owner (active, admin under the pilot, same
