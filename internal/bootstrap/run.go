@@ -908,8 +908,10 @@ func Run(cfg Config) error {
 		services.NewAutomationReviews(automationStore, automationApproval))
 	if cfg.MCPAutomationEnabled {
 		log.Info("MCP automation enabled: enrolled keys can prepare plans for passkey approval")
-		go automationSweepLoop(ctx, automationStore, log)
 	}
+	// Always sweep: plans and challenges made while the flag was on still
+	// expire and are pruned after it is switched off.
+	go automationSweepLoop(ctx, automationStore, log)
 	httpOpts := httppkg.RouterOptions{
 		Automation:    automationHandlers,
 		Investigation: investigation,

@@ -135,19 +135,20 @@ func newEnrollmentFixture(t *testing.T) enrollmentFixture {
 func TestAutomationEnrollmentMakesEnrolledKey(t *testing.T) {
 	ctx := context.Background()
 	f := newEnrollmentFixture(t)
-	opts, expires, err := f.svc.BeginEnrollment(ctx, f.owner.ID, "session-token")
+	choice := AutomationEnrollmentRequest{Name: "  deploy bot ", GroupIDs: []int64{9, 3}, Days: 30}
+	opts, expires, err := f.svc.BeginEnrollment(ctx, f.owner.ID, "session-token", choice)
 	if err != nil {
 		t.Fatal(err)
 	}
-	want := domain.AutomationEnrollmentChallenge{OwnerID: f.owner.ID, SessionDigest: sha256Hex("session-token"), ChallengeDigest: sha256Hex("challenge-1")}
+	bound := enrollmentBinding("session-token", AutomationEnrollmentRequest{Name: "deploy bot", GroupIDs: []int64{3, 9}, Days: 30})
+	want := domain.AutomationEnrollmentChallenge{OwnerID: f.owner.ID, SessionDigest: bound, ChallengeDigest: sha256Hex("challenge-1")}
 	if len(opts) == 0 || expires.IsZero() || len(f.keys.issued) != 1 {
 		t.Fatal("begin did not issue one stored challenge")
 	}
 	if got := f.keys.issued[0]; got.OwnerID != want.OwnerID || got.SessionDigest != want.SessionDigest || got.ChallengeDigest != want.ChallengeDigest {
 		t.Fatalf("issued %+v, want %+v", got, want)
 	}
-	plaintext, summary, err := f.svc.FinishEnrollment(ctx, f.owner.ID, "session-token",
-		AutomationEnrollmentRequest{Name: "  deploy bot ", GroupIDs: []int64{9, 3}, Days: 30}, []byte(`{}`))
+	plaintext, summary, err := f.svc.FinishEnrollment(ctx, f.owner.ID, "session-token", choice, []byte(`{}`))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -248,7 +249,7 @@ func TestAutomationEnrollmentRefusals(t *testing.T) {
 		if err := f.users.Update(ctx, f.owner); err != nil {
 			t.Fatal(err)
 		}
-		if _, _, err := f.svc.BeginEnrollment(ctx, f.owner.ID, "session-token"); !errors.Is(err, domain.ErrUnauthorized) {
+		if _, _, err := f.svc.BeginEnrollment(ctx, f.owner.ID, "session-token", request); !errors.Is(err, domain.ErrUnauthorized) {
 			t.Fatalf("expected a pilot refusal, got %v", err)
 		}
 		if len(f.keys.issued) != 0 {
@@ -258,7 +259,7 @@ func TestAutomationEnrollmentRefusals(t *testing.T) {
 	t.Run("passkeys not configured", func(t *testing.T) {
 		f := newEnrollmentFixture(t)
 		svc := NewAutomationEnrollments(f.users, f.creds, nil, f.keys, &fakeEnrollmentStore{}, &fakeGroups{}, f.rights, nil)
-		if _, _, err := svc.BeginEnrollment(ctx, f.owner.ID, "session-token"); !errors.Is(err, ErrWebAuthnNotConfigured) {
+		if _, _, err := svc.BeginEnrollment(ctx, f.owner.ID, "session-token", request); !errors.Is(err, ErrWebAuthnNotConfigured) {
 			t.Fatalf("expected passkeys not configured, got %v", err)
 		}
 	})
@@ -334,5 +335,22 @@ func TestAutomationProposalsPrepareCreate(t *testing.T) {
 	}
 	if _, err := p.PlanForKey(ctx, owner.ID, 51, journal.stored.OperationID); !errors.Is(err, ports.ErrNotFound) {
 		t.Fatalf("another key read the plan: %v", err)
+	}
+}
+
+func TestEnrollmentBindingCoversEveryChoice(t *testing.T) {
+	base := AutomationEnrollmentRequest{Name: "bot", GroupIDs: []int64{3, 9}, Days: 7}
+	want := enrollmentBinding("session", base)
+	for name, other := range map[string]AutomationEnrollmentRequest{
+		"name":    {Name: "bot2", GroupIDs: []int64{3, 9}, Days: 7},
+		"folders": {Name: "bot", GroupIDs: []int64{3, 9, 11}, Days: 7},
+		"days":    {Name: "bot", GroupIDs: []int64{3, 9}, Days: 30},
+	} {
+		if enrollmentBinding("session", other) == want {
+			t.Errorf("changing the %s did not change the binding", name)
+		}
+	}
+	if enrollmentBinding("other session", base) == want {
+		t.Error("another session produced the same binding")
 	}
 }

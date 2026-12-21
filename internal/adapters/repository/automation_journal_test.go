@@ -719,6 +719,9 @@ func verifyAutomationJournal(t *testing.T, f totpReplayFixture, scenario string)
 			"owner disabled": func(t *testing.T, u *domain.User, op domain.AutomationOperation, c *domain.AutomationChallenge) {
 				exec(t, "UPDATE users SET active=? WHERE id=?", false, u.ID)
 			},
+			"folder deleted": func(t *testing.T, u *domain.User, op domain.AutomationOperation, c *domain.AutomationChallenge) {
+				exec(t, "DELETE FROM monitor_groups WHERE id=?", *op.Target.GroupID)
+			},
 		}
 		for name, mutate := range cases {
 			t.Run(name, func(t *testing.T) {
@@ -736,6 +739,15 @@ func verifyAutomationJournal(t *testing.T, f totpReplayFixture, scenario string)
 				}
 			})
 		}
+		t.Run("deleted folder is a validation refusal, not a storage error", func(t *testing.T) {
+			u, g, op, c := createPlan(t)
+			exec(t, "DELETE FROM monitor_groups WHERE id=?", g)
+			_, _, err := a.ApplyAutomationCreate(ctx, pilot, c, u.ID)
+			refused(t, err, domain.ErrValidation)
+			if state(t, op.OperationID) != string(domain.OperationPending) {
+				t.Fatal("a refused approval settled the plan")
+			}
+		})
 		t.Run("non-admin under the pilot", func(t *testing.T) {
 			u, _, op, c := createPlan(t)
 			// Demotion would invalidate the plan; check the pilot gate itself.
@@ -972,9 +984,15 @@ func verifyAutomationJournal(t *testing.T, f totpReplayFixture, scenario string)
 		if f.engine == "mariadb" {
 			journal, challenges, apply, enroll = "107_automation_journal", "108_automation_challenges", "109_automation_apply", "110_automation_enrollment_challenges"
 		}
+		_, before := enrolled(t)
 		u := admin(t)
 		// Down then up: the tables and the revision column come back empty.
 		must(t, runEngineMigration(t, f.db, f.engine, enroll, "down"))
+		// A rollback must not leave an enrolled key active for a release that
+		// would hand it the older direct admin tools.
+		if read(t, "SELECT COUNT(*) FROM api_keys WHERE id=? AND active=?", before.KeyID, true) != 0 {
+			t.Fatal("rolling back left an enrolled key active")
+		}
 		must(t, runEngineMigration(t, f.db, f.engine, apply, "down"))
 		must(t, runEngineMigration(t, f.db, f.engine, challenges, "down"))
 		must(t, runEngineMigration(t, f.db, f.engine, journal, "down"))

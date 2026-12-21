@@ -122,9 +122,25 @@ func (s *AutomationEnrollments) passkeyOwner(ctx context.Context, userID int64, 
 	return user, ports.WebAuthnUser{ID: user.ID, Username: user.Username, DisplayName: user.Username, Credentials: creds}, nil
 }
 
-// BeginEnrollment issues a passkey challenge for making an enrolled key in
-// this session and returns the browser options and the challenge's expiry.
-func (s *AutomationEnrollments) BeginEnrollment(ctx context.Context, userID int64, sessionToken string) ([]byte, time.Time, error) {
+// enrollmentBinding is what the stored enrollment challenge is bound to: the
+// signed-in session and the owner's exact choices. A passkey answer given
+// for one set of folders, days and name cannot enroll another.
+func enrollmentBinding(sessionToken string, req AutomationEnrollmentRequest) string {
+	groups := make([]string, len(req.GroupIDs))
+	for i, g := range req.GroupIDs {
+		groups[i] = fmt.Sprint(g)
+	}
+	return sha256Hex(sessionToken + "\x00" + req.Name + "\x00" + strings.Join(groups, ",") + "\x00" + fmt.Sprint(req.Days))
+}
+
+// BeginEnrollment issues a passkey challenge for making the enrolled key
+// described by req in this session and returns the browser options and the
+// challenge's expiry. FinishEnrollment must name the same choices.
+func (s *AutomationEnrollments) BeginEnrollment(ctx context.Context, userID int64, sessionToken string, req AutomationEnrollmentRequest) ([]byte, time.Time, error) {
+	req, err := normalizeEnrollmentRequest(req)
+	if err != nil {
+		return nil, time.Time{}, err
+	}
 	_, wu, err := s.passkeyOwner(ctx, userID, sessionToken)
 	if err != nil {
 		return nil, time.Time{}, err
@@ -134,7 +150,7 @@ func (s *AutomationEnrollments) BeginEnrollment(ctx context.Context, userID int6
 		return nil, time.Time{}, fmt.Errorf("automation enrollment: begin: %w", err)
 	}
 	issued, err := s.keys.IssueEnrollmentChallenge(ctx, domain.AutomationEnrollmentChallenge{
-		OwnerID: userID, SessionDigest: sha256Hex(sessionToken), ChallengeDigest: sha256Hex(challenge),
+		OwnerID: userID, SessionDigest: enrollmentBinding(sessionToken, req), ChallengeDigest: sha256Hex(challenge),
 	})
 	if err != nil {
 		return nil, time.Time{}, err
@@ -227,7 +243,7 @@ func (s *AutomationEnrollments) finishEnrollment(ctx context.Context, userID int
 		Scopes: scopes, ExpiresAt: &expires, CreatedAt: now,
 	}
 	enrolled, err := s.keys.CreateEnrolledKey(ctx, domain.AutomationEnrollmentChallenge{
-		OwnerID: userID, SessionDigest: sha256Hex(sessionToken), ChallengeDigest: sha256Hex(challenge),
+		OwnerID: userID, SessionDigest: enrollmentBinding(sessionToken, req), ChallengeDigest: sha256Hex(challenge),
 	}, key, e)
 	if err != nil {
 		if errors.Is(err, ports.ErrNotFound) {
