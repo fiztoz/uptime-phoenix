@@ -91,9 +91,11 @@ type AutomationOperation struct {
 	State         AutomationOperationState
 	StateVersion  int64
 	InvalidReason string
-	CreatedAt     time.Time
-	ExpiresAt     time.Time
-	SettledAt     *time.Time
+	// Receipt is the stored outcome of an applied plan (EncodeAutomationReceipt).
+	Receipt   string
+	CreatedAt time.Time
+	ExpiresAt time.Time
+	SettledAt *time.Time
 }
 
 // ValidateAutomationIntent checks the parts of a plan the caller supplies

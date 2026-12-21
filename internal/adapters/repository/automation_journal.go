@@ -32,6 +32,7 @@ var (
 	_ ports.AutomationEnrollmentStore = (*AutomationStore)(nil)
 	_ ports.AutomationJournal         = (*AutomationStore)(nil)
 	_ ports.AutomationChallengeStore  = (*AutomationStore)(nil)
+	_ ports.AutomationApplier         = (*AutomationStore)(nil)
 )
 
 // NewAutomationStore uses the database UTC epoch clock across all replicas.
@@ -311,21 +312,21 @@ func (s *AutomationStore) RevokeEnrollment(ctx context.Context, ownerID, enrollm
 const operationColumns = `id, operation_id, owner_id, key_id, enrollment_id, enrollment_revision,
 	owner_privilege_revision, origin, action, schema_version, request_id, target_monitor_id,
 	target_group_id, command, intent_digest, digest, state, state_version, invalid_reason,
-	created_at, expires_at, settled_at, replay_until`
+	created_at, expires_at, settled_at, replay_until, receipt`
 
 // readOperation returns the matching plan and its replay deadline. A pending
 // plan past its expiry reads as expired; Sweep records that later.
 func readOperation(ctx context.Context, db bun.IDB, now int64, where string, args ...any) (domain.AutomationOperation, int64, error) {
 	var op domain.AutomationOperation
 	var monitor, group, settled sql.NullInt64
-	var reason sql.NullString
+	var reason, receipt sql.NullString
 	var origin, action, state string
 	var created, expires, replayUntil int64
 	err := db.NewRaw("SELECT "+operationColumns+" FROM automation_operations WHERE "+where, args...).
 		Scan(ctx, &op.ID, &op.OperationID, &op.OwnerID, &op.KeyID, &op.EnrollmentID, &op.EnrollmentRevision,
 			&op.OwnerPrivilegeRevision, &origin, &action, &op.SchemaVersion, &op.RequestID, &monitor,
 			&group, &op.Command, &op.IntentDigest, &op.Digest, &state, &op.StateVersion, &reason,
-			&created, &expires, &settled, &replayUntil)
+			&created, &expires, &settled, &replayUntil, &receipt)
 	if errors.Is(err, sql.ErrNoRows) {
 		return op, 0, ports.ErrNotFound
 	}
@@ -341,6 +342,7 @@ func readOperation(ctx context.Context, db bun.IDB, now int64, where string, arg
 		op.Target.GroupID = &g
 	}
 	op.InvalidReason = reason.String
+	op.Receipt = receipt.String
 	op.CreatedAt = time.Unix(created, 0).UTC()
 	op.ExpiresAt = time.Unix(expires, 0).UTC()
 	switch {

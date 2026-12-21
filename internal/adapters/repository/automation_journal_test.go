@@ -24,6 +24,7 @@ func TestAutomationJournalContract(t *testing.T) {
 				"EnrollmentInvariants", "PrepareAndReplay", "PrepareNeedsLiveEnrollment",
 				"PrivilegeChangeEndsAutomation", "CancelExpireAndPrune", "ConcurrentPrepare",
 				"RevokeEnrollment", "ChallengeLifecycle", "ChallengeBindings", "ConcurrentConsume",
+				"ApplyCreate", "ApplyRefusals", "ApplyRollsBackWithoutAudit", "ConcurrentApply",
 				"JournalMigration",
 			} {
 				t.Run(name, func(t *testing.T) { verifyAutomationJournal(t, f, name) })
@@ -121,6 +122,55 @@ func verifyAutomationJournal(t *testing.T, f totpReplayFixture, scenario string)
 			SessionDigest: digestOf("session-" + op.OperationID), ChallengeDigest: digestOf(rand.Text()),
 		}
 	}
+	group := func(t *testing.T, owner int64) int64 {
+		t.Helper()
+		now := time.Now().UTC().Truncate(time.Second)
+		g := &repository.MonitorGroupModel{UserID: owner, Name: "group-" + rand.Text(), CreatedAt: now, UpdatedAt: now}
+		_, err := f.db.NewInsert().Model(g).Exec(ctx)
+		must(t, err)
+		return g.ID
+	}
+	notification := func(t *testing.T, owner int64, isDefault, active bool) int64 {
+		t.Helper()
+		now := time.Now().UTC().Truncate(time.Second)
+		n := &repository.NotificationModel{UserID: owner, Name: "n-" + rand.Text(), Type: "webhook", Active: active,
+			IsDefault: isDefault, Config: repository.JSONField{}, CreatedAt: now, UpdatedAt: now}
+		_, err := f.db.NewInsert().Model(n).Exec(ctx)
+		must(t, err)
+		return n.ID
+	}
+	// createPlan enrolls a fresh admin for monitor.create in a new group,
+	// prepares a paused HTTP create and issues its approval challenge.
+	createPlan := func(t *testing.T) (*domain.User, int64, domain.AutomationOperation, domain.AutomationChallenge) {
+		t.Helper()
+		u := admin(t)
+		g := group(t, u.ID)
+		x := enrollment(t, u, key(t, u.ID, "mcp"))
+		x.Actions, x.MonitorIDs, x.GroupIDs = []domain.AutomationAction{domain.ActionMonitorCreate}, nil, []int64{g}
+		id, err := enroller.CreateEnrollment(ctx, x)
+		must(t, err)
+		e, err := a.EnrollmentForKey(ctx, read(t, "SELECT key_id FROM automation_enrollments WHERE id=?", id))
+		must(t, err)
+		_, command, err := domain.NormalizeAutomationHTTPCreate(map[string]any{
+			"name": "Checkout " + rand.Text(), "url": "https://shop.example.com/health", "interval": float64(120),
+		})
+		must(t, err)
+		op := intent(u, e, "create-"+rand.Text())
+		op.Action, op.Target, op.Command = domain.ActionMonitorCreate, domain.AutomationTarget{GroupID: &g}, command
+		stored, _, err := a.Prepare(ctx, op)
+		must(t, err)
+		c := challenge(stored, u.ID)
+		_, err = a.IssueChallenge(ctx, c)
+		must(t, err)
+		return u, g, stored, c
+	}
+	monitorsNamed := func(t *testing.T, op domain.AutomationOperation) int64 {
+		t.Helper()
+		cmd, err := domain.DecodeAutomationHTTPCreate(op.Command)
+		must(t, err)
+		return read(t, "SELECT COUNT(*) FROM monitors WHERE name=?", cmd.Name)
+	}
+	pilot := domain.PilotAutomationPolicy()
 	state := func(t *testing.T, operationID string) string {
 		t.Helper()
 		var s string
@@ -572,20 +622,191 @@ func verifyAutomationJournal(t *testing.T, f totpReplayFixture, scenario string)
 			}
 		}
 
+	case "ApplyCreate":
+		u, g, op, c := createPlan(t)
+		def := notification(t, u.ID, true, true)
+		notification(t, u.ID, false, true) // not a default
+		notification(t, u.ID, true, false) // a paused default
+		receipt, created, err := b.ApplyAutomationCreate(ctx, pilot, c, u.ID)
+		must(t, err)
+		if receipt.OperationID != op.OperationID || receipt.MonitorID == 0 || created == nil || created.ID != receipt.MonitorID {
+			t.Fatalf("unexpected receipt %+v", receipt)
+		}
+		// The stored monitor is paused, local, in the group and owned by the owner.
+		model := new(repository.MonitorModel)
+		must(t, f.db.NewSelect().Model(model).Where("id = ?", receipt.MonitorID).Scan(ctx))
+		m := model.ToDomain()
+		if m.Active || m.Type != "http" || m.UserID != u.ID || m.GroupID == nil || *m.GroupID != g ||
+			m.Interval != 120 || m.Config["url"] != "https://shop.example.com/health" || m.Config["method"] != "GET" {
+			t.Fatalf("unexpected monitor %+v", m)
+		}
+		if read(t, "SELECT COUNT(*) FROM monitor_probe_assignments WHERE monitor_id=? AND probe_id=?", m.ID, domain.LocalProbeID) != 1 {
+			t.Fatal("monitor has no local assignment")
+		}
+		if read(t, "SELECT COUNT(*) FROM monitor_notification WHERE monitor_id=?", m.ID) != 1 ||
+			read(t, "SELECT COUNT(*) FROM monitor_notification WHERE monitor_id=? AND notification_id=?", m.ID, def) != 1 {
+			t.Fatal("only the owner's active default notification should be linked")
+		}
+		if read(t, "SELECT COUNT(*) FROM user_permissions WHERE user_id=? AND monitor_id=?", u.ID, m.ID) != 1 {
+			t.Fatal("creator grant missing")
+		}
+		got, err := a.Operation(ctx, u.ID, op.OperationID)
+		must(t, err)
+		if got.State != domain.OperationApplied || got.SettledAt == nil || got.Receipt != domain.EncodeAutomationReceipt(receipt) {
+			t.Fatalf("plan not settled with its receipt: %+v", got)
+		}
+		if read(t, "SELECT COUNT(*) FROM automation_challenges WHERE challenge_digest=? AND spent_at IS NOT NULL", c.ChallengeDigest) != 1 {
+			t.Fatal("challenge not spent")
+		}
+		if read(t, `SELECT COUNT(*) FROM automation_audit WHERE operation_id=? AND owner_id=? AND approver_id=?
+			AND key_id=? AND result_monitor_id=? AND target_group_id=? AND digest=?`,
+			op.OperationID, u.ID, u.ID, op.KeyID, m.ID, g, op.Digest) != 1 {
+			t.Fatal("audit record missing or wrong")
+		}
+		// A lost response is answered by reading the plan; a repeat applies nothing.
+		_, _, err = a.ApplyAutomationCreate(ctx, pilot, c, u.ID)
+		refused(t, err, ports.ErrConflict)
+		if monitorsNamed(t, op) != 1 {
+			t.Fatal("a repeated approval created a second monitor")
+		}
+		// The audit record outlives the plan's pruning.
+		exec(t, "UPDATE automation_operations SET replay_until=? WHERE id=?", now(t)-1, op.ID)
+		_, _, err = a.Sweep(ctx)
+		must(t, err)
+		if read(t, "SELECT COUNT(*) FROM automation_audit WHERE operation_id=?", op.OperationID) != 1 {
+			t.Fatal("pruning removed the audit record")
+		}
+
+	case "ApplyRefusals":
+		cases := map[string]func(t *testing.T, u *domain.User, op domain.AutomationOperation, c *domain.AutomationChallenge){
+			"another approver": func(t *testing.T, u *domain.User, op domain.AutomationOperation, c *domain.AutomationChallenge) {},
+			"key deactivated": func(t *testing.T, u *domain.User, op domain.AutomationOperation, c *domain.AutomationChallenge) {
+				exec(t, "UPDATE api_keys SET active=? WHERE id=?", false, op.KeyID)
+			},
+			"key narrowed": func(t *testing.T, u *domain.User, op domain.AutomationOperation, c *domain.AutomationChallenge) {
+				exec(t, "UPDATE api_keys SET scopes=? WHERE id=?", `["mcp:read"]`, op.KeyID)
+			},
+			"key expired": func(t *testing.T, u *domain.User, op domain.AutomationOperation, c *domain.AutomationChallenge) {
+				exec(t, "UPDATE api_keys SET expires_at=? WHERE id=?", time.Now().UTC().Add(-time.Minute).Truncate(time.Second), op.KeyID)
+			},
+			"enrollment revoked": func(t *testing.T, u *domain.User, op domain.AutomationOperation, c *domain.AutomationChallenge) {
+				must(t, a.RevokeEnrollment(ctx, u.ID, op.EnrollmentID))
+			},
+			"capability changed": func(t *testing.T, u *domain.User, op domain.AutomationOperation, c *domain.AutomationChallenge) {
+				changed, err := users.GetByID(ctx, u.ID)
+				must(t, err)
+				changed.CanCreateGroups = true
+				must(t, users.Update(ctx, changed))
+			},
+			"plan expired": func(t *testing.T, u *domain.User, op domain.AutomationOperation, c *domain.AutomationChallenge) {
+				exec(t, "UPDATE automation_operations SET expires_at=? WHERE id=?", now(t)-1, op.ID)
+			},
+			"plan canceled": func(t *testing.T, u *domain.User, op domain.AutomationOperation, c *domain.AutomationChallenge) {
+				must(t, a.Cancel(ctx, u.ID, op.OperationID))
+			},
+			"another session": func(t *testing.T, u *domain.User, op domain.AutomationOperation, c *domain.AutomationChallenge) {
+				c.SessionDigest = digestOf(rand.Text())
+			},
+			"challenge expired": func(t *testing.T, u *domain.User, op domain.AutomationOperation, c *domain.AutomationChallenge) {
+				exec(t, "UPDATE automation_challenges SET created_at=?, expires_at=? WHERE challenge_digest=?", now(t)-10, now(t), c.ChallengeDigest)
+			},
+			"challenge spent": func(t *testing.T, u *domain.User, op domain.AutomationOperation, c *domain.AutomationChallenge) {
+				must(t, a.ConsumeChallenge(ctx, *c))
+			},
+			"another plan digest": func(t *testing.T, u *domain.User, op domain.AutomationOperation, c *domain.AutomationChallenge) {
+				c.OperationDigest = digestOf(rand.Text())
+			},
+			"owner disabled": func(t *testing.T, u *domain.User, op domain.AutomationOperation, c *domain.AutomationChallenge) {
+				exec(t, "UPDATE users SET active=? WHERE id=?", false, u.ID)
+			},
+		}
+		for name, mutate := range cases {
+			t.Run(name, func(t *testing.T) {
+				u, _, op, c := createPlan(t)
+				mutate(t, u, op, &c)
+				approver := u.ID
+				if name == "another approver" {
+					approver = admin(t).ID
+				}
+				if _, _, err := a.ApplyAutomationCreate(ctx, pilot, c, approver); err == nil {
+					t.Fatal("refused approval applied")
+				}
+				if monitorsNamed(t, op) != 0 || read(t, "SELECT COUNT(*) FROM automation_audit WHERE operation_id=?", op.OperationID) != 0 {
+					t.Fatal("a refused approval left an effect")
+				}
+			})
+		}
+		t.Run("non-admin under the pilot", func(t *testing.T) {
+			u, _, op, c := createPlan(t)
+			// Demotion would invalidate the plan; check the pilot gate itself.
+			exec(t, "UPDATE users SET is_admin=? WHERE id=?", false, u.ID)
+			if _, _, err := a.ApplyAutomationCreate(ctx, pilot, c, u.ID); err == nil {
+				t.Fatal("pilot applied a non-admin's plan")
+			}
+			if monitorsNamed(t, op) != 0 {
+				t.Fatal("pilot refusal left an effect")
+			}
+		})
+
+	case "ApplyRollsBackWithoutAudit":
+		u, _, op, c := createPlan(t)
+		// Occupy the audit row so the final write of the commit fails.
+		exec(t, `INSERT INTO automation_audit (operation_id, owner_id, approver_id, initiator_kind, key_id,
+			enrollment_id, enrollment_revision, owner_privilege_revision, origin, action, digest, applied_at)
+			VALUES (?, 0, 0, 'api_key', 0, 0, 0, 0, 'mcp', 'monitor.create', ?, 0)`, op.OperationID, op.Digest)
+		if _, _, err := a.ApplyAutomationCreate(ctx, pilot, c, u.ID); err == nil {
+			t.Fatal("apply succeeded without its audit record")
+		}
+		if monitorsNamed(t, op) != 0 || state(t, op.OperationID) != string(domain.OperationPending) ||
+			read(t, "SELECT COUNT(*) FROM automation_challenges WHERE challenge_digest=? AND spent_at IS NULL", c.ChallengeDigest) != 1 {
+			t.Fatal("a failed commit left a monitor, a settled plan or a spent challenge")
+		}
+		exec(t, "DELETE FROM automation_audit WHERE operation_id=?", op.OperationID)
+		_, _, err := a.ApplyAutomationCreate(ctx, pilot, c, u.ID)
+		must(t, err)
+		if monitorsNamed(t, op) != 1 {
+			t.Fatal("retry after the failure did not apply exactly once")
+		}
+
+	case "ConcurrentApply":
+		for round := range 3 {
+			u, _, op, c := createPlan(t)
+			start := make(chan struct{})
+			out := make(chan error, 2)
+			for _, s := range []*repository.AutomationStore{a, b} {
+				go func() {
+					<-start
+					_, _, err := s.ApplyAutomationCreate(ctx, pilot, c, u.ID)
+					out <- err
+				}()
+			}
+			close(start)
+			x, y := <-out, <-out
+			if (x == nil) == (y == nil) {
+				t.Fatalf("round %d: expected exactly one apply, got %v and %v", round, x, y)
+			}
+			if monitorsNamed(t, op) != 1 || read(t, "SELECT COUNT(*) FROM automation_audit WHERE operation_id=?", op.OperationID) != 1 {
+				t.Fatalf("round %d: concurrent approvals did not commit exactly one effect", round)
+			}
+		}
+
 	case "JournalMigration":
-		journal, challenges := "108_automation_journal", "109_automation_challenges"
+		journal, challenges, apply := "108_automation_journal", "109_automation_challenges", "110_automation_apply"
 		if f.engine == "mariadb" {
-			journal, challenges = "107_automation_journal", "108_automation_challenges"
+			journal, challenges, apply = "107_automation_journal", "108_automation_challenges", "109_automation_apply"
 		}
 		u := admin(t)
 		// Down then up: the tables and the revision column come back empty.
+		must(t, runEngineMigration(t, f.db, f.engine, apply, "down"))
 		must(t, runEngineMigration(t, f.db, f.engine, challenges, "down"))
 		must(t, runEngineMigration(t, f.db, f.engine, journal, "down"))
 		must(t, runEngineMigration(t, f.db, f.engine, journal, "up"))
 		must(t, runEngineMigration(t, f.db, f.engine, challenges, "up"))
+		must(t, runEngineMigration(t, f.db, f.engine, apply, "up"))
 		if read(t, "SELECT privilege_revision FROM users WHERE id=?", u.ID) != 0 ||
 			read(t, "SELECT COUNT(*) FROM automation_enrollments") != 0 ||
 			read(t, "SELECT COUNT(*) FROM automation_operations") != 0 ||
+			read(t, "SELECT COUNT(*) FROM automation_audit") != 0 ||
 			read(t, "SELECT COUNT(*) FROM automation_challenges") != 0 {
 			t.Fatal("migration did not restore empty automation storage")
 		}

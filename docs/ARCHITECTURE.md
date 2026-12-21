@@ -2049,8 +2049,29 @@ in the same transaction as its effect, which is what makes a login or
 factor-management assertion useless here (it has no stored approval
 challenge). No route calls the service yet.
 
-The single commit that applies a plan and the recovery tests are separate P02
-slices. Until then a pending plan has no way to become `applied`.
+**Applying a plan (MariaDB 109, SQLite 110).** The only command a plan can
+apply is a paused, local HTTP monitor create (`domain.AutomationHTTPCreate`):
+an explicit allowlist of name, description, URL, GET or HEAD, interval,
+timeout, retries and accepted codes. A URL with user info, a query string or
+a fragment is refused, as is any other field, because nothing that can carry
+a secret goes through a plan. `AutomationApproval.ApproveAndApply` verifies
+the passkey answer and calls `AutomationStore.ApplyAutomationCreate`, one
+transaction that locks the owner row, then the local probe row, then writes
+the new rows. It rechecks the owner (active, admin under the pilot, same
+privilege revision), the plan (pending, same digest), the enrollment and the
+key (active, unexpired, full scope), spends the challenge, inserts the
+monitor with `active = false`, its local assignment, the owner's active
+default notification links and the creator grant, settles the plan as
+`applied` with a receipt and inserts an `automation_audit` row (owner,
+approver, key, enrollment and revisions, target group, created monitor,
+digest, time). The audit table has no foreign keys and is never pruned. Any
+failure, including the audit write, rolls everything back, leaving the plan
+pending and the challenge unspent. The `monitor.update` event and the access
+cache refresh happen only after the commit. A lost response is answered by
+reading the plan's receipt; a repeated approval is a conflict.
+
+No route, MCP tool or review page calls this yet, and nothing activates the
+monitor. Recovery and restart tests are a separate P02 slice.
 
 ### Factor-management step-up
 

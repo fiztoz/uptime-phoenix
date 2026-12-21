@@ -28,6 +28,48 @@ type AutomationApproval struct {
 	journal    ports.AutomationJournal
 	challenges ports.AutomationChallengeStore
 	clock      ports.Clock
+
+	// Optional: set by WithApplier. Without them ApproveAndApply refuses.
+	applier ports.AutomationApplier
+	bus     ports.EventBus
+	scopes  scopeInvalidator
+}
+
+// scopeInvalidator drops a user's cached monitor visibility after a commit
+// that granted them a new monitor (AccessService.InvalidateUser).
+type scopeInvalidator interface {
+	InvalidateUser(userID int64)
+}
+
+// WithApplier enables ApproveAndApply. bus and scopes may be nil.
+func (a *AutomationApproval) WithApplier(applier ports.AutomationApplier, bus ports.EventBus, scopes scopeInvalidator) *AutomationApproval {
+	a.applier, a.bus, a.scopes = applier, bus, scopes
+	return a
+}
+
+// ApproveAndApply verifies the owner's passkey answer and applies the plan
+// in one database commit under the pilot policy. The monitor is created
+// paused. Events and cache updates happen only after the commit. A refusal
+// at any point applies nothing; the owner starts a new approval.
+func (a *AutomationApproval) ApproveAndApply(ctx context.Context, userID int64, sessionToken, operationID string, response []byte) (domain.AutomationReceipt, error) {
+	if a.applier == nil {
+		return domain.AutomationReceipt{}, fmt.Errorf("automation approval: %w: applying plans is not enabled", domain.ErrValidation)
+	}
+	binding, err := a.VerifyApproval(ctx, userID, sessionToken, operationID, response)
+	if err != nil {
+		return domain.AutomationReceipt{}, err
+	}
+	receipt, monitor, err := a.applier.ApplyAutomationCreate(ctx, domain.PilotAutomationPolicy(), binding, userID)
+	if err != nil {
+		return domain.AutomationReceipt{}, err
+	}
+	if a.scopes != nil {
+		a.scopes.InvalidateUser(userID)
+	}
+	if a.bus != nil && monitor != nil {
+		_ = a.bus.Publish(ctx, ports.Event{Type: "monitor.update", Payload: monitor})
+	}
+	return receipt, nil
 }
 
 // NewAutomationApproval wires the approval checks.

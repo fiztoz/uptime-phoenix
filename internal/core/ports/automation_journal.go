@@ -56,3 +56,13 @@ type AutomationChallengeStore interface {
 	// ErrNotFound and spends nothing. Spending applies nothing by itself.
 	ConsumeChallenge(ctx context.Context, c domain.AutomationChallenge) error
 }
+
+// AutomationApplier applies one approved plan in a single transaction that
+// rechecks every authority, spends the approval challenge, writes the effect,
+// settles the plan with a receipt and writes the audit record. Any failure
+// leaves no effect, the plan pending and the challenge unspent.
+type AutomationApplier interface {
+	// ApplyAutomationCreate applies a monitor.create plan as a paused HTTP
+	// monitor and returns the receipt and the created monitor.
+	ApplyAutomationCreate(ctx context.Context, policy domain.AutomationPolicy, c domain.AutomationChallenge, approverID int64) (domain.AutomationReceipt, *domain.Monitor, error)
+}
