@@ -40,6 +40,7 @@
   import EmptyState from "#lib/components/EmptyState.svelte";
   import LoadErrorNotice from "#lib/components/LoadErrorNotice.svelte";
   import Skeleton from "#lib/components/Skeleton.svelte";
+  import WebMcpConsent from "#lib/components/WebMcpConsent.svelte";
   import { monitorsApi } from "#lib/api/monitors.js";
   import type { Monitor } from "#lib/stores/ws.svelte.js";
   import {
@@ -1137,6 +1138,11 @@
       action={notFoundAction}
     />
   {:else}
+    {#if import.meta.env.VITE_WEBMCP_ENABLED === "true" && monitor.id === monitorId}
+      {#key monitorId}
+        <WebMcpConsent {monitorId} />
+      {/key}
+    {/if}
     <!-- Header + actions -->
     <div
       data-testid="monitor-detail-root"

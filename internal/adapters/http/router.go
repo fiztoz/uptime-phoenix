@@ -36,12 +36,16 @@ type RouterOptions struct {
 	// while MCP_AUTOMATION_ENABLED is off.
 	Automation *handlers.AutomationHandlers
 	// MCPOAuth lets /api/mcp accept OAuth access tokens as a distinct read-only
-	// principal. Nil (every release that does not enable OAuth) leaves the
-	// route on session and API-key authentication only.
-	MCPOAuth      *services.MCPOAuthAccess
-	Investigation *services.InvestigationService
-	HealthSummary *services.HealthSummaryService
-	Regions       *services.MonitorRegionsService
+	// principal. Nil (MCP_OAUTH_ENABLED off) leaves the route on session and
+	// API-key authentication only.
+	MCPOAuth *services.MCPOAuthAccess
+	// MCPOAuthRoutes mounts authorization, consent, token, discovery and
+	// Connected Applications. It takes effect only with MCPOAuth; otherwise
+	// the protocol paths answer 404 and the SPA hides the OAuth pages.
+	MCPOAuthRoutes *MCPOAuthRoutes
+	Investigation  *services.InvestigationService
+	HealthSummary  *services.HealthSummaryService
+	Regions        *services.MonitorRegionsService
 	// RegionalMonitors is the M5 read surface. A nil handler keeps the routes
 	// registered but unavailable, so staged builds never serve SPA HTML as data.
 	RegionalMonitors *handlers.MonitorRegionalHandlers
@@ -253,6 +257,7 @@ func NewRouter(
 			return c.NoContent(http.StatusMethodNotAllowed)
 		})
 	}
+	mountMCPOAuth(e, opts.MCPOAuthRoutes, opts.MCPOAuth, authSvc, opts.RateLimit.RedisURL)
 	sessionAuth := middleware.AuthMiddleware(authSvc)
 	requireCreateMonitors := middleware.RequireCapability(accessSvc, middleware.CapCreateMonitors)
 	requireCreateGroups := middleware.RequireCapability(accessSvc, middleware.CapCreateGroups)
