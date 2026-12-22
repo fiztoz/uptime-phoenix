@@ -32,4 +32,6 @@ get past a block the site's owner intends.
 
 Only the host is shown, never the path, query or user info of the redirect. The
 name appears for monitors owned by an administrator and checked by the hub.
-Other monitors, and checks from a remote probe, only say that the host differs.
+Other monitors only say that the host differs. A remote probe reports a fixed
+reason instead, such as `http check DOWN: keyword not found, redirected to a
+different host`.

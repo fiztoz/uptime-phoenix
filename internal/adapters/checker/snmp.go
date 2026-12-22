@@ -95,6 +95,7 @@ func (SNMPChecker) Check(ctx context.Context, config map[string]any) (ports.Chec
 		return ports.CheckResult{
 			Status:  domain.StatusDown,
 			Message: fmt.Sprintf("snmp connect failed: %v", err),
+			Failure: classifyFailure(err),
 		}, nil
 	}
 	defer func() { _ = snmpClient.Close() }()
@@ -107,6 +108,7 @@ func (SNMPChecker) Check(ctx context.Context, config map[string]any) (ports.Chec
 			Status:    domain.StatusDown,
 			LatencyMs: latencyMs,
 			Message:   fmt.Sprintf("snmp get failed: %v", err),
+			Failure:   classifyFailure(err),
 		}, nil
 	}
 

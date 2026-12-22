@@ -215,6 +215,7 @@ func (MQTTChecker) Check(ctx context.Context, config map[string]any) (ports.Chec
 			Status:    domain.StatusDown,
 			LatencyMs: time.Since(start).Milliseconds(),
 			Message:   fmt.Sprintf("mqtt connect failed: %v", token.Error()),
+			Failure:   classifyFailure(token.Error()),
 		}, nil
 	}
 
@@ -227,6 +228,7 @@ func (MQTTChecker) Check(ctx context.Context, config map[string]any) (ports.Chec
 			Status:    domain.StatusDown,
 			LatencyMs: time.Since(start).Milliseconds(),
 			Message:   fmt.Sprintf("mqtt subscribe timeout: %v", ctx.Err()),
+			Failure:   classifyFailure(ctx.Err()),
 		}, nil
 	}
 

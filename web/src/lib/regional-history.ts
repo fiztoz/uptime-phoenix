@@ -26,3 +26,21 @@ export function regionalHistoryStale(
     : MIN_WINDOW_MS;
   return observed - newest > window;
 }
+
+/**
+ * Why a region is failing now: the message of its newest check, while the
+ * region is down or confirming a failure. Empty when the newest stored check
+ * is not that failure, so an old reason is never shown as the current one.
+ */
+export function regionalFailureMessage(
+  region: { status: string },
+  beats: ReadonlyArray<{ time: string; status: string; message: string }>,
+): string {
+  if (region.status !== "down" && region.status !== "pending") return "";
+  let newest: (typeof beats)[number] | undefined;
+  for (const beat of beats) {
+    if (!newest || Date.parse(beat.time) > Date.parse(newest.time))
+      newest = beat;
+  }
+  return newest?.status === region.status ? newest.message : "";
+}

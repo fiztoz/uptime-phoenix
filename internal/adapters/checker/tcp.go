@@ -70,6 +70,7 @@ func (TCPChecker) Check(ctx context.Context, config map[string]any) (ports.Check
 			Status:    domain.StatusDown,
 			LatencyMs: latencyMs,
 			Message:   fmt.Sprintf("tcp connect failed: %v", err),
+			Failure:   classifyFailure(err),
 		}, nil
 	}
 

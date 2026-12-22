@@ -1,5 +1,8 @@
 import { describe, expect, test } from "bun:test";
-import { regionalHistoryStale } from "./regional-history";
+import {
+  regionalFailureMessage,
+  regionalHistoryStale,
+} from "./regional-history";
 
 const region = {
   observed_at: "2026-11-02T13:39:40Z",
@@ -51,5 +54,39 @@ describe("regional history staleness (#192)", () => {
     expect(regionalHistoryStale(bare, [beat("2026-11-02T13:30:00Z")])).toBe(
       true,
     );
+  });
+});
+
+describe("regional failure reason (#379)", () => {
+  const check = (time: string, status: string, message: string) => ({
+    time,
+    status,
+    message,
+  });
+  const down = check(
+    "2026-12-16T13:01:00Z",
+    "down",
+    "http check DOWN: unexpected HTTP status 303",
+  );
+  const up = check("2026-12-16T13:00:00Z", "up", "http check UP");
+
+  test("a failing region shows its newest check, whatever the order", () => {
+    for (const beats of [
+      [down, up],
+      [up, down],
+    ])
+      expect(regionalFailureMessage({ status: "down" }, beats)).toBe(
+        "http check DOWN: unexpected HTTP status 303",
+      );
+  });
+
+  test("a healthy or unknown region shows no reason", () => {
+    expect(regionalFailureMessage({ status: "up" }, [up])).toBe("");
+    expect(regionalFailureMessage({ status: "unknown" }, [down])).toBe("");
+  });
+
+  test("history that lags the badge explains nothing", () => {
+    expect(regionalFailureMessage({ status: "down" }, [up])).toBe("");
+    expect(regionalFailureMessage({ status: "down" }, [])).toBe("");
   });
 });

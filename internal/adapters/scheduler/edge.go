@@ -171,6 +171,7 @@ func (s *EdgeScheduler) execute(ctx context.Context, config *domain.EdgeResolved
 	interval := time.Duration(m.Interval) * time.Second
 	maintenance, err := services.EdgeMaintenanceActive(config, assignment, s.cron, time.Now().UTC())
 	result := ports.CheckResult{Status: domain.StatusUp}
+	reason := ""
 	if err == nil && !maintenance {
 		provider, exists := s.checker(m.Type)
 		if !exists || provider == nil {
@@ -190,11 +191,20 @@ func (s *EdgeScheduler) execute(ctx context.Context, config *domain.EdgeResolved
 			checkCtx = domain.WithOutboundTrust(checkCtx, domain.OutboundTrustProbe)
 			var checkErr error
 			result, checkErr = provider.Check(checkCtx, settings)
+			timedOut := errors.Is(checkCtx.Err(), context.DeadlineExceeded)
 			cancel()
 			if checkErr != nil {
 				result = ports.CheckResult{Status: domain.StatusDown}
 			}
+			if result.Status == domain.StatusDown {
+				if result.Failure.Class == "" && timedOut {
+					result.Failure.Class = domain.FailureTimeout
+				}
+				reason = result.Failure.Text()
+			}
 			if m.UpsideDown {
+				// A failed check is the expected outcome here, not a reason.
+				reason = ""
 				if result.Status == domain.StatusDown {
 					result.Status = domain.StatusUp
 				} else if result.Status == domain.StatusUp {
@@ -205,8 +215,12 @@ func (s *EdgeScheduler) execute(ctx context.Context, config *domain.EdgeResolved
 	}
 	if err == nil && ctx.Err() == nil {
 		// Checker diagnostics may contain URL credentials or response bodies. The
-		// engineering runtime persists bounded availability text, never raw output.
+		// probe persists bounded availability text and a categorical reason in
+		// fixed wording (domain.CheckFailure), never raw checker output.
 		result.Message = m.Type + " check " + result.Status.String()
+		if reason != "" {
+			result.Message += ": " + reason
+		}
 		recordCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
 		var observation domain.RegionalObservation
 		observation, err = s.recorder.Record(recordCtx, config, assignment, result, time.Now().UTC())
