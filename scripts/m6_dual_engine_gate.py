@@ -233,6 +233,16 @@ REQUIRED |= {
     )
 }
 
+# L01 exit: enrollment, MCP and REST plans, passkey review and the switch,
+# end to end through the real router and MCP SDK on InnoDB.
+REQUIRED |= {
+    f"TestAutomationEndToEnd/mariadb/{case}"
+    for case in (
+        "Enroll", "PrepareOverMCP", "ReviewAndApprove", "LostResponse",
+        "PrepareOverRESTAndAuditFailure", "Cancel", "SwitchedOff",
+    )
+}
+
 # Grant-level throttling and expiry require real database clocks and cascades.
 REQUIRED |= {
     f"TestMCPOAuthRetentionContract/mariadb/{case}"
