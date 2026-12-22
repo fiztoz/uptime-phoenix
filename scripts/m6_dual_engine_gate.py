@@ -314,6 +314,16 @@ REQUIRED |= {
 # commits to rows the locking scan passes raise Error 1020 unless retried.
 REQUIRED |= {"TestDeliveryClaimSnapshotConflict/mariadb"}
 
+# A hub alert about a probe's connection must outlive unrelated settings changes
+# on InnoDB, and must not outlive a change to its own channel.
+REQUIRED |= {
+    f"TestHubWatchdogAlertAcrossConfigChange/mariadb/{case}"
+    for case in (
+        "UnrelatedEdit", "RevisionNeverApplied", "PreparedOnly",
+        "ChannelEdited", "ChannelEditedAndRestored",
+    )
+}
+
 # The probe watchdog settings API (#120) must hold its auth, validation,
 # revision and no-receipt contract on real MariaDB through the production router.
 REQUIRED |= {"TestProbeWatchdogSettingsAPIContract/mariadb"}

@@ -349,3 +349,55 @@ func TestEdgeMetadataUpgradePreservesOversizedStoreAndAllowsCleanup(t *testing.T
 	}
 	metadataBytes(t, s)
 }
+
+// An unfinished alert can only be sent after a settings change if every
+// configuration applied since then is still there to compare.
+func TestEdgeMetadataCleanupKeepsConfigHistoryForUnfinishedDelivery(t *testing.T) {
+	s, _ := setupEdgeDeliveryStore(t)
+	s.retention = RetentionPolicy{MaxBytes: 1 << 20, MaxAge: 24 * time.Hour}
+	ctx := t.Context()
+	now := time.Now().UTC().Truncate(time.Microsecond)
+	if _, err := s.CommitEdgeCheck(ctx, deliveryCheckRecord(now)); err != nil {
+		t.Fatal(err)
+	}
+	for revision := int64(2); revision <= 3; revision++ {
+		if err := s.ActivateConfig(ctx, protectedConfig(t, revision)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := s.db.ExecContext(ctx, "UPDATE edge_config SET applied_at=?", now.Add(-8*24*time.Hour).UnixMicro()); err != nil {
+		t.Fatal(err)
+	}
+	next := func() int64 {
+		t.Helper()
+		config, err := s.ReadConfigFrom(ctx, 2)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return config.Revision
+	}
+	if err := s.SweepRetention(ctx, now); err != nil {
+		t.Fatal(err)
+	}
+	if got := next(); got != 2 {
+		t.Fatalf("history of an unfinished alert was removed: next revision %d", got)
+	}
+	claims, err := s.ClaimDeliveries(ctx, testIdentity().ProbeID, now, time.Minute, 1)
+	if err != nil || len(claims) != 1 {
+		t.Fatalf("claim: %v %+v", err, claims)
+	}
+	claim := domain.DeliveryClaim{DeliveryID: claims[0].DeliveryID, ProbeID: claims[0].ProbeID, Attempt: claims[0].Attempt, LeaseToken: claims[0].LeaseToken}
+	if err := s.FinishDelivery(ctx, claim, domain.DeliveryResult{Status: domain.DeliveryStatusSent, At: now.Add(time.Second)}); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.SweepRetention(ctx, now); err != nil {
+		t.Fatal(err)
+	}
+	if got := next(); got != 3 {
+		t.Fatalf("finished alert still pins old settings: next revision %d", got)
+	}
+	if _, err := s.ReadConfigFrom(ctx, 4); !errors.Is(err, ports.ErrNotFound) {
+		t.Fatalf("future revision: %v", err)
+	}
+	metadataBytes(t, s)
+}

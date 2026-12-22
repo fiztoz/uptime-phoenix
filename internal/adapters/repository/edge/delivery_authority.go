@@ -31,7 +31,7 @@ func (s *Store) AuthorizeEdgeDelivery(ctx context.Context, claim domain.Delivery
 			return err
 		}
 		if !domain.SameProbeConfigMetadata(active.Snapshot.ProbeConfigMetadata, config) {
-			return nil
+			return ports.ErrStaleLocalState
 		}
 		var row edgeDeliveryRow
 		if err := tx.NewSelect().Model(&row).Where("delivery_id = ?", claim.DeliveryID).Scan(ctx); err != nil {

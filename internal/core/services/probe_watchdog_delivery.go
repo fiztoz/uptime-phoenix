@@ -42,6 +42,10 @@ func NewProbeWatchdogDeliveryService(outbox ports.DeliveryOutboxRepository, conf
 // Process rechecks the exact applied graph and DB authority before a bounded send.
 // The immutable delivery returned by storage, not the caller's snapshot, renders it.
 func (s *ProbeWatchdogDeliveryService) Process(ctx context.Context, item domain.QueuedDelivery) error {
+	return retryMovedDeliveryConfig(func() error { return s.deliver(ctx, item) })
+}
+
+func (s *ProbeWatchdogDeliveryService) deliver(ctx context.Context, item domain.QueuedDelivery) error {
 	claim := domain.DeliveryClaim{ProbeID: item.ProbeID, DeliveryID: item.DeliveryID, Attempt: item.Attempt, LeaseToken: item.LeaseToken}
 	finish := func(status, code string, retry time.Time) error {
 		return s.outbox.FinishDelivery(ctx, claim, domain.DeliveryResult{Status: status, ErrorCode: code, At: s.now().UTC(), RetryAt: retry})
@@ -62,6 +66,9 @@ func (s *ProbeWatchdogDeliveryService) Process(ctx context.Context, item domain.
 	sendCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()
 	stored, err := s.authorizer.AuthorizeWatchdogDelivery(sendCtx, authority, claim, config.Metadata, 10*time.Second)
+	if errors.Is(err, ports.ErrStaleLocalState) {
+		return errDeliveryConfigMoved
+	}
 	if err != nil {
 		return err
 	}
@@ -69,7 +76,14 @@ func (s *ProbeWatchdogDeliveryService) Process(ctx context.Context, item domain.
 		return finish(domain.DeliveryStatusSuperseded, "", time.Time{})
 	}
 	channel, ok := config.Channels[stored.NotificationID]
-	if !slices.Contains(config.Watchdog.NotificationIDs, stored.NotificationID) || !ok || channel.Notification == nil || !channel.Notification.Active || channel.Notification.ID != stored.NotificationID || channel.Version != stored.NotificationVersion {
+	if !slices.Contains(config.Watchdog.NotificationIDs, stored.NotificationID) || !ok || channel.Notification == nil || !channel.Notification.Active || channel.Notification.ID != stored.NotificationID {
+		return finish(domain.DeliveryStatusSuperseded, "", time.Time{})
+	}
+	unchanged, err := deliveryChannelUnchanged(sendCtx, s.configs, config, stored.NotificationID, stored.NotificationVersion)
+	if err != nil {
+		return err
+	}
+	if !unchanged {
 		return finish(domain.DeliveryStatusSuperseded, "", time.Time{})
 	}
 	if stored.EventKind != domain.DeliveryEventProbeConnection || stored.MonitorID != 0 || stored.AssignmentGeneration != 0 || stored.ProbeID != config.Metadata.ProbeID || config.Probe.Name == "" {

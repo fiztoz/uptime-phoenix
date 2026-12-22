@@ -55,6 +55,8 @@ func (s *Store) retainMetadata(ctx context.Context, tx bun.Tx, i domain.EdgeIden
  AND NOT EXISTS (SELECT 1 FROM edge_condition_state c WHERE c.alert_source_id=a.source_alert_id)
  AND NOT EXISTS (SELECT 1 FROM edge_watchdog_state w WHERE w.source_alert_id=a.source_alert_id)
  ORDER BY a.resolved_at,a.source_alert_id LIMIT 512)`,
+		// An unfinished delivery needs every configuration applied since it was
+		// queued, to show that its channel never changed in between.
 		`DELETE FROM edge_config WHERE revision IN (
  SELECT c.revision FROM edge_config c WHERE c.applied_at < ? AND c.revision<>?
  AND NOT EXISTS (SELECT 1 FROM edge_regional_state s WHERE s.config_revision=c.revision)
@@ -62,6 +64,7 @@ func (s *Store) retainMetadata(ctx context.Context, tx bun.Tx, i domain.EdgeIden
  AND NOT EXISTS (SELECT 1 FROM edge_condition_state t WHERE t.config_revision=c.revision)
  AND NOT EXISTS (SELECT 1 FROM edge_alerts a WHERE a.config_revision=c.revision)
  AND NOT EXISTS (SELECT 1 FROM edge_delivery_outbox d WHERE d.config_revision=c.revision)
+ AND NOT EXISTS (SELECT 1 FROM edge_delivery_outbox d WHERE d.status IN ('pending','leased','retrying') AND d.config_revision<c.revision)
  AND NOT EXISTS (SELECT 1 FROM edge_watchdog_state w WHERE w.config_revision=c.revision)
  ORDER BY c.applied_at,c.revision LIMIT 512)`,
 	}

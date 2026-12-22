@@ -17,8 +17,9 @@ type ProbeWatchdogRepository interface {
 
 // ProbeWatchdogDeliveryRepository rechecks persisted source/claim/lifecycle and
 // exact applied config authority immediately before external I/O. It returns the
-// immutable stored item, or nil for superseded lifecycle/config. A stale owner or
-// claim returns an error. Authority must cover the complete bounded send budget.
+// immutable stored item, or nil for a superseded lifecycle. ErrStaleLocalState
+// means another configuration was applied since the caller read its graph, so the
+// caller must evaluate the item again. A stale owner or claim returns an error. Authority must cover the complete bounded send budget.
 // Notification membership/settings are checked against the authenticated graph
 // whose metadata is supplied here; no caller-provided wall time authorizes leases.
 type ProbeWatchdogDeliveryRepository interface {
