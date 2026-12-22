@@ -25,7 +25,7 @@ func TestAutomationJournalContract(t *testing.T) {
 				"EnrollmentInvariants", "PrepareAndReplay", "PrepareNeedsLiveEnrollment",
 				"PrivilegeChangeEndsAutomation", "CancelExpireAndPrune", "ConcurrentPrepare",
 				"RevokeEnrollment", "ChallengeLifecycle", "ChallengeBindings", "ConcurrentConsume",
-				"ApplyCreate", "ApplyRefusals", "ApplyRollsBackWithoutAudit", "ConcurrentApply",
+				"ApplyCreate", "ApplyRefusals", "ApplyRollsBackWithoutAudit", "ConcurrentApply", "ConcurrentCancelAndApply",
 				"EnrolledKeyLifecycle", "EnrolledKeyRefusals", "PlanLimits", "JournalMigration",
 			} {
 				t.Run(name, func(t *testing.T) { verifyAutomationJournal(t, f, name) })
@@ -806,6 +806,44 @@ func verifyAutomationJournal(t *testing.T, f totpReplayFixture, scenario string)
 				t.Fatalf("round %d: concurrent approvals did not commit exactly one effect", round)
 			}
 		}
+
+	case "ConcurrentCancelAndApply":
+		// The owner cancels in one tab while approving in another, on two
+		// connection pools: exactly one wins, and a canceled plan never applies.
+		applied, canceled := 0, 0
+		for round := range 6 {
+			u, _, op, c := createPlan(t)
+			start := make(chan struct{})
+			cancelErr, applyErr := make(chan error, 1), make(chan error, 1)
+			go func() {
+				<-start
+				cancelErr <- a.Cancel(ctx, u.ID, op.OperationID)
+			}()
+			go func() {
+				<-start
+				_, _, err := b.ApplyAutomationCreate(ctx, pilot, c, u.ID)
+				applyErr <- err
+			}()
+			close(start)
+			ce, ae := <-cancelErr, <-applyErr
+			if (ce == nil) == (ae == nil) {
+				t.Fatalf("round %d: expected exactly one of cancel and apply to succeed, got %v and %v", round, ce, ae)
+			}
+			audits := read(t, "SELECT COUNT(*) FROM automation_audit WHERE operation_id=?", op.OperationID)
+			if ae == nil {
+				applied++
+				if !errors.Is(ce, ports.ErrConflict) || state(t, op.OperationID) != string(domain.OperationApplied) ||
+					monitorsNamed(t, op) != 1 || audits != 1 {
+					t.Fatalf("round %d: the apply won but the plan is not applied exactly once (cancel: %v)", round, ce)
+				}
+			} else {
+				canceled++
+				if state(t, op.OperationID) != string(domain.OperationCancelled) || monitorsNamed(t, op) != 0 || audits != 0 {
+					t.Fatalf("round %d: the cancel won but something was applied (apply: %v)", round, ae)
+				}
+			}
+		}
+		t.Logf("cancel won %d rounds, apply won %d", canceled, applied)
 
 	case "EnrolledKeyLifecycle":
 		u := admin(t)

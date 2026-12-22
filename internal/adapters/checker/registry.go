@@ -2,7 +2,10 @@
 // Each type is one file. This file is the auto-registration registry.
 package checker
 
-import "github.com/fiztoz/uptime-phoenix/internal/core/ports"
+import (
+	"github.com/fiztoz/uptime-phoenix/internal/core/domain"
+	"github.com/fiztoz/uptime-phoenix/internal/core/ports"
+)
 
 var registry = map[string]ports.Checker{}
 
@@ -15,4 +18,19 @@ func Register(c ports.Checker) {
 func Get(t string) (ports.Checker, bool) {
 	c, ok := registry[t]
 	return c, ok
+}
+
+// ValidateConfig checks a monitor config with the checker for its type. It is
+// the one config check every way of creating or changing a monitor uses,
+// including plans prepared by enrolled MCP keys. An unknown type is a
+// validation error.
+func ValidateConfig(monitorType string, config map[string]any) error {
+	if config == nil {
+		config = make(map[string]any)
+	}
+	c, ok := Get(monitorType)
+	if !ok {
+		return domain.ErrValidation
+	}
+	return c.Validate(config)
 }

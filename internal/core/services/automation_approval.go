@@ -33,6 +33,18 @@ type AutomationApproval struct {
 	applier ports.AutomationApplier
 	bus     ports.EventBus
 	scopes  scopeInvalidator
+
+	// validateConfig rechecks the stored plan with the shared checker
+	// validation before it is applied (WithConfigValidator).
+	validateConfig ports.MonitorConfigValidator
+}
+
+// WithConfigValidator rechecks each plan with the checker validation every
+// other monitor create uses before applying it, so a plan prepared under
+// older rules cannot apply settings the current checker refuses.
+func (a *AutomationApproval) WithConfigValidator(v ports.MonitorConfigValidator) *AutomationApproval {
+	a.validateConfig = v
+	return a
 }
 
 // scopeInvalidator drops a user's cached monitor visibility after a commit
@@ -54,6 +66,19 @@ func (a *AutomationApproval) WithApplier(applier ports.AutomationApplier, bus po
 func (a *AutomationApproval) ApproveAndApply(ctx context.Context, userID int64, sessionToken, operationID string, response []byte) (domain.AutomationReceipt, error) {
 	if a.applier == nil {
 		return domain.AutomationReceipt{}, fmt.Errorf("automation approval: %w: applying plans is not enabled", domain.ErrValidation)
+	}
+	if a.validateConfig != nil {
+		// Checked before the passkey answer is used, so a refusal spends nothing.
+		op, err := a.journal.Operation(ctx, userID, operationID)
+		if err == nil && op.Action == domain.ActionMonitorCreate {
+			cmd, err := domain.DecodeAutomationHTTPCreate(op.Command)
+			if err != nil {
+				return domain.AutomationReceipt{}, err
+			}
+			if err := checkAutomationMonitor(a.validateConfig, cmd); err != nil {
+				return domain.AutomationReceipt{}, err
+			}
+		}
 	}
 	binding, err := a.VerifyApproval(ctx, userID, sessionToken, operationID, response)
 	if err != nil {

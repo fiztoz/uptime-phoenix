@@ -98,8 +98,9 @@ func NormalizeAutomationHTTPCreate(raw map[string]any) (AutomationHTTPCreate, st
 		}
 		c.Timeout = f
 	}
-	if c.Timeout >= float64(c.Interval) {
-		return c, "", automationInvalid("timeout must be less than interval")
+	// The same timing rule as every other monitor create, not a copy of it.
+	if err := ValidateMonitorTiming(c.Interval, c.Timeout); err != nil {
+		return c, "", automationInvalid("%s", err)
 	}
 	if c.MaxRetries, err = automationInt(raw, "max_retries", 0); err != nil {
 		return c, "", err
@@ -115,6 +116,11 @@ func NormalizeAutomationHTTPCreate(raw map[string]any) (AutomationHTTPCreate, st
 	}
 	if c.AcceptedStatusCodes, err = automationStatusCodes(raw["accepted_status_codes"]); err != nil {
 		return c, "", err
+	}
+	// Plans keep their stricter canonical form (three-digit codes, at most
+	// ten), and must also pass the shared rule every monitor create uses.
+	if err := ValidateAcceptedStatusCodes(c.AcceptedStatusCodes); err != nil {
+		return c, "", automationInvalid("%s", err)
 	}
 	return c, c.canonical(), nil
 }

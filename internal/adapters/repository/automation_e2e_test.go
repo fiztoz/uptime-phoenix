@@ -23,6 +23,7 @@ import (
 	sdk "github.com/modelcontextprotocol/go-sdk/mcp"
 
 	"github.com/fiztoz/uptime-phoenix/internal/adapters/auth"
+	"github.com/fiztoz/uptime-phoenix/internal/adapters/checker"
 	"github.com/fiztoz/uptime-phoenix/internal/adapters/eventbus"
 	httppkg "github.com/fiztoz/uptime-phoenix/internal/adapters/http"
 	"github.com/fiztoz/uptime-phoenix/internal/adapters/http/handlers"
@@ -231,9 +232,10 @@ func verifyAutomationEndToEnd(t *testing.T, engine string) {
 	// serve wires the server exactly as bootstrap does, with the feature
 	// switched on or off, over the same database.
 	serve := func(enabled bool) *httptest.Server {
-		proposals := services.NewAutomationProposals(repos.users, store, store, repos.monitorGroups, access, nil)
+		proposals := services.NewAutomationProposals(repos.users, store, store, repos.monitorGroups, access, nil).
+			WithConfigValidator(checker.ValidateConfig)
 		approval := services.NewAutomationApproval(repos.users, creds, provider, store, store, services.SystemClock()).
-			WithApplier(store, bus, access)
+			WithApplier(store, bus, access).WithConfigValidator(checker.ValidateConfig)
 		reads := &phoenixmcp.Reads{
 			Access:     access,
 			Monitors:   services.NewMonitorService(repos.monitors, eventbus.NewMemoryBus()),

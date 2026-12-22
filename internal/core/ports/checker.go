@@ -30,3 +30,8 @@ type Checker interface {
 	Validate(config map[string]any) error
 	Check(ctx context.Context, config map[string]any) (CheckResult, error)
 }
+
+// MonitorConfigValidator checks a monitor config with the checker for its
+// type, as every way of creating or changing a monitor does. Plans prepared
+// by enrolled MCP keys use it too, on top of their own stricter allowlist.
+type MonitorConfigValidator func(monitorType string, config map[string]any) error

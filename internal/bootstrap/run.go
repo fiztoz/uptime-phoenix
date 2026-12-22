@@ -900,9 +900,10 @@ func Run(cfg Config) error {
 	if waErr == nil && webAuthnProvider != nil {
 		approver = webAuthnProvider
 	}
-	automationProposals := services.NewAutomationProposals(repos.user, automationStore, automationStore, repos.monitorGroup, accessSvc, nil)
+	automationProposals := services.NewAutomationProposals(repos.user, automationStore, automationStore, repos.monitorGroup, accessSvc, nil).
+		WithConfigValidator(checkeradapter.ValidateConfig)
 	automationApproval := services.NewAutomationApproval(repos.user, repos.webAuthnCred, approver, automationStore, automationStore, services.SystemClock()).
-		WithApplier(automationStore, bus, accessSvc)
+		WithApplier(automationStore, bus, accessSvc).WithConfigValidator(checkeradapter.ValidateConfig)
 	automationHandlers := handlers.NewAutomationHandlers(cfg.MCPAutomationEnabled,
 		services.NewAutomationEnrollments(repos.user, repos.webAuthnCred, approver, automationStore, automationStore, repos.monitorGroup, accessSvc, nil),
 		services.NewAutomationReviews(automationStore, automationApproval))
