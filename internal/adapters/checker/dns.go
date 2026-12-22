@@ -141,6 +141,7 @@ func (checker DNSChecker) Check(ctx context.Context, c map[string]any) (ports.Ch
 			Status:    domain.StatusDown,
 			LatencyMs: latency,
 			Message:   fmt.Sprintf("DNS query failed: %s", err),
+			Failure:   classifyFailure(err),
 		}, nil
 	}
 

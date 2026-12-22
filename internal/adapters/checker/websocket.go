@@ -71,6 +71,7 @@ func (WebSocketChecker) Check(ctx context.Context, config map[string]any) (ports
 			Status:    domain.StatusDown,
 			LatencyMs: latencyMs,
 			Message:   fmt.Sprintf("websocket handshake failed: %v", err),
+			Failure:   classifyFailure(err),
 		}, nil
 	}
 

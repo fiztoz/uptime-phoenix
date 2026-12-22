@@ -117,6 +117,8 @@ Use services for ProbeService, ProbeConfigService, RegionalCheckService, ProbeIn
 
 **Hub remote ingest:** authenticate the connection; authorize assignment identity; validate the already-evaluated observation and its bounds; persist it idempotently with original observation time; update permitted projections and historical aggregates; mirror regional alert/delivery events. Never call the current `HeartbeatService.Record` on a remote payload. Never repeat provider delivery for a mirrored regional event.
 
+The checker names a failure class (`timeout`, `dns`, `connect`, `blocked`, `tls`, `proxy`, `auth`, `http_status`, `redirect`, `keyword_missing`, `json_assertion`) in `CheckResult.Failure`. The edge scheduler renders it in fixed wording and drops the checker's own message, which may quote credentials or a response body. An HTTP status and "redirected to a different host" are included; the host itself is not, because a probe cannot see whether the monitor's owner may read response content (#88). The hub keeps the checker's message.
+
 The local-only path must preserve its public behavior and regression tests. Refactor shared retry/condition evaluation into a pure service operation before adding remote transport, so local and remote execution follow one rule set.
 
 ## 4. Regional and overall health

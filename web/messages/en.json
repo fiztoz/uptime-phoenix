@@ -1128,6 +1128,7 @@
   "probes_coverage": "Coverage",
   "probes_uptime": "Known-time uptime",
   "probes_unknown_help": "Unknown regions have no fresh evidence. They are not counted as up. Intervals before assignment history begins remain Unknown.",
+  "probes_failure_reason": "Failure reason",
   "probes_fresh_until": "Fresh until",
   "probes_observed": "Observed",
   "probes_received": "Received",
