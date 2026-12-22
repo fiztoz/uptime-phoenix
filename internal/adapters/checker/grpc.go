@@ -12,9 +12,11 @@ import (
 	"github.com/fiztoz/uptime-phoenix/internal/adapters/netguard"
 
 	"google.golang.org/grpc"
+	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/credentials"
 	"google.golang.org/grpc/credentials/insecure"
 	"google.golang.org/grpc/health/grpc_health_v1"
+	"google.golang.org/grpc/status"
 
 	"github.com/fiztoz/uptime-phoenix/internal/core/domain"
 	"github.com/fiztoz/uptime-phoenix/internal/core/ports"
@@ -117,6 +119,7 @@ func (checker GRPCChecker) Check(ctx context.Context, config map[string]any) (po
 			Status:    domain.StatusDown,
 			LatencyMs: latencyMs,
 			Message:   fmt.Sprintf("failed to dial gRPC server: %s", err.Error()),
+			Failure:   classifyFailure(err),
 		}, nil
 	}
 	defer func() { _ = conn.Close() }()
@@ -135,6 +138,7 @@ func (checker GRPCChecker) Check(ctx context.Context, config map[string]any) (po
 			Status:    domain.StatusDown,
 			LatencyMs: latencyMs,
 			Message:   fmt.Sprintf("gRPC health check failed: %s", err.Error()),
+			Failure:   classifyGRPCFailure(err),
 		}, nil
 	}
 
@@ -179,5 +183,18 @@ func (checker GRPCChecker) Check(ctx context.Context, config map[string]any) (po
 			LatencyMs: latencyMs,
 			Message:   fmt.Sprintf("gRPC health status: %s", resp.Status.String()),
 		}, nil
+	}
+}
+
+// classifyGRPCFailure reads the RPC status code, because gRPC reports
+// connection problems as a status instead of wrapping the network error.
+func classifyGRPCFailure(err error) domain.CheckFailure {
+	switch status.Code(err) {
+	case codes.DeadlineExceeded:
+		return domain.CheckFailure{Class: domain.FailureTimeout}
+	case codes.Unavailable:
+		return domain.CheckFailure{Class: domain.FailureConnect}
+	default:
+		return classifyFailure(err)
 	}
 }

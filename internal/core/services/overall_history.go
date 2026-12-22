@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"slices"
 	"sort"
+	"strings"
 	"time"
 
 	"github.com/fiztoz/uptime-phoenix/internal/core/domain"
@@ -113,6 +114,7 @@ func ReconstructOverallHistory(in domain.OverallHistoryInput) (domain.MonitorHea
 			return domain.MonitorHealthHistory{}, err
 		}
 		evidence := make([]domain.RegionalHealthEvidence, 0, len(active))
+		var failing []domain.RegionalFailure
 		for observationIndex < len(observations) && !observations[observationIndex].ObservedAt.After(start) {
 			obs := observations[observationIndex]
 			key := observationKey{probeID: obs.ProbeID, generation: obs.AssignmentGeneration}
@@ -138,6 +140,9 @@ func ReconstructOverallHistory(in domain.OverallHistoryInput) (domain.MonitorHea
 				if observationHiddenByGap(sample, start, in.Gaps) {
 					region.UnknownReason = "history_gap"
 				}
+				if !region.Paused && usableRegionStatus(start, region) == domain.StatusDown {
+					failing = append(failing, domain.RegionalFailure{ProbeID: assignment.ProbeID, Message: sample.Message})
+				}
 			}
 			evidence = append(evidence, region)
 		}
@@ -150,6 +155,10 @@ func ReconstructOverallHistory(in domain.OverallHistoryInput) (domain.MonitorHea
 			From: start, To: end, Status: health.Status, Reason: health.Reason,
 			Cause:  historyCause(start, active, prevIDs, prevRev, revision, observationTimes, freshnessTimes, havePrev),
 			Policy: policy, PolicyRevision: revision, Counts: health.Counts,
+		}
+		if interval.Status == domain.StatusDown {
+			slices.SortFunc(failing, func(a, b domain.RegionalFailure) int { return strings.Compare(a.ProbeID, b.ProbeID) })
+			interval.Failing = failing
 		}
 		if havePrev && SameOverallHealthSegment(prev, interval) {
 			prev.To = end

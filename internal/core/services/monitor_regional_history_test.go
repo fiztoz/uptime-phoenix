@@ -223,6 +223,35 @@ func TestMonitorRegionalOverallHistory(t *testing.T) {
 		}
 	})
 
+	t.Run("DownSegmentsNameTheFailingRegion", func(t *testing.T) {
+		assignments := healthAssignmentRepo{
+			sets:    map[int64]*domain.MonitorProbeAssignments{7: {MonitorID: 7, Revision: 3, HealthPolicy: domain.HealthPolicyAnyDown, Assignments: []domain.ProbeAssignment{{ProbeID: remote, Generation: 1}}}},
+			history: map[int64][]domain.AssignmentInterval{7: {{ProbeID: remote, Generation: 1, From: from, To: to, Policy: domain.HealthPolicyAnyDown, Revision: 3}}},
+		}
+		region := &healthRegionalRepo{observations: map[int64][]domain.RegionalObservation{7: {
+			{MonitorID: 7, ProbeID: remote, Status: domain.StatusDown, Message: "unexpected status code: 503\n\nResponse body:\n<html>", ObservedAt: from, AssignmentGeneration: 1, Seq: 1, StreamID: "s"},
+		}}}
+		health := NewMonitorHealthService(healthMonitorRepo{monitors: map[int64]*domain.Monitor{7: {ID: 7, Active: true, Interval: 60, Timeout: 5}}}, assignments, region, healthAccess{allow: map[int64]bool{7: true}})
+		for _, tc := range []struct {
+			labels *regionalLabelRepo
+			name   string
+		}{{&regionalLabelRepo{}, "safe region"}, {&regionalLabelRepo{err: ports.ErrNotFound}, ""}} {
+			got, err := NewMonitorRegionalService(health, tc.labels).OverallHistory(context.Background(), 1, 7, from, to)
+			if err != nil || len(got.Rows) == 0 || got.Rows[0].Status != domain.StatusDown {
+				t.Fatalf("%+v %v", got, err)
+			}
+			want := OverallFailingRegion{ProbeID: remote, Name: tc.name, Message: "unexpected status code: 503"}
+			if len(got.Rows[0].Failing) != 1 || got.Rows[0].Failing[0] != want {
+				t.Fatalf("got %+v, want %+v", got.Rows[0].Failing, want)
+			}
+			for _, row := range got.Rows[1:] {
+				if len(row.Failing) != 0 {
+					t.Fatalf("%s row names a failing region: %+v", row.Status, row)
+				}
+			}
+		}
+	})
+
 	t.Run("HistoryBoundsAreUTC", func(t *testing.T) {
 		// healthAssignmentRepo.ListHistory rejects non-UTC bounds outright, so a
 		// local-zoned input that reached storage would fail here.

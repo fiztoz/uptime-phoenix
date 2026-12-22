@@ -126,6 +126,8 @@ export interface Heartbeat {
    */
   scope?: "local" | "overall" | "regional";
   latency_available?: boolean;
+  /** Only on an `overall` Down row: the regions that were down, and why. */
+  failing_regions?: Array<{ probe_id: string; name: string; message: string }>;
 }
 
 export const monitorTypeConfig: Record<string, MonitorTypeMeta> = {
@@ -279,6 +281,14 @@ export const monitorTypeConfig: Record<string, MonitorTypeMeta> = {
         type: "checkbox",
         default: true,
         section: "request",
+      },
+      {
+        key: "treat_cross_host_redirect_as_down",
+        label: "Down when redirected to a different host",
+        type: "checkbox",
+        default: false,
+        help: "For sites that send blocked requests to a page on another host. Adding or dropping www. is allowed.",
+        section: "success",
       },
       {
         key: "timeout",

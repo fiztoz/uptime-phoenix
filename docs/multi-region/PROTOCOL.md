@@ -248,7 +248,7 @@ A durable event has `seq`, `kind`, `observed_at`, and `data`. It is identified b
 }
 ```
 
-Observation `status` is one of `UP`, `DOWN`, `PENDING`, `MAINTENANCE`; UNKNOWN is a hub projection or execution diagnostic rather than a fabricated successful checker observation. `raw_status` is the checker result before retry confirmation and allows `UP`, `DOWN`, `PENDING`, or `MAINTENANCE`; raw PENDING remains PENDING with a zero failure count; a maintenance observation uses `MAINTENANCE` for both. Validate nonnegative counts/latencies, configured identity, allowed status transitions, and time bounds; the source still owns evaluation. Bound redacted `message` to 4096 UTF-8 bytes. Preserve boolean `important` as source transition metadata.
+Observation `status` is one of `UP`, `DOWN`, `PENDING`, `MAINTENANCE`; UNKNOWN is a hub projection or execution diagnostic rather than a fabricated successful checker observation. `raw_status` is the checker result before retry confirmation and allows `UP`, `DOWN`, `PENDING`, or `MAINTENANCE`; raw PENDING remains PENDING with a zero failure count; a maintenance observation uses `MAINTENANCE` for both. Validate nonnegative counts/latencies, configured identity, allowed status transitions, and time bounds; the source still owns evaluation. Bound redacted `message` to 4096 UTF-8 bytes. A probe writes `<type> check <raw status>` and, for a failure it can name, a reason in fixed wording from `domain.CheckFailure`, such as `http check DOWN: unexpected HTTP status 303, redirected to a different host`. It never sends checker error text, URLs, host names, headers or response content. Preserve boolean `important` as source transition metadata.
 
 Observation `conditions` are raw checker evidence; they do not establish a promoted current condition. Each `conditions` item has `kind` (`session_pool` or `storage`), `state` (`ok`, `warning`, `error`), `message`, `used`, `limit`, `percent`, `threshold` (each number or null), `unit`, `resource`, `scope`, `source` (strings), `observed_at`, and `stale_after`. The source transport builder must fill `observed_at` and derive `stale_after` from the accepted monitor configuration before serialization; raw checker observations may leave freshness unset. These fields map the verified `ConditionObservation` type in `internal/core/domain/monitor_condition.go`. `stale` is derived from freshness and is not an observed stored state. `tls` is null or a sanitized object with `not_after`, `days_remaining`, and `issuer`. Map these transport objects explicitly into regional condition/certificate stores; no credentials, complete certificates, or raw checker metadata map is accepted blindly.
 
@@ -667,7 +667,8 @@ the unqualified list (the response stays a bare array for compatibility) and
 on the chart envelope; `scope` values are `local`, `overall`, `regional`. A
 multi-probe monitor's rows are synthesized policy segments with `id` as a
 1-based window sequence (interval identity is not persisted), `message` as the
-bounded interval reason, and `important` marking status changes. The frozen
+bounded interval reason, and `important` marking status changes. A `down` row
+adds `failing_regions` and names those regions in `message` (#381). The frozen
 baseline heartbeat contract gained the two additive fields in the same commit,
 and the full browser suite verified the dashboard, monitor, status-page, RBAC,
 escalation and ack contracts before activation.

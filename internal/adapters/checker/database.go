@@ -192,6 +192,7 @@ func checkPostgres(ctx context.Context, connStr, health string, opts dbCapacityO
 		return ports.CheckResult{
 			Status:  domain.StatusDown,
 			Message: fmt.Sprintf("failed to create pool: %s", err.Error()),
+			Failure: classifyFailure(err),
 		}
 	}
 	defer pool.Close()
@@ -200,6 +201,7 @@ func checkPostgres(ctx context.Context, connStr, health string, opts dbCapacityO
 		return ports.CheckResult{
 			Status:  domain.StatusDown,
 			Message: fmt.Sprintf("ping failed: %s", err.Error()),
+			Failure: classifyFailure(err),
 		}
 	}
 	base := ports.CheckResult{Status: domain.StatusUp, Message: "connected successfully"}
@@ -209,6 +211,7 @@ func checkPostgres(ctx context.Context, connStr, health string, opts dbCapacityO
 			return ports.CheckResult{
 				Status:  domain.StatusDown,
 				Message: fmt.Sprintf("SELECT 1 failed: %s", err.Error()),
+				Failure: classifyFailure(err),
 			}
 		}
 		base.Message = "connected, SELECT 1 ok"
@@ -235,6 +238,7 @@ func checkMySQL(ctx context.Context, connStr, health string, opts dbCapacityOpts
 		return ports.CheckResult{
 			Status:  domain.StatusDown,
 			Message: fmt.Sprintf("ping failed: %s", err.Error()),
+			Failure: classifyFailure(err),
 		}
 	}
 	base := ports.CheckResult{Status: domain.StatusUp, Message: "connected successfully"}
@@ -244,6 +248,7 @@ func checkMySQL(ctx context.Context, connStr, health string, opts dbCapacityOpts
 			return ports.CheckResult{
 				Status:  domain.StatusDown,
 				Message: fmt.Sprintf("SELECT 1 failed: %s", err.Error()),
+				Failure: classifyFailure(err),
 			}
 		}
 		base.Message = "connected, SELECT 1 ok"
@@ -276,6 +281,7 @@ func checkMSSQL(ctx context.Context, connStr, health string, opts dbCapacityOpts
 		return ports.CheckResult{
 			Status:  domain.StatusDown,
 			Message: fmt.Sprintf("ping failed: %s", err.Error()),
+			Failure: classifyFailure(err),
 		}
 	}
 	base := ports.CheckResult{Status: domain.StatusUp, Message: "connected successfully"}
@@ -285,6 +291,7 @@ func checkMSSQL(ctx context.Context, connStr, health string, opts dbCapacityOpts
 			return ports.CheckResult{
 				Status:  domain.StatusDown,
 				Message: fmt.Sprintf("SELECT 1 failed: %s", err.Error()),
+				Failure: classifyFailure(err),
 			}
 		}
 		base.Message = "connected, SELECT 1 ok"
@@ -311,6 +318,7 @@ func checkMongoDB(ctx context.Context, connStr, health string, opts dbCapacityOp
 		return ports.CheckResult{
 			Status:  domain.StatusDown,
 			Message: fmt.Sprintf("ping failed: %s", err.Error()),
+			Failure: classifyFailure(err),
 		}
 	}
 	// Mongo has no separate SELECT 1; ping is the health preset for both modes.
@@ -350,6 +358,7 @@ func checkRedis(ctx context.Context, connStr, health string, capOpts dbCapacityO
 		return ports.CheckResult{
 			Status:  domain.StatusDown,
 			Message: fmt.Sprintf("ping failed: %s", err.Error()),
+			Failure: classifyFailure(err),
 		}
 	}
 	base := ports.CheckResult{Status: domain.StatusUp, Message: "connected successfully"}

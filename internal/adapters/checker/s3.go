@@ -156,6 +156,7 @@ func (S3Checker) Check(ctx context.Context, config map[string]any) (ports.CheckR
 			LatencyMs:  latency,
 			DurationMs: latency,
 			Message:    fmt.Sprintf("s3 %s failed: %s", opts.HealthCheck, sanitizeS3Err(err)),
+			Failure:    classifyFailure(err),
 		}, nil
 	}
 	defer func() { _ = resp.Body.Close() }()
@@ -163,6 +164,9 @@ func (S3Checker) Check(ctx context.Context, config map[string]any) (ports.CheckR
 
 	result := interpretS3Response(resp, opts, latency)
 	result.DurationMs = latency
+	if result.Status == domain.StatusDown {
+		result.Failure = domain.CheckFailure{Class: domain.FailureHTTPStatus, HTTPStatus: resp.StatusCode}
+	}
 	return result, nil
 }
 

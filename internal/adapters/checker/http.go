@@ -48,6 +48,11 @@ func (HTTPChecker) Validate(config map[string]any) error {
 	if err := validateJSONAssertion(config); err != nil {
 		return err
 	}
+	if strict, set := config["treat_cross_host_redirect_as_down"]; set {
+		if _, ok := strict.(bool); !ok {
+			return fmt.Errorf("treat_cross_host_redirect_as_down must be true or false")
+		}
+	}
 	if pattern, ok := config["keyword_regex"].(string); ok && pattern != "" {
 		if _, err := regexp.Compile(pattern); err != nil {
 			return fmt.Errorf("keyword_regex is not a valid regular expression: %w", err)
@@ -395,6 +400,8 @@ const maxSavedResponseBody = 4 * 1024
 //   - timeout (optional, float64, default 10) — timeout in seconds
 //   - accepted_statuscodes (optional, []any of strings) — e.g. ["200-299","301"]
 //   - tls_ignore (optional, bool) — skip TLS certificate verification (self-signed / internal CAs)
+//   - follow_redirects (optional, bool, default true) — false inspects the first response only
+//   - treat_cross_host_redirect_as_down (optional, bool, default false) — DOWN when a redirect leaves the host
 //   - keyword (optional, string) — substring to find in response body
 //   - json_query (optional, string) — query to evaluate on the response body
 //   - json_query_syntax (optional, string) — gjson (default) or jsonpath
@@ -464,6 +471,7 @@ func (HTTPChecker) Check(ctx context.Context, config map[string]any) (ports.Chec
 		return ports.CheckResult{
 			Status:  domain.StatusDown,
 			Message: fmt.Sprintf("proxy configuration error: %s", err.Error()),
+			Failure: domain.CheckFailure{Class: domain.FailureProxy},
 		}, nil
 	}
 	// Response content is echoed into heartbeat messages only for admin-owned
@@ -472,9 +480,9 @@ func (HTTPChecker) Check(ctx context.Context, config map[string]any) (ports.Chec
 	// primitive against whatever it can reach, including OUTBOUND_ALLOWED_CIDRS
 	// ranges (#88).
 	//
-	//   - revealValues (JSON assertion values, OAuth2 error bodies) needs the
-	//     hub's explicit admin-owner decision; a remote probe cannot see the
-	//     owner, so it does not reveal them.
+	//   - revealValues (JSON assertion values, OAuth2 error bodies, the host a
+	//     redirect points to) needs the hub's explicit admin-owner decision; a
+	//     remote probe cannot see the owner, so it does not reveal them.
 	//   - revealBody (save_body_on_*) also holds on a probe: the API accepts
 	//     save_body_* only on admin-owned monitors.
 	revealValues := revealsResponseValues(ctx)
@@ -486,9 +494,11 @@ func (HTTPChecker) Check(ctx context.Context, config map[string]any) (ports.Chec
 		return ports.CheckResult{
 			Status:  domain.StatusDown,
 			Message: fmt.Sprintf("auth configuration error: %s", err.Error()),
+			Failure: domain.CheckFailure{Class: domain.FailureAuth},
 		}, nil
 	}
 
+	redirects := traceRedirects(client, req.URL)
 	resp, err := client.Do(req)
 	latencyMs := time.Since(start).Milliseconds()
 
@@ -496,7 +506,8 @@ func (HTTPChecker) Check(ctx context.Context, config map[string]any) (ports.Chec
 		return ports.CheckResult{
 			Status:    domain.StatusDown,
 			LatencyMs: latencyMs,
-			Message:   fmt.Sprintf("request failed: %s", err.Error()),
+			Message:   redirects.requestError(err, revealValues),
+			Failure:   redirects.requestFailure(err),
 		}, nil
 	}
 	defer func() { _ = resp.Body.Close() }()
@@ -508,6 +519,7 @@ func (HTTPChecker) Check(ctx context.Context, config map[string]any) (ports.Chec
 			Status:    domain.StatusDown,
 			LatencyMs: latencyMs,
 			Message:   fmt.Sprintf("failed to read response body: %s", err.Error()),
+			Failure:   redirects.requestFailure(err),
 		}, nil
 	}
 	bodyStr := string(bodyBytes)
@@ -529,13 +541,20 @@ func (HTTPChecker) Check(ctx context.Context, config map[string]any) (ports.Chec
 		}
 	}
 
-	finish := func(status domain.Status, message string) ports.CheckResult {
+	finish := func(status domain.Status, message string, class domain.FailureClass) ports.CheckResult {
+		message = redirects.annotate(message, revealValues)
 		result := ports.CheckResult{
 			Status:    status,
 			LatencyMs: latencyMs,
 			Message:   message,
 			Metadata:  metadata,
 			RateLimit: httpRateLimit(status, resp, time.Now()),
+		}
+		if class != "" {
+			result.Failure = domain.CheckFailure{Class: class, CrossHost: redirects.crossHost()}
+			if class == domain.FailureHTTPStatus {
+				result.Failure.HTTPStatus = resp.StatusCode
+			}
 		}
 		if revealBody {
 			attachSavedResponseBody(config, status, bodyStr, &result)
@@ -546,19 +565,25 @@ func (HTTPChecker) Check(ctx context.Context, config map[string]any) (ports.Chec
 	// Validate status code against accepted rules.
 	if acceptedCodes, ok := config["accepted_statuscodes"].([]any); ok && len(acceptedCodes) > 0 {
 		if !isStatusCodeAccepted(resp.StatusCode, acceptedCodes) {
-			return finish(domain.StatusDown, fmt.Sprintf("unexpected status code: %d", resp.StatusCode)), nil
+			return finish(domain.StatusDown, fmt.Sprintf("unexpected status code: %d", resp.StatusCode), domain.FailureHTTPStatus), nil
 		}
 	} else {
 		// Default: accept any 2xx.
 		if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-			return finish(domain.StatusDown, fmt.Sprintf("unexpected status code: %d", resp.StatusCode)), nil
+			return finish(domain.StatusDown, fmt.Sprintf("unexpected status code: %d", resp.StatusCode), domain.FailureHTTPStatus), nil
 		}
+	}
+
+	// A block or challenge page often answers 200 from another host, so an
+	// operator can treat leaving the monitored host as a failure.
+	if strict, _ := config["treat_cross_host_redirect_as_down"].(bool); strict && redirects.crossHost() {
+		return finish(domain.StatusDown, "cross-host redirect not allowed", domain.FailureRedirect), nil
 	}
 
 	// Check keyword presence in body.
 	if keyword, ok := config["keyword"].(string); ok && keyword != "" {
 		if !strings.Contains(bodyStr, keyword) {
-			return finish(domain.StatusDown, fmt.Sprintf("keyword %q not found in response body", keyword)), nil
+			return finish(domain.StatusDown, fmt.Sprintf("keyword %q not found in response body", keyword), domain.FailureKeyword), nil
 		}
 	}
 
@@ -568,7 +593,7 @@ func (HTTPChecker) Check(ctx context.Context, config map[string]any) (ports.Chec
 	if pattern, ok := config["keyword_regex"].(string); ok && pattern != "" {
 		rx, err := regexp.Compile(pattern)
 		if err != nil {
-			return finish(domain.StatusDown, fmt.Sprintf("invalid keyword_regex: %v", err)), nil
+			return finish(domain.StatusDown, fmt.Sprintf("invalid keyword_regex: %v", err), domain.FailureKeyword), nil
 		}
 		matched := false
 		for _, line := range strings.Split(bodyStr, "\n") {
@@ -578,7 +603,7 @@ func (HTTPChecker) Check(ctx context.Context, config map[string]any) (ports.Chec
 			}
 		}
 		if !matched {
-			return finish(domain.StatusDown, fmt.Sprintf("keyword_regex %q matched no line in response body", pattern)), nil
+			return finish(domain.StatusDown, fmt.Sprintf("keyword_regex %q matched no line in response body", pattern), domain.FailureKeyword), nil
 		}
 	}
 
@@ -587,11 +612,11 @@ func (HTTPChecker) Check(ctx context.Context, config map[string]any) (ports.Chec
 	// implicitly use equality.
 	if jsonQuery, ok := config["json_query"].(string); ok && jsonQuery != "" {
 		if message := evaluateJSONAssertion(bodyStr, jsonQuery, config, revealValues); message != "" {
-			return finish(domain.StatusDown, message), nil
+			return finish(domain.StatusDown, message, domain.FailureJSONAssertion), nil
 		}
 	}
 
-	return finish(domain.StatusUp, fmt.Sprintf("%d - OK", resp.StatusCode)), nil
+	return finish(domain.StatusUp, fmt.Sprintf("%d - OK", resp.StatusCode), ""), nil
 }
 
 // evaluateJSONAssertion returns an empty message when the assertion passes and

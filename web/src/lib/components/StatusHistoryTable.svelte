@@ -8,6 +8,8 @@
   import { confirmAction } from "#lib/stores/confirm.svelte.js";
   import { Trash2 } from "@lucide/svelte";
   import LoadErrorNotice from "#lib/components/LoadErrorNotice.svelte";
+  import { heartbeatMessage } from "#lib/heartbeat-message.js";
+  import { overallReasonTexts } from "#lib/overall-reason-texts.js";
   import { uniqueKeys } from "#lib/utils/chart.js";
 
   interface Props {
@@ -147,7 +149,7 @@
                 {formatDateTime(new Date(hb.time))}
               </td>
               <td class="px-5 py-2.5 text-muted-foreground"
-                >{hb.message || "—"}</td
+                >{heartbeatMessage(hb, overallReasonTexts) || "—"}</td
               >
             </tr>
           {/each}

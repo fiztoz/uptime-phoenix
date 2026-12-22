@@ -16,6 +16,13 @@ at the bottom.
 - Monitor response-time charts accept a fixed date and time range of up to
   30 days in browser time or UTC. Shared links retain the selected interval
   and region, and the chart shows how much history is available (#264).
+- HTTP checks say when a redirect left the monitored host, with the host name
+  only. "Down when redirected to a different host" catches block pages that
+  answer 200. After a redirect, a failed request no longer quotes the redirect
+  URL, whose query could hold a token (#380).
+- Remote probes record why a check failed, such as a timeout, a failed DNS
+  lookup, an HTTP status or a missing keyword. Regional health shows the reason
+  for a region that is down (#379).
 
 ### Changed
 
@@ -28,6 +35,9 @@ at the bottom.
 
 ### Fixed
 
+- Status history for monitors with remote probes names the regions that were
+  down and why, instead of showing a dash, and shows readable text instead of
+  codes such as `unconfirmed_checks` (#381).
 - Hub-local regional webhook pages and escalations now include the stored
   `source_alert_id`, so receivers can correlate pages for the same incident.
 - Monitor details show completed metrics and chart requests while history and
