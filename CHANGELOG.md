@@ -20,6 +20,9 @@ at the bottom.
   only. "Down when redirected to a different host" catches block pages that
   answer 200. After a redirect, a failed request no longer quotes the redirect
   URL, whose query could hold a token (#380).
+- Remote probes record why a check failed, such as a timeout, a failed DNS
+  lookup, an HTTP status or a missing keyword. Regional health shows the reason
+  for a region that is down (#379).
 
 ### Fixed
 

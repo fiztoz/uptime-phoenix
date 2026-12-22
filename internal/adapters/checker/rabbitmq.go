@@ -191,6 +191,7 @@ func (RabbitMQChecker) Check(ctx context.Context, config map[string]any) (ports.
 			Status:    domain.StatusDown,
 			LatencyMs: latencyMs,
 			Message:   fmt.Sprintf("rabbitmq connect failed: %v", err),
+			Failure:   classifyFailure(err),
 		}, nil
 	}
 	defer func() { _ = conn.Close() }()
@@ -202,6 +203,7 @@ func (RabbitMQChecker) Check(ctx context.Context, config map[string]any) (ports.
 			Status:    domain.StatusDown,
 			LatencyMs: latencyMs,
 			Message:   fmt.Sprintf("rabbitmq channel open failed: %v", err),
+			Failure:   classifyFailure(err),
 		}, nil
 	}
 	defer func() { _ = channel.Close() }()

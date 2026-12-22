@@ -12,6 +12,9 @@ type CheckResult struct {
 	LatencyMs  int64 // primary probe latency only
 	DurationMs int64 // total checker duration, including auxiliary observations
 	Message    string
+	// Failure is the categorical reason behind a DOWN result, for places that
+	// must not store Message. Zero when the checker cannot name one.
+	Failure    domain.CheckFailure
 	Metadata   map[string]string // e.g. {"tls_days_remaining": "45"}
 	Conditions []domain.ConditionObservation
 

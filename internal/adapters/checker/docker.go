@@ -82,6 +82,7 @@ func (DockerChecker) Check(ctx context.Context, config map[string]any) (ports.Ch
 			Status:    domain.StatusDown,
 			LatencyMs: latencyMs,
 			Message:   fmt.Sprintf("failed to inspect container: %s", err.Error()),
+			Failure:   classifyFailure(err),
 		}, nil
 	}
 

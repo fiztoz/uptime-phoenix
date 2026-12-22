@@ -6,10 +6,14 @@ import (
 	"net/http"
 	"net/url"
 	"strings"
+
+	"github.com/fiztoz/uptime-phoenix/internal/core/domain"
 )
 
 // maxHTTPRedirects matches the limit net/http applies on its own.
 const maxHTTPRedirects = 10
+
+var errTooManyRedirects = fmt.Errorf("stopped after %d redirects", maxHTTPRedirects)
 
 // redirectTrace remembers where a check was sent. Only host names are kept: a
 // Location path, query or userinfo can hold a session or token, and check
@@ -34,7 +38,7 @@ func traceRedirects(client *http.Client, origin *url.URL) *redirectTrace {
 				return err
 			}
 		} else if len(via) >= maxHTTPRedirects {
-			return fmt.Errorf("stopped after %d redirects", maxHTTPRedirects)
+			return errTooManyRedirects
 		}
 		trace.hops, trace.followed = len(via), true
 		return nil
@@ -92,13 +96,29 @@ func (t *redirectTrace) requestError(err error, revealHost bool) string {
 	if !errors.As(err, &urlErr) {
 		return t.annotate("request failed: "+err.Error(), revealHost)
 	}
-	if strings.Contains(urlErr.Err.Error(), "Location header") {
+	if isInvalidLocation(err) {
 		return "request failed: the redirect has an invalid Location header"
 	}
 	if t.target == "" {
 		return "request failed: " + err.Error()
 	}
 	return t.annotate("request failed: "+urlErr.Err.Error(), revealHost)
+}
+
+// requestFailure is requestError as a category.
+func (t *redirectTrace) requestFailure(err error) domain.CheckFailure {
+	if errors.Is(err, errTooManyRedirects) || isInvalidLocation(err) {
+		return domain.CheckFailure{Class: domain.FailureRedirect}
+	}
+	failure := classifyFailure(err)
+	failure.CrossHost = t.crossHost()
+	return failure
+}
+
+// isInvalidLocation recognizes net/http's untyped error, which quotes the header.
+func isInvalidLocation(err error) bool {
+	var urlErr *url.Error
+	return errors.As(err, &urlErr) && strings.Contains(urlErr.Err.Error(), "Location header")
 }
 
 // unnamedHost stands for a host that is not safe to print. It never equals the

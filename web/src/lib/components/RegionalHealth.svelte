@@ -8,7 +8,10 @@
   } from "#lib/api/regional.js";
   import { errorCode, errorMessage } from "#lib/api/probes.js";
   import ProbeStatus from "./ProbeStatus.svelte";
-  import { regionalHistoryStale } from "#lib/regional-history.js";
+  import {
+    regionalFailureMessage,
+    regionalHistoryStale,
+  } from "#lib/regional-history.js";
   import * as m from "#lib/paraglide/messages.js";
   let {
     monitorId,
@@ -209,6 +212,7 @@
         {#each health.regions as region (region.probe_id)}
           {@const beats = histories[region.probe_id] ?? []}
           {@const stale = regionalHistoryStale(region, beats)}
+          {@const failure = regionalFailureMessage(region, beats)}
           <article
             class="space-y-3 py-4 last:pb-0"
             data-testid="regional-health-row"
@@ -261,6 +265,15 @@
                 {m.probes_history_stale({ time: time(beats[0]?.time ?? null) })}
               </p>{/if}
             <dl class="space-y-1 text-xs text-muted-foreground">
+              {#if failure}<div class="flex flex-wrap justify-between gap-2">
+                  <dt>{m.probes_failure_reason()}</dt>
+                  <dd
+                    class="min-w-0 break-words text-foreground"
+                    data-testid="regional-failure-reason"
+                  >
+                    {failure}
+                  </dd>
+                </div>{/if}
               <div class="flex flex-wrap justify-between gap-2">
                 <dt>{m.probes_observed()}</dt>
                 <dd>{time(region.observed_at)}</dd>
