@@ -186,6 +186,58 @@ and edge durable cursors, offline replay, exact observation sequences, incident
 and delivery mirrors, zero hub send intents, and a second cold restart. Stop all
 owned processes; retain private keys and stores outside the repository.
 
+## Alert channels for one probe
+
+By default a probe sends a monitor's alerts to the channels chosen on that
+monitor, the same ones the hub uses. Give a probe its own list to send every
+monitor alert from that probe somewhere else, for example to the team in that
+region. The list replaces the monitor's channels on that probe; it is not added
+to them.
+
+```sh
+phoenix-probe-admin status --probe-id UUID   # read alert_channels.revision
+phoenix-probe-admin alert-channels --probe-id UUID --expected-revision 0 \
+  --notifications 12,34 --hide-target 34
+```
+
+`--notifications` is required. An explicit empty value (`--notifications ""`)
+clears the list, and the probe goes back to each monitor's channels.
+`--hide-target` names channels that must not receive the monitor's target
+address. A stale revision fails and changes nothing.
+
+Admins can do the same over HTTP with an admin session or an admin write-scope
+API key. `GET /api/probes/:probe_id/alert-channels` returns the list, and `PUT`
+replaces it:
+
+```json
+{"expected_revision": "1", "channels": [{"notification_id": 12, "include_target": true}]}
+```
+
+Errors are 400 `invalid_alert_channels`, 409 `alert_channels_revision_conflict`,
+409 `probe_disabled`, and 413 `alert_channels_too_large`.
+
+What the list does and does not cover:
+
+- It covers the first notification, reminders, recovery, certificate and
+  capacity alerts for monitors on that probe, with the hub up or down.
+- A monitor with no channels of its own stays silent on the probe.
+- Escalation steps still use the channels in the escalation policy.
+- Checks that run on the hub, folder alerts, aggregate alerts and
+  lost-connection alerts keep their own channels.
+- An inactive channel in the list sends nothing, and the probe does not fall
+  back to the monitor's channels. Deleting a channel removes it from the list;
+  deleting the last one brings the monitors' channels back.
+- `GET /api/notifications/:id/assignments` lists the probes that use a channel
+  under `probes` for admins, so check it before you delete a channel.
+
+Older remote probes need no upgrade. Saving is not applying: the hub prepares a
+new configuration revision, and a disconnected probe keeps its previous channels
+until it reconnects. As with any configuration edit, an alert that is still
+waiting to be sent or retried under the previous revision may be superseded, so
+avoid changing the list during an incident. The web interface,
+configuration-as-code and backup export do not carry this list yet. Record it
+before you restore a hub from an export.
+
 ## Connection-watchdog settings
 
 Migration 060 adds saved per-probe watchdog settings. Enabled remote snapshots now

@@ -250,6 +250,14 @@ func readConfigPolicies(ctx context.Context, tx bun.Tx, monitorIDs []int64, out 
 }
 
 func readConfigDependencies(ctx context.Context, tx bun.Tx, monitorIDs []int64, out *domain.LocalProbeConfigSource) error {
+	// The hub's own checks always use each monitor's channels.
+	var probeChannels domain.ProbeAlertChannels
+	if out.Probe.Kind == domain.ProbeKindRemote {
+		var err error
+		if probeChannels, err = readProbeAlertChannels(ctx, tx, out.Probe.ID); err != nil {
+			return err
+		}
+	}
 	links, err := configSourceRows[MonitorNotificationModel](ctx, tx.NewSelect().Where("monitor_id IN (?)", bun.List(monitorIDs)).Order("monitor_id ASC", "notification_id ASC", "id ASC"), configSourceEdges)
 	if err != nil {
 		return err
@@ -262,8 +270,16 @@ func readConfigDependencies(ctx context.Context, tx bun.Tx, monitorIDs []int64, 
 	}
 	byMonitor := map[int64][]domain.MonitorNotification{}
 	for _, link := range links {
-		channelIDs[link.NotificationID] = true
 		byMonitor[link.MonitorID] = append(byMonitor[link.MonitorID], *link.ToDomainMonitorNotification())
+	}
+	// Resolve the probe's own list before selecting channels, so a replaced
+	// channel's credentials never enter this probe's document.
+	for monitorID, own := range byMonitor {
+		resolved := probeChannels.LinksFor(monitorID, own)
+		byMonitor[monitorID] = resolved
+		for _, link := range resolved {
+			channelIDs[link.NotificationID] = true
+		}
 	}
 	for _, policy := range out.Policies {
 		for _, step := range policy.Steps {

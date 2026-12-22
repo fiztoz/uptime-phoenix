@@ -137,6 +137,12 @@ func TestProbeAdminWatchdogSettingsAcrossProcesses(t *testing.T) {
 			LostAfterSeconds int     `json:"lost_after_seconds"`
 			NotificationIDs  []int64 `json:"notification_ids"`
 		} `json:"watchdog"`
+		AlertChannels struct {
+			Revision string `json:"revision"`
+			Channels []struct {
+				NotificationID int64 `json:"notification_id"`
+			} `json:"channels"`
+		} `json:"alert_channels"`
 	}
 	run := func(success bool, args ...string) result {
 		t.Helper()
@@ -185,4 +191,12 @@ func TestProbeAdminWatchdogSettingsAcrossProcesses(t *testing.T) {
 	if s.Watchdog.Revision != "2" || s.Watchdog.Enabled {
 		t.Fatal("complete disable did not persist")
 	}
+	if s = run(true, "status", "--probe-id", probeID); s.AlertChannels.Revision != "0" || s.AlertChannels.Channels == nil || len(s.AlertChannels.Channels) != 0 {
+		t.Fatalf("new registration has an alert list: %+v", s.AlertChannels)
+	}
+	if s = run(true, "alert-channels", "--probe-id", probeID, "--expected-revision", "0", "--notifications", ""); s.State != "alert_channels_saved" || s.AlertChannels.Revision != "0" {
+		t.Fatalf("clearing an empty list: %+v", s)
+	}
+	run(false, "alert-channels", "--probe-id", probeID, "--expected-revision", "0")
+	run(false, "alert-channels", "--probe-id", probeID, "--expected-revision", "0", "--notifications", "987654321")
 }
