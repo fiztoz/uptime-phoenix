@@ -53,6 +53,14 @@ type heartbeatView struct {
 	// and only local/regional rows carry measured latency.
 	Scope            string `json:"scope"`
 	LatencyAvailable bool   `json:"latency_available"`
+	// FailingRegions explains an overall DOWN row. Other rows omit it.
+	FailingRegions []failingRegionView `json:"failing_regions,omitempty"`
+}
+
+type failingRegionView struct {
+	ProbeID string `json:"probe_id"`
+	Name    string `json:"name"`
+	Message string `json:"message"`
 }
 
 type chartBucketView struct {
@@ -363,12 +371,48 @@ func toOverallHeartbeatViews(rows []services.OverallHistoryRow, monitorID int64,
 			MonitorID:        monitorID,
 			Status:           overallStatusName(row.Status),
 			Ping:             0,
-			Message:          row.Reason,
+			Message:          overallMessage(row),
 			Time:             row.From.Format(time.RFC3339Nano),
 			Important:        row.Important,
 			Scope:            "overall",
 			LatencyAvailable: false,
+			FailingRegions:   toFailingRegionViews(row.Failing),
 		})
+	}
+	return views
+}
+
+// overallMessage is the segment's reason code, or for a DOWN segment a sentence
+// naming the regions that were down and why, e.g.
+// "Down in Bangkok (http check DOWN: timed out), Tokyo".
+func overallMessage(row services.OverallHistoryRow) string {
+	if row.Status != domain.StatusDown {
+		return row.Reason
+	}
+	if len(row.Failing) == 0 {
+		if row.Reason != "" {
+			return row.Reason
+		}
+		return "regional_down"
+	}
+	parts := make([]string, 0, len(row.Failing))
+	for _, region := range row.Failing {
+		part := region.Name
+		if part == "" {
+			part = region.ProbeID
+		}
+		if region.Message != "" {
+			part += " (" + region.Message + ")"
+		}
+		parts = append(parts, part)
+	}
+	return "Down in " + strings.Join(parts, ", ")
+}
+
+func toFailingRegionViews(regions []services.OverallFailingRegion) []failingRegionView {
+	views := make([]failingRegionView, 0, len(regions))
+	for _, region := range regions {
+		views = append(views, failingRegionView(region))
 	}
 	return views
 }

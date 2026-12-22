@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"sort"
+	"strings"
 	"time"
 
 	"github.com/fiztoz/uptime-phoenix/internal/core/domain"
@@ -131,6 +132,16 @@ type OverallHistoryRow struct {
 	Status    domain.Status
 	Reason    string
 	Important bool
+	// Failing names the regions behind a DOWN segment and why each failed.
+	Failing []OverallFailingRegion
+}
+
+// OverallFailingRegion is one region that was down when a segment started. Its
+// message is the one the region's own history shows, cut to one short line.
+type OverallFailingRegion struct {
+	ProbeID string
+	Name    string
+	Message string
 }
 
 // OverallHistoryResult tells the unqualified endpoint which stream it serves:
@@ -179,15 +190,50 @@ func (s *MonitorRegionalService) OverallHistory(ctx context.Context, userID, mon
 		return nil, err
 	}
 	rows := make([]OverallHistoryRow, 0, len(history.Intervals))
+	names := make(map[string]string)
 	for i, interval := range history.Intervals {
 		rows = append(rows, OverallHistoryRow{
 			From:      interval.From,
 			Status:    interval.Status,
 			Reason:    interval.Reason,
 			Important: i == 0 || interval.Status != history.Intervals[i-1].Status,
+			Failing:   s.failingRegions(ctx, interval.Failing, names),
 		})
 	}
 	return &OverallHistoryResult{Rows: rows, Intervals: history.Intervals}, nil
+}
+
+// failingRegions labels the regions behind a DOWN segment. names caches labels
+// for one request. A probe that no longer exists keeps an empty name: history
+// must stay readable after its probe is deleted.
+func (s *MonitorRegionalService) failingRegions(ctx context.Context, failures []domain.RegionalFailure, names map[string]string) []OverallFailingRegion {
+	if len(failures) == 0 {
+		return nil
+	}
+	out := make([]OverallFailingRegion, 0, len(failures))
+	for _, failure := range failures {
+		name, known := names[failure.ProbeID]
+		if !known && s.registry != nil {
+			if probe, err := s.registry.GetByID(ctx, failure.ProbeID); err == nil && probe != nil {
+				name = probe.Name
+			}
+			names[failure.ProbeID] = name
+		}
+		out = append(out, OverallFailingRegion{ProbeID: failure.ProbeID, Name: name, Message: failureLine(failure.Message)})
+	}
+	return out
+}
+
+// failureLine keeps the first line of a check message. The rest can be a saved
+// response body, which belongs in the region's own history.
+func failureLine(message string) string {
+	const maxRunes = 200
+	line, _, _ := strings.Cut(strings.TrimSpace(message), "\n")
+	line = strings.TrimSpace(line)
+	if runes := []rune(line); len(runes) > maxRunes {
+		return string(runes[:maxRunes]) + "…"
+	}
+	return line
 }
 
 func (s *MonitorRegionalService) historyScope(ctx context.Context, userID, monitorID int64) (*domain.Monitor, bool, error) {

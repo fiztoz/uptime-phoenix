@@ -106,6 +106,16 @@ type MonitorHealthInterval struct {
 	Policy         HealthPolicy
 	PolicyRevision int64
 	Counts         ProbeHealthCounts
+	// Failing lists the regions behind a DOWN interval as they stood when it
+	// started, ordered by probe ID. It explains a reconstructed interval and is
+	// neither persisted nor compared when intervals are merged.
+	Failing []RegionalFailure
+}
+
+// RegionalFailure is one region that was confirmed DOWN and its check message.
+type RegionalFailure struct {
+	ProbeID string
+	Message string
 }
 
 // MonitorHealthHistory is reconstructed overall availability for one window.

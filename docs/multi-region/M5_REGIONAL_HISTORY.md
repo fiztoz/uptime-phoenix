@@ -79,6 +79,12 @@ false`, `ping: 0` — the unmeasured zero sentinel) derived from
 `MonitorHealthService.History` intervals, never pooled regional samples. `id`
 is a 1-based window sequence (interval identity is not persisted), `message`
 is the bounded interval reason, and `important` marks status changes.
+A `down` row also has `failing_regions` (`probe_id`, `name`, and the first line
+of `message`), the regions that were down when the segment started, and its
+`message` is a sentence naming them (#381). Other rows omit the field, and
+their `message` stays a reason code (`unconfirmed_checks`,
+`incomplete_evidence`, `no_active_assignments`, `missing_assignment_history`),
+which the browser shows as translated text.
 UNKNOWN stays visible as `"unknown"`.
 - The overall chart carries **no synthetic latency buckets** — only downtime
 runs (down/pending) and unknown runs of the overall timeline.

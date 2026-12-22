@@ -19,6 +19,9 @@ at the bottom.
 
 ### Fixed
 
+- Status history for monitors with remote probes names the regions that were
+  down and why, instead of showing a dash, and shows readable text instead of
+  codes such as `unconfirmed_checks` (#381).
 - Hub-local regional webhook pages and escalations now include the stored
   `source_alert_id`, so receivers can correlate pages for the same incident.
 - Monitor details show completed metrics and chart requests while history and

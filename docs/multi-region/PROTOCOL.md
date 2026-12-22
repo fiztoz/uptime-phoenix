@@ -667,7 +667,8 @@ the unqualified list (the response stays a bare array for compatibility) and
 on the chart envelope; `scope` values are `local`, `overall`, `regional`. A
 multi-probe monitor's rows are synthesized policy segments with `id` as a
 1-based window sequence (interval identity is not persisted), `message` as the
-bounded interval reason, and `important` marking status changes. The frozen
+bounded interval reason, and `important` marking status changes. A `down` row
+adds `failing_regions` and names those regions in `message` (#381). The frozen
 baseline heartbeat contract gained the two additive fields in the same commit,
 and the full browser suite verified the dashboard, monitor, status-page, RBAC,
 escalation and ack contracts before activation.
