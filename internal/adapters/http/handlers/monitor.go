@@ -4,11 +4,9 @@ package handlers
 import (
 	"context"
 	"errors"
-	"fmt"
 	"log/slog"
 	"net/http"
 	"strconv"
-	"strings"
 
 	"github.com/labstack/echo/v4"
 
@@ -276,14 +274,7 @@ func (h *MonitorHandlers) monitorTags(c echo.Context, monitorID int64) []service
 // validateMonitorConfig looks up the checker for the given type and calls
 // Validate on the config. Returns the first validation error, if any.
 func validateMonitorConfig(monitorType string, config map[string]any) error {
-	if config == nil {
-		config = make(map[string]any)
-	}
-	chk, ok := checker.Get(monitorType)
-	if !ok {
-		return domain.ErrValidation // unknown type validation handled elsewhere
-	}
-	return chk.Validate(config)
+	return checker.ValidateConfig(monitorType, config)
 }
 
 // defaultMonitorTimeout is the timeout used when a create omits one: 30 s, or
@@ -293,36 +284,16 @@ func defaultMonitorTimeout(interval int) float64 {
 	return min(30, float64(interval)*0.8)
 }
 
-// validateMonitorTiming requires the check timeout to be below the interval;
-// otherwise checks overlap and a slow target is never reported in time
-// (GitHub #118).
+// validateMonitorTiming requires the check timeout to be below the interval
+// (GitHub #118). Plans prepared by enrolled keys use the same rule.
 func validateMonitorTiming(interval int, timeout float64) error {
-	if timeout >= float64(interval) {
-		return fmt.Errorf("timeout (%gs) must be less than interval (%ds)", timeout, interval)
-	}
-	return nil
+	return domain.ValidateMonitorTiming(interval, timeout)
 }
 
 // validateAcceptedStatusCodes accepts the patterns the HTTP checker matches
-// (isStatusCodeAccepted): an exact code "301" or a range "200-299", with codes
-// in 100-599 and low <= high. Anything else could never match (GitHub #118).
+// (GitHub #118). Plans prepared by enrolled keys use the same rule.
 func validateAcceptedStatusCodes(codes []string) error {
-	parse := func(s string) (int, bool) {
-		n, err := strconv.Atoi(s)
-		return n, err == nil && n >= 100 && n <= 599
-	}
-	for _, rule := range codes {
-		low, high, isRange := strings.Cut(rule, "-")
-		lo, ok := parse(low)
-		hi := lo
-		if ok && isRange {
-			hi, ok = parse(high)
-		}
-		if !ok || lo > hi {
-			return fmt.Errorf("invalid accepted_statuscodes entry %q: use a code like \"301\" or a range like \"200-299\" within 100-599", rule)
-		}
-	}
-	return nil
+	return domain.ValidateAcceptedStatusCodes(codes)
 }
 
 // --- Handlers -----------------------------------------------------------

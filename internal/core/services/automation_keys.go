@@ -276,6 +276,32 @@ type AutomationProposals struct {
 	groups      ports.MonitorGroupRepository
 	rights      automationRights
 	clock       ports.Clock
+
+	// validateConfig is the shared checker validation (WithConfigValidator).
+	validateConfig ports.MonitorConfigValidator
+}
+
+// WithConfigValidator makes every plan also pass the checker validation that
+// every other monitor create uses, on top of the plan's own allowlist.
+func (p *AutomationProposals) WithConfigValidator(v ports.MonitorConfigValidator) *AutomationProposals {
+	p.validateConfig = v
+	return p
+}
+
+// checkAutomationMonitor runs the shared checker validation on the monitor a
+// plan would create. Without a validator only the plan's own rules apply.
+func checkAutomationMonitor(validate ports.MonitorConfigValidator, cmd domain.AutomationHTTPCreate) error {
+	if validate == nil {
+		return nil
+	}
+	m := cmd.Monitor(0, 0, time.Time{})
+	if err := validate(m.Type, m.Config); err != nil {
+		if errors.Is(err, domain.ErrValidation) {
+			return err
+		}
+		return fmt.Errorf("%w: %s", domain.ErrValidation, err.Error())
+	}
+	return nil
 }
 
 // NewAutomationProposals wires the prepare side.
@@ -315,8 +341,11 @@ func (p *AutomationProposals) PrepareCreate(ctx context.Context, userID int64, k
 	if err != nil {
 		return domain.AutomationOperation{}, false, err
 	}
-	_, command, err := domain.NormalizeAutomationHTTPCreate(fields)
+	cmd, command, err := domain.NormalizeAutomationHTTPCreate(fields)
 	if err != nil {
+		return domain.AutomationOperation{}, false, err
+	}
+	if err := checkAutomationMonitor(p.validateConfig, cmd); err != nil {
 		return domain.AutomationOperation{}, false, err
 	}
 	mayAct, err := ownerMayCreateIn(ctx, p.rights, p.groups, userID, groupID)
