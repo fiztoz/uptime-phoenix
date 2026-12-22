@@ -24,6 +24,15 @@ at the bottom.
   lookup, an HTTP status or a missing keyword. Regional health shows the reason
   for a region that is down (#379).
 
+### Changed
+
+- Monitors that run on the hub now use their retry interval while a failure is
+  being confirmed, as remote probes already did (#378). Before, the hub ignored
+  the setting. A monitor with retries and a retry interval that differs from its
+  interval confirms an outage sooner or later than before.
+- A failed HTTP check that is rate limited (429, or 503 with `Retry-After`)
+  pauses fast retries and waits up to twice the monitor's interval (#378).
+
 ### Fixed
 
 - Status history for monitors with remote probes names the regions that were

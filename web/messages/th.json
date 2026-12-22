@@ -478,6 +478,7 @@
   "monitor_form_description_label": "คำอธิบาย",
   "monitor_form_description_placeholder": "What this monitor checks and why",
   "monitor_form_retry_interval_label": "Retry interval (s)",
+  "monitor_form_retry_interval_help": "เวลารอระหว่างการตรวจสอบขณะยืนยันว่าล่มจริง 0 = ใช้ช่วงเวลาตรวจสอบปกติ",
   "monitor_form_max_retries_label": "Max retries",
   "monitor_form_max_retries_help": "Retries before marking DOWN",
   "monitor_form_resend_interval_label": "Resend every N failures",

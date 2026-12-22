@@ -1280,6 +1280,9 @@
                 min="0"
                 class="{inputClass} mt-1"
               />
+              <p class="mt-1 text-xs text-muted-foreground">
+                {m.monitor_form_retry_interval_help()}
+              </p>
             </div>
 
             <div>
