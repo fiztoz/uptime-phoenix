@@ -281,6 +281,14 @@ export const monitorTypeConfig: Record<string, MonitorTypeMeta> = {
         section: "request",
       },
       {
+        key: "treat_cross_host_redirect_as_down",
+        label: "Down when redirected to a different host",
+        type: "checkbox",
+        default: false,
+        help: "For sites that send blocked requests to a page on another host. Adding or dropping www. is allowed.",
+        section: "success",
+      },
+      {
         key: "timeout",
         label: "Request timeout (s)",
         type: "number",
