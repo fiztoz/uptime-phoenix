@@ -12,9 +12,9 @@ import (
 )
 
 // redirectFixture serves a page on 127.0.0.1 and a site on localhost that
-// redirects to it, so the two have different host names. The Location carries
+// answers 303 with its address, so the two have different host names. The Location carries
 // everything that must never reach a message.
-func redirectFixture(t *testing.T, code int) (site string) {
+func redirectFixture(t *testing.T) (site string) {
 	t.Helper()
 	page := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		_, _ = w.Write([]byte("Access denied"))
@@ -23,7 +23,7 @@ func redirectFixture(t *testing.T, code int) (site string) {
 	location := strings.Replace(page.URL, "http://", "http://loc-user:loc-pass@", 1) + "/loc-path?token=loc-secret#loc-fragment"
 	origin := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		w.Header().Set("Location", location)
-		w.WriteHeader(code)
+		w.WriteHeader(http.StatusSeeOther)
 	}))
 	t.Cleanup(origin.Close)
 	return strings.Replace(origin.URL, "127.0.0.1", "localhost", 1)
@@ -48,7 +48,7 @@ func TestHTTPChecker_Check_CrossHostRedirect(t *testing.T) {
 		{"probe does not name an unfollowed host", probeCtx, map[string]any{"follow_redirects": false}, domain.StatusDown, "unexpected status code: 303 (redirects to a different host)"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			config := map[string]any{"url": redirectFixture(t, http.StatusSeeOther)}
+			config := map[string]any{"url": redirectFixture(t)}
 			for k, v := range tc.config {
 				config[k] = v
 			}

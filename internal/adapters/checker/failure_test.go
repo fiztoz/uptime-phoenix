@@ -64,9 +64,9 @@ func TestHTTPChecker_Check_FailureClass(t *testing.T) {
 		{"keyword regex", respond(200, "ok"), map[string]any{"keyword_regex": "^Welcome"}, domain.CheckFailure{Class: domain.FailureKeyword}},
 		{"JSON", respond(200, "{}"), map[string]any{"json_query": "status"}, domain.CheckFailure{Class: domain.FailureJSONAssertion}},
 		{"auth", respond(200, "ok"), map[string]any{"auth_method": "bearer"}, domain.CheckFailure{Class: domain.FailureAuth}},
-		{"unfollowed redirect", func(t *testing.T) string { return redirectFixture(t, 303) }, map[string]any{"follow_redirects": false}, domain.CheckFailure{Class: domain.FailureHTTPStatus, HTTPStatus: 303, CrossHost: true}},
-		{"keyword on a block page", func(t *testing.T) string { return redirectFixture(t, 303) }, map[string]any{"keyword": "Welcome"}, domain.CheckFailure{Class: domain.FailureKeyword, CrossHost: true}},
-		{"cross-host assertion", func(t *testing.T) string { return redirectFixture(t, 303) }, map[string]any{"treat_cross_host_redirect_as_down": true}, domain.CheckFailure{Class: domain.FailureRedirect, CrossHost: true}},
+		{"unfollowed redirect", func(t *testing.T) string { return redirectFixture(t) }, map[string]any{"follow_redirects": false}, domain.CheckFailure{Class: domain.FailureHTTPStatus, HTTPStatus: 303, CrossHost: true}},
+		{"keyword on a block page", func(t *testing.T) string { return redirectFixture(t) }, map[string]any{"keyword": "Welcome"}, domain.CheckFailure{Class: domain.FailureKeyword, CrossHost: true}},
+		{"cross-host assertion", func(t *testing.T) string { return redirectFixture(t) }, map[string]any{"treat_cross_host_redirect_as_down": true}, domain.CheckFailure{Class: domain.FailureRedirect, CrossHost: true}},
 		{"redirect loop", func(t *testing.T) string {
 			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { http.Redirect(w, r, "/", http.StatusFound) }))
 			t.Cleanup(srv.Close)
