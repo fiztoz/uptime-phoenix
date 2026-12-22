@@ -48,6 +48,11 @@ func (HTTPChecker) Validate(config map[string]any) error {
 	if err := validateJSONAssertion(config); err != nil {
 		return err
 	}
+	if strict, set := config["treat_cross_host_redirect_as_down"]; set {
+		if _, ok := strict.(bool); !ok {
+			return fmt.Errorf("treat_cross_host_redirect_as_down must be true or false")
+		}
+	}
 	if pattern, ok := config["keyword_regex"].(string); ok && pattern != "" {
 		if _, err := regexp.Compile(pattern); err != nil {
 			return fmt.Errorf("keyword_regex is not a valid regular expression: %w", err)
@@ -395,6 +400,8 @@ const maxSavedResponseBody = 4 * 1024
 //   - timeout (optional, float64, default 10) — timeout in seconds
 //   - accepted_statuscodes (optional, []any of strings) — e.g. ["200-299","301"]
 //   - tls_ignore (optional, bool) — skip TLS certificate verification (self-signed / internal CAs)
+//   - follow_redirects (optional, bool, default true) — false inspects the first response only
+//   - treat_cross_host_redirect_as_down (optional, bool, default false) — DOWN when a redirect leaves the host
 //   - keyword (optional, string) — substring to find in response body
 //   - json_query (optional, string) — query to evaluate on the response body
 //   - json_query_syntax (optional, string) — gjson (default) or jsonpath
@@ -472,9 +479,9 @@ func (HTTPChecker) Check(ctx context.Context, config map[string]any) (ports.Chec
 	// primitive against whatever it can reach, including OUTBOUND_ALLOWED_CIDRS
 	// ranges (#88).
 	//
-	//   - revealValues (JSON assertion values, OAuth2 error bodies) needs the
-	//     hub's explicit admin-owner decision; a remote probe cannot see the
-	//     owner, so it does not reveal them.
+	//   - revealValues (JSON assertion values, OAuth2 error bodies, the host a
+	//     redirect points to) needs the hub's explicit admin-owner decision; a
+	//     remote probe cannot see the owner, so it does not reveal them.
 	//   - revealBody (save_body_on_*) also holds on a probe: the API accepts
 	//     save_body_* only on admin-owned monitors.
 	revealValues := revealsResponseValues(ctx)
@@ -489,6 +496,7 @@ func (HTTPChecker) Check(ctx context.Context, config map[string]any) (ports.Chec
 		}, nil
 	}
 
+	redirects := traceRedirects(client, req.URL)
 	resp, err := client.Do(req)
 	latencyMs := time.Since(start).Milliseconds()
 
@@ -496,7 +504,7 @@ func (HTTPChecker) Check(ctx context.Context, config map[string]any) (ports.Chec
 		return ports.CheckResult{
 			Status:    domain.StatusDown,
 			LatencyMs: latencyMs,
-			Message:   fmt.Sprintf("request failed: %s", err.Error()),
+			Message:   redirects.requestError(err, revealValues),
 		}, nil
 	}
 	defer func() { _ = resp.Body.Close() }()
@@ -530,6 +538,7 @@ func (HTTPChecker) Check(ctx context.Context, config map[string]any) (ports.Chec
 	}
 
 	finish := func(status domain.Status, message string) ports.CheckResult {
+		message = redirects.annotate(message, revealValues)
 		result := ports.CheckResult{
 			Status:    status,
 			LatencyMs: latencyMs,
@@ -552,6 +561,12 @@ func (HTTPChecker) Check(ctx context.Context, config map[string]any) (ports.Chec
 		if resp.StatusCode < 200 || resp.StatusCode >= 300 {
 			return finish(domain.StatusDown, fmt.Sprintf("unexpected status code: %d", resp.StatusCode)), nil
 		}
+	}
+
+	// A block or challenge page often answers 200 from another host, so an
+	// operator can treat leaving the monitored host as a failure.
+	if strict, _ := config["treat_cross_host_redirect_as_down"].(bool); strict && redirects.crossHost() {
+		return finish(domain.StatusDown, "cross-host redirect not allowed"), nil
 	}
 
 	// Check keyword presence in body.
