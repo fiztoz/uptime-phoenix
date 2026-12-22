@@ -2,6 +2,7 @@ package services
 
 import (
 	"errors"
+	"slices"
 	"testing"
 	"time"
 
@@ -285,4 +286,49 @@ func TestCoalesceOverallHealthIntervals_FullWindowEquivalence(t *testing.T) {
 			t.Fatalf("expected only the valid interval to survive, got: %+v", coalesced)
 		}
 	})
+}
+
+// A DOWN interval names the regions that were down when it started, with their
+// messages (GitHub #381). Every other interval names none.
+func TestReconstructOverallHistoryNamesFailingRegions(t *testing.T) {
+	start := time.Date(2026, 12, 16, 12, 0, 0, 0, time.UTC)
+	at := func(minutes int) time.Time { return start.Add(time.Duration(minutes) * time.Minute) }
+	probes := []string{"tokyo", "asia", "paused", "stale"}
+	assignments := make([]domain.AssignmentInterval, 0, len(probes))
+	for _, id := range probes {
+		assignments = append(assignments, domain.AssignmentInterval{ProbeID: id, Generation: 1, Policy: domain.HealthPolicyAnyDown, Revision: 1, From: start, Paused: id == "paused"})
+	}
+	observe := func(id int64, probe string, minute int, status domain.Status, message string) domain.RegionalObservation {
+		return domain.RegionalObservation{ID: id, ProbeID: probe, AssignmentGeneration: 1, Status: status, ObservedAt: at(minute), Message: message}
+	}
+	got, err := ReconstructOverallHistory(domain.OverallHistoryInput{
+		MonitorID: 7, From: start, To: at(5), FreshFor: 3 * time.Minute, Assignments: assignments,
+		Observations: []domain.RegionalObservation{
+			observe(1, "stale", -10, domain.StatusDown, "expired"),
+			observe(2, "paused", 0, domain.StatusDown, "paused"),
+			observe(3, "tokyo", 0, domain.StatusPending, "retrying"),
+			observe(4, "asia", 0, domain.StatusPending, "retrying"),
+			observe(5, "asia", 1, domain.StatusDown, "timed out"),
+			observe(6, "tokyo", 2, domain.StatusDown, "refused"),
+			observe(7, "asia", 3, domain.StatusUp, "ok"),
+			observe(8, "tokyo", 3, domain.StatusUp, "ok"),
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := map[time.Time][]domain.RegionalFailure{
+		at(1): {{ProbeID: "asia", Message: "timed out"}},
+		at(2): {{ProbeID: "asia", Message: "timed out"}, {ProbeID: "tokyo", Message: "refused"}},
+	}
+	seen := 0
+	for _, interval := range got.Intervals {
+		if (interval.Status == domain.StatusDown) != (len(want[interval.From]) > 0) || !slices.Equal(interval.Failing, want[interval.From]) {
+			t.Errorf("%s from %s: failing %+v, want %+v", interval.Status, interval.From, interval.Failing, want[interval.From])
+		}
+		seen += len(interval.Failing)
+	}
+	if seen != 3 {
+		t.Fatalf("the DOWN intervals are missing: %+v", got.Intervals)
+	}
 }

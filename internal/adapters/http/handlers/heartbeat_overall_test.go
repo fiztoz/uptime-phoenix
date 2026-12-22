@@ -146,6 +146,48 @@ func TestHeartbeatOverallStreamActivation(t *testing.T) {
 	}
 }
 
+// Overall DOWN rows used to have an empty message (GitHub #381).
+func TestHeartbeatOverallDownRowsExplainThemselves(t *testing.T) {
+	base := time.Date(2026, 12, 16, 10, 0, 0, 0, time.UTC)
+	rows := []services.OverallHistoryRow{
+		{From: base, Status: domain.StatusPending, Reason: "unconfirmed_checks", Important: true},
+		{From: base.Add(time.Minute), Status: domain.StatusDown, Important: true, Failing: []services.OverallFailingRegion{
+			{ProbeID: "p1", Name: "Bangkok", Message: "http check DOWN: timed out"}, {ProbeID: "p2"},
+		}},
+		{From: base.Add(2 * time.Minute), Status: domain.StatusUp, Important: true},
+		{From: base.Add(3 * time.Minute), Status: domain.StatusDown, Important: true},
+	}
+	e := overallHarness(t, overallHistoryFake{result: &services.OverallHistoryResult{Rows: rows}}, nil)
+	rec := httptest.NewRecorder()
+	e.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/monitors/1/heartbeats?important=true&order=asc", nil))
+	var got []struct {
+		Message        string `json:"message"`
+		FailingRegions []struct {
+			ProbeID string `json:"probe_id"`
+			Name    string `json:"name"`
+			Message string `json:"message"`
+		} `json:"failing_regions"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &got); err != nil {
+		t.Fatal(err)
+	}
+	want := []string{"unconfirmed_checks", "Down in Bangkok (http check DOWN: timed out), p2", "", "regional_down"}
+	if len(got) != len(want) {
+		t.Fatalf("got %d rows: %s", len(got), rec.Body.String())
+	}
+	for i, row := range got {
+		if row.Message != want[i] {
+			t.Errorf("row %d message %q, want %q", i, row.Message, want[i])
+		}
+	}
+	if regions := got[1].FailingRegions; len(regions) != 2 || regions[0].Name != "Bangkok" || regions[0].Message != "http check DOWN: timed out" || regions[1].ProbeID != "p2" {
+		t.Fatalf("failing regions: %+v", regions)
+	}
+	if strings.Count(rec.Body.String(), `"failing_regions"`) != 1 {
+		t.Fatalf("only an explained DOWN row carries failing_regions: %s", rec.Body.String())
+	}
+}
+
 // TestHeartbeatLocalStreamKeepsMeasuredLatency proves the local-only contract:
 // today's measured rows and buckets are preserved and only gain markers.
 func TestHeartbeatLocalStreamKeepsMeasuredLatency(t *testing.T) {

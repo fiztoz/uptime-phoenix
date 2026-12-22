@@ -6,6 +6,8 @@
 <script lang="ts">
   import { timeFormat } from "d3-time-format";
   import type { Heartbeat } from "#lib/api/heartbeats.js";
+  import { heartbeatMessage } from "#lib/heartbeat-message.js";
+  import { overallReasonTexts } from "#lib/overall-reason-texts.js";
   import { uniqueKeys } from "#lib/utils/chart.js";
   import * as m from "#lib/paraglide/messages.js";
   import LoadErrorNotice from "#lib/components/LoadErrorNotice.svelte";
@@ -90,7 +92,7 @@
       status: hb.status.toUpperCase(),
       ping: hb.ping > 0 ? `${hb.ping} ms` : "—",
       time,
-      message: hb.message || undefined,
+      message: heartbeatMessage(hb, overallReasonTexts) || undefined,
     };
   }
 

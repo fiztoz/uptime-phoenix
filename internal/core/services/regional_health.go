@@ -81,12 +81,7 @@ func EvaluateMonitorHealth(now time.Time, policy domain.HealthPolicy, evidence [
 			counts.Paused++
 			continue
 		}
-		status := region.Status
-		observedAt := region.ObservedAt.UTC()
-		if region.UnknownReason != "" || observedAt.IsZero() || observedAt.After(now) || region.FreshFor == 0 || now.Sub(observedAt) >= region.FreshFor {
-			status = domain.StatusUnknown
-		}
-		switch status {
+		switch usableRegionStatus(now, region) {
 		case domain.StatusUp:
 			counts.Up++
 		case domain.StatusDown:
@@ -121,6 +116,16 @@ func EvaluateMonitorHealth(now time.Time, policy domain.HealthPolicy, evidence [
 		result.Status = domain.StatusDown
 	}
 	return result, nil
+}
+
+// usableRegionStatus is a region's own status while its evidence can be trusted
+// at now, and UNKNOWN otherwise.
+func usableRegionStatus(now time.Time, region domain.RegionalHealthEvidence) domain.Status {
+	observedAt := region.ObservedAt.UTC()
+	if region.UnknownReason != "" || observedAt.IsZero() || observedAt.After(now) || region.FreshFor == 0 || now.Sub(observedAt) >= region.FreshFor {
+		return domain.StatusUnknown
+	}
+	return region.Status
 }
 
 // CalculateHealthCoverage evaluates duration-based uptime and evidence coverage.
