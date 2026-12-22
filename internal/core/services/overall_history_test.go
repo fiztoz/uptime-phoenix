@@ -293,8 +293,9 @@ func TestCoalesceOverallHealthIntervals_FullWindowEquivalence(t *testing.T) {
 func TestReconstructOverallHistoryNamesFailingRegions(t *testing.T) {
 	start := time.Date(2026, 12, 16, 12, 0, 0, 0, time.UTC)
 	at := func(minutes int) time.Time { return start.Add(time.Duration(minutes) * time.Minute) }
-	var assignments []domain.AssignmentInterval
-	for _, id := range []string{"tokyo", "asia", "paused", "stale"} {
+	probes := []string{"tokyo", "asia", "paused", "stale"}
+	assignments := make([]domain.AssignmentInterval, 0, len(probes))
+	for _, id := range probes {
 		assignments = append(assignments, domain.AssignmentInterval{ProbeID: id, Generation: 1, Policy: domain.HealthPolicyAnyDown, Revision: 1, From: start, Paused: id == "paused"})
 	}
 	observe := func(id int64, probe string, minute int, status domain.Status, message string) domain.RegionalObservation {
