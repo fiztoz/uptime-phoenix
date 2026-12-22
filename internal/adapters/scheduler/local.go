@@ -26,6 +26,7 @@ type LocalScheduler struct {
 	logger         *slog.Logger
 	stopCh         chan struct{}
 	lastCheck      sync.Map // monitorID int64 -> time.Time
+	cadence        checkCadence
 	pushArming     pushArming
 	proxyResolver  *proxyResolver
 	outboundTrust  services.OutboundTrustResolver
@@ -152,6 +153,7 @@ func (s *LocalScheduler) tick(ctx context.Context) {
 			continue
 		}
 		s.lastCheck.Store(check.Monitor.ID, now)
+		s.cadence.started(check.Monitor.ID)
 		s.startCheck(ctx, check)
 	}
 }
@@ -189,20 +191,10 @@ func checkConfigForMonitor(m *domain.Monitor) map[string]any {
 	return cfg
 }
 
-// shouldRun checks whether enough time has elapsed since the last check.
+// shouldRun checks whether the monitor's interval, retry interval or
+// rate-limit backoff has elapsed since the last check.
 func (s *LocalScheduler) shouldRun(m *domain.Monitor, now time.Time) bool {
-	if m.Interval <= 0 {
-		return false
-	}
-	interval := time.Duration(m.Interval) * time.Second
-
-	v, ok := s.lastCheck.Load(m.ID)
-	if !ok {
-		// Never checked — always run.
-		return true
-	}
-	lastTime := v.(time.Time)
-	return now.Sub(lastTime) >= interval
+	return s.cadence.due(m, &s.lastCheck, now)
 }
 
 // runCheck executes a single monitor check in a goroutine with panic recovery.
@@ -311,12 +303,15 @@ func (s *LocalScheduler) runCheck(ctx context.Context, check scheduledCheck) {
 	}
 
 	// Record the heartbeat on a fresh context — never reuse the check timeout context.
-	if recordErr := s.heartbeatSvc.Record(heartbeatRecordContext(), m, result); recordErr != nil {
+	status, recordErr := s.heartbeatSvc.RecordCheck(heartbeatRecordContext(), m, result)
+	if recordErr != nil {
 		s.logger.Error("scheduler: failed to record heartbeat",
 			"monitor_id", m.ID,
 			"error", recordErr,
 		)
+		return
 	}
+	s.cadence.recorded(m.ID, status, result.RateLimit, time.Now().UTC())
 }
 
 // monitorExecutionAllowed re-reads the current owner at the last shared

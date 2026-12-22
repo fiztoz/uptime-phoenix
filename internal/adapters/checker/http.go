@@ -535,6 +535,7 @@ func (HTTPChecker) Check(ctx context.Context, config map[string]any) (ports.Chec
 			LatencyMs: latencyMs,
 			Message:   message,
 			Metadata:  metadata,
+			RateLimit: httpRateLimit(status, resp, time.Now()),
 		}
 		if revealBody {
 			attachSavedResponseBody(config, status, bodyStr, &result)

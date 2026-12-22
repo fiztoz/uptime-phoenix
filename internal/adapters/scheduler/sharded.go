@@ -36,6 +36,7 @@ type ShardedScheduler struct {
 
 	stopCh     chan struct{}
 	lastCheck  sync.Map // monitorID int64 -> time.Time
+	cadence    checkCadence
 	pushArming pushArming
 	slots      *checkSlots
 
@@ -268,6 +269,7 @@ func (s *ShardedScheduler) tick(ctx context.Context) {
 		}
 		check.LeaseFence = fence
 		s.lastCheck.Store(check.Monitor.ID, now)
+		s.cadence.started(check.Monitor.ID)
 		s.startCheck(ctx, check)
 	}
 }
@@ -282,19 +284,10 @@ func (s *ShardedScheduler) startCheck(ctx context.Context, check scheduledCheck)
 	}()
 }
 
-// shouldRun checks whether enough time has elapsed since the last check.
+// shouldRun checks whether the monitor's interval, retry interval or
+// rate-limit backoff has elapsed since the last check.
 func (s *ShardedScheduler) shouldRun(m *domain.Monitor, now time.Time) bool {
-	if m.Interval <= 0 {
-		return false
-	}
-	interval := time.Duration(m.Interval) * time.Second
-
-	v, ok := s.lastCheck.Load(m.ID)
-	if !ok {
-		return true
-	}
-	lastTime := v.(time.Time)
-	return now.Sub(lastTime) >= interval
+	return s.cadence.due(m, &s.lastCheck, now)
 }
 
 // runCheck executes a single monitor check with panic recovery.
@@ -397,9 +390,12 @@ func (s *ShardedScheduler) runCheck(ctx context.Context, check scheduledCheck) {
 		}
 	}
 
-	if recordErr := s.heartbeatSvc.Record(heartbeatRecordContext(), m, result); recordErr != nil {
+	status, recordErr := s.heartbeatSvc.RecordCheck(heartbeatRecordContext(), m, result)
+	if recordErr != nil {
 		s.logger.Error("sharded scheduler: failed to record heartbeat",
 			"monitor_id", m.ID, "error", recordErr,
 		)
+		return
 	}
+	s.cadence.recorded(m.ID, status, result.RateLimit, time.Now().UTC())
 }

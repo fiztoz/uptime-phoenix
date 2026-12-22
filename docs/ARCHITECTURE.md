@@ -2434,6 +2434,24 @@ func (s *LocalScheduler) runCheck(ctx context.Context, m *domain.Monitor) {
 }
 ```
 
+### Check cadence
+
+`services.NextCheckDelay` decides the wait before the next check for the hub
+schedulers and the remote probe scheduler alike:
+
+- **PENDING** (a failure inside the retry window) waits `retry_interval` when it
+  is set, whether that is shorter or longer than `interval`. UP, DOWN and
+  MAINTENANCE wait `interval`. A retry counts from the end of the previous
+  check, so it never overlaps a slow one.
+- **Rate limits.** A failed HTTP check that gets a 429, or a 503 with
+  `Retry-After`, sets `CheckResult.RateLimit`. The next check then never comes
+  sooner than `interval`, even while PENDING. A longer `Retry-After` is honored
+  up to twice the longer of `interval` and `retry_interval`, which stays inside
+  the freshness window, so backing off never turns the monitor UNKNOWN. A
+  monitor that accepts the status code keeps its configured pace.
+- Push monitors have no active check: their deadline is evaluated every
+  `interval`.
+
 ### Sharded worker authority
 
 Migration `075_monitor_lease_epoch` adds a lease-instance epoch to `monitors`

@@ -140,6 +140,14 @@ func (s *HeartbeatService) SetMonitorNotificationRepo(repo ports.MonitorNotifica
 // It fetches the previous heartbeat before saving to detect status changes.
 // DownCount is incremented on DOWN status and reset to 0 on UP status.
 func (s *HeartbeatService) Record(ctx context.Context, monitor *domain.Monitor, result ports.CheckResult) error {
+	_, err := s.RecordCheck(ctx, monitor, result)
+	return err
+}
+
+// RecordCheck is Record for callers that also need the effective status, after
+// retry confirmation and maintenance. Schedulers use it to pace the next check.
+// The status is only meaningful when the error is nil.
+func (s *HeartbeatService) RecordCheck(ctx context.Context, monitor *domain.Monitor, result ports.CheckResult) (domain.Status, error) {
 	latency := clampLatencyMs(result.LatencyMs)
 	duration := clampLatencyMs(result.DurationMs)
 	if duration == 0 {
@@ -167,13 +175,13 @@ func (s *HeartbeatService) Record(ctx context.Context, monitor *domain.Monitor, 
 	}
 	hb, oldStatus, err := s.persistCheck(ctx, monitor, hb, result.Status, inMaintenance, result.LeaseFence)
 	if err != nil {
-		return err
+		return domain.StatusUnknown, err
 	}
 	generation, transitioned := hb.AssignmentGeneration, hb.Important
 
 	if s.projector != nil {
 		if err := s.projector.ProjectCurrent(ctx, monitor.ID, hb.Time); err != nil {
-			return fmt.Errorf("heartbeat service: project overall health: %w", err)
+			return domain.StatusUnknown, fmt.Errorf("heartbeat service: project overall health: %w", err)
 		}
 	}
 	var overall *domain.Status
@@ -205,7 +213,7 @@ func (s *HeartbeatService) Record(ctx context.Context, monitor *domain.Monitor, 
 		if factory, ok := repo.(ports.RegionalTLSInfoRepository); ok && generation > 0 {
 			scoped, err := factory.ForAssignment(domain.LocalProbeID, generation)
 			if err != nil {
-				return fmt.Errorf("bind local TLS state: %w", err)
+				return domain.StatusUnknown, fmt.Errorf("bind local TLS state: %w", err)
 			}
 			repo = scoped
 		}
@@ -277,7 +285,7 @@ func (s *HeartbeatService) Record(ctx context.Context, monitor *domain.Monitor, 
 		s.dispatcher.OnHeartbeat(ctx, monitor, hb, oldStatus)
 	}
 
-	return nil
+	return hb.Status, nil
 }
 
 // ListByMonitor returns heartbeats for a monitor within a time range.

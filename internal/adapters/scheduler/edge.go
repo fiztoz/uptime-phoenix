@@ -211,8 +211,8 @@ func (s *EdgeScheduler) execute(ctx context.Context, config *domain.EdgeResolved
 		var observation domain.RegionalObservation
 		observation, err = s.recorder.Record(recordCtx, config, assignment, result, time.Now().UTC())
 		cancel()
-		if err == nil && observation.Status == domain.StatusPending && m.RetryInterval > 0 {
-			interval = time.Duration(m.RetryInterval) * time.Second
+		if err == nil {
+			interval = services.NextCheckDelay(m, observation.Status, result.RateLimit)
 		}
 	} else if ctx.Err() != nil {
 		err = ctx.Err()
