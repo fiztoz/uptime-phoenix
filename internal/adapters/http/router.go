@@ -64,6 +64,10 @@ type RouterOptions struct {
 	// ProbeWatchdog reads and replaces per-probe offline-alert settings, the
 	// HTTP twin of `phoenix-probe-admin watchdog`. Nil answers a typed 501.
 	ProbeWatchdog *handlers.ProbeWatchdogHandlers
+	// ProbeAlertChannels reads and replaces each probe's own alert channel
+	// list, the HTTP twin of `phoenix-probe-admin alert-channels`. Nil answers
+	// a typed 501.
+	ProbeAlertChannels *handlers.ProbeAlertChannelHandlers
 	// ProbePreflights is optional asynchronous discovery, never installation.
 	// Nil keeps the authenticated routes registered with typed unavailability.
 	ProbePreflights *handlers.ProbePreflightHandlers
@@ -318,6 +322,12 @@ func NewRouter(
 		}
 		probeGroup.GET("/:probe_id/watchdog", watchdog.Get)
 		probeGroup.PUT("/:probe_id/watchdog", watchdog.Replace)
+		alertChannels := opts.ProbeAlertChannels
+		if alertChannels == nil {
+			alertChannels = handlers.NewProbeAlertChannelHandlers(nil, false)
+		}
+		probeGroup.GET("/:probe_id/alert-channels", alertChannels.Get)
+		probeGroup.PUT("/:probe_id/alert-channels", alertChannels.Replace)
 		e.GET("/api/probe-operations/:operation_id", admin.Operation,
 			middleware.SessionOrAPIKey(authSvc, apiKeyRepo, "write"), requireAdmin)
 

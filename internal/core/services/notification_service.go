@@ -20,12 +20,19 @@ type NotificationTagReader interface {
 	TagsForMonitor(ctx context.Context, monitorID int64) ([]MonitorTagDetail, error)
 }
 
+// ProbeAlertChannelReader names the probes whose own alert list contains a
+// notification. The hub's probe alert channel store satisfies it.
+type ProbeAlertChannelReader interface {
+	ListProbesByChannel(ctx context.Context, notificationID int64) ([]domain.ProbeAlertChannelUse, error)
+}
+
 // NotificationService handles notification CRUD and dispatching.
 type NotificationService struct {
 	repo             ports.NotificationRepository
 	templateRepo     ports.NotificationTemplateRepository
 	monitorNotifRepo ports.MonitorNotificationRepository
 	groupNotifRepo   ports.GroupNotificationRepository // optional: group (folder) alerting
+	probeChannels    ProbeAlertChannelReader           // optional: reverse lookup of probe lists
 	tagReader        NotificationTagReader             // optional: monitor template metadata
 	monitors         ports.MonitorRepository           // optional: name lookup for reverse assignment
 	groups           ports.MonitorGroupRepository      // optional: name lookup for reverse assignment
@@ -62,6 +69,12 @@ func (s *NotificationService) SetTemplateRepository(repo ports.NotificationTempl
 // Tag lookup remains best-effort so metadata failure never suppresses an alert.
 func (s *NotificationService) SetTagReader(reader NotificationTagReader) {
 	s.tagReader = reader
+}
+
+// SetProbeAlertChannelReader wires the probes that alert through their own list
+// into the reverse assignment view.
+func (s *NotificationService) SetProbeAlertChannelReader(reader ProbeAlertChannelReader) {
+	s.probeChannels = reader
 }
 
 // NewNotificationService creates a new NotificationService.
@@ -732,10 +745,12 @@ type NotificationGroupAssignment struct {
 }
 
 // NotificationAssignmentView lists the monitors and folders directly attached
-// to a notification. Inheritance is never expanded.
+// to a notification, and the probes whose own alert list contains it.
+// Inheritance is never expanded.
 type NotificationAssignmentView struct {
 	Monitors []NotificationMonitorAssignment
 	Groups   []NotificationGroupAssignment
+	Probes   []domain.ProbeAlertChannelUse
 }
 
 // ListAssignments returns every monitor and group directly attached to the
@@ -750,6 +765,15 @@ func (s *NotificationService) ListAssignments(ctx context.Context, notificationI
 	view := &NotificationAssignmentView{
 		Monitors: []NotificationMonitorAssignment{},
 		Groups:   []NotificationGroupAssignment{},
+		Probes:   []domain.ProbeAlertChannelUse{},
+	}
+
+	if s.probeChannels != nil {
+		probes, err := s.probeChannels.ListProbesByChannel(ctx, notificationID)
+		if err != nil {
+			return nil, fmt.Errorf("notification service: list probes by notification: %w", err)
+		}
+		view.Probes = append(view.Probes, probes...)
 	}
 
 	if s.monitorNotifRepo != nil {

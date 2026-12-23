@@ -132,10 +132,19 @@ type NotificationGroupAssignmentView struct {
 }
 
 // NotificationAssignmentsView is the wire shape of
-// GET /api/notifications/:id/assignments — only direct attachments.
+// GET /api/notifications/:id/assignments — only direct attachments. Probes are
+// the ones whose own alert list contains the notification. Probe
+// administration is admin-only, so other callers get an empty list.
 type NotificationAssignmentsView struct {
 	Monitors []NotificationMonitorAssignmentView `json:"monitors"`
 	Groups   []NotificationGroupAssignmentView   `json:"groups"`
+	Probes   []NotificationProbeAssignmentView   `json:"probes"`
+}
+
+// NotificationProbeAssignmentView names one probe that alerts this channel.
+type NotificationProbeAssignmentView struct {
+	ID   string `json:"id"`
+	Name string `json:"name"`
 }
 
 func toNotificationAssignmentsView(v *services.NotificationAssignmentView) NotificationAssignmentsView {
@@ -143,11 +152,16 @@ func toNotificationAssignmentsView(v *services.NotificationAssignmentView) Notif
 		return NotificationAssignmentsView{
 			Monitors: []NotificationMonitorAssignmentView{},
 			Groups:   []NotificationGroupAssignmentView{},
+			Probes:   []NotificationProbeAssignmentView{},
 		}
 	}
 	out := NotificationAssignmentsView{
 		Monitors: make([]NotificationMonitorAssignmentView, 0, len(v.Monitors)),
 		Groups:   make([]NotificationGroupAssignmentView, 0, len(v.Groups)),
+		Probes:   make([]NotificationProbeAssignmentView, 0, len(v.Probes)),
+	}
+	for _, p := range v.Probes {
+		out.Probes = append(out.Probes, NotificationProbeAssignmentView{ID: p.ProbeID, Name: p.Name})
 	}
 	for _, m := range v.Monitors {
 		out.Monitors = append(out.Monitors, NotificationMonitorAssignmentView{
@@ -425,6 +439,14 @@ func (h *NotificationHandlers) ListAssignments(c echo.Context) error {
 
 	out := toNotificationAssignmentsView(view)
 	if h.access != nil {
+		admin, aErr := h.access.IsAdmin(c.Request().Context(), userID)
+		if aErr != nil {
+			return mapNotifError(c, aErr)
+		}
+		if !admin {
+			out.Probes = []NotificationProbeAssignmentView{}
+		}
+
 		allMon, visMon, vErr := h.access.VisibleMonitorIDs(c.Request().Context(), userID)
 		if vErr != nil {
 			return mapNotifError(c, vErr)

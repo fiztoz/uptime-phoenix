@@ -27,7 +27,7 @@ import (
 	"github.com/fiztoz/uptime-phoenix/internal/core/services"
 )
 
-const probeAdminUsage = `Usage: phoenix-probe-admin <register|enroll|assign|prepare|watchdog|status|ack|command-status|rotate-credential|rotation-status|rotate-certificate|certificate-rotation-status|prepare-reset|activate-reset|reset-status|inspect-host|verify-artifact|verify-image> [options]
+const probeAdminUsage = `Usage: phoenix-probe-admin <register|enroll|assign|prepare|watchdog|alert-channels|status|ack|command-status|rotate-credential|rotation-status|rotate-certificate|certificate-rotation-status|prepare-reset|activate-reset|reset-status|inspect-host|verify-artifact|verify-image> [options]
 inspect-host --help: optional read-only SSH preflight, dispatched before hub environment/database loading.
 verify-artifact --help: offline pinned binary verification, also independent of hub environment/database.
 verify-image --help: offline digest-bound Docker image metadata, no registry/daemon or hub startup.
@@ -37,6 +37,7 @@ enroll --probe-id UUID --token-file PATH
 assign --monitor-id ID --expected-revision N --probes UUID[,local] [--bindings-file PATH]
 prepare --probe-id UUID --expected-revision N --file PATH
 watchdog --probe-id UUID --expected-revision N --enabled=true|false [--notifications ID,ID] [--lost-after-seconds 90] [--recover-after-seconds 30] [--resend-interval 0]
+alert-channels --probe-id UUID --expected-revision N --notifications ID,ID [--hide-target ID,ID]
 status --probe-id UUID
 ack --probe-id UUID --command-id UUID --source-alert-id UUID --assignment-generation N --actor NAME [--note-file PATH] [--ttl 24h]
 command-status --probe-id UUID --command-id UUID
@@ -55,6 +56,7 @@ Registration persists the recoverable protected runtime credential before enroll
 register reenrolls a restored identity: a disabled registration with the same key, name and location is re-enabled before its credential is prepared.
 Watchdog replaces saved settings; expected-revision is the settings revision reported by status, initially zero. Saving is not an applied-config receipt.
 --lost-after-seconds counts from the last healthy application-health frame, not disconnect. Frames arrive every 15s; idle evaluation is every 5s. Default 90s typically means 75-95s after a network cut, with later detection possible under load. Use a value comfortably above 20s.
+Alert-channels replaces the probe's own list for down, recovery, reminder, certificate and capacity alerts of every monitor on that probe that has a channel. --notifications is required; an empty value returns the probe to each monitor's channels. --hide-target omits the monitor target for those channels. expected-revision is the list revision reported by status, initially zero.
 ACK retries must reuse the command ID and all original options. Pending means remote alerts may continue until the probe confirms. ACK targets only the named incident, including after reassignment.
 Run compatible hub workers with PROBES_ENABLED=true after enrollment. Workers synchronize supported configurations and replay retained telemetry.
 Fleet UI remains a later milestone.
@@ -62,7 +64,7 @@ Bindings file is a JSON array of probe_id, binding_key and kind; omission preser
 `
 
 // probeAdminCommands are the RunProbeAdmin subcommands that use the hub config.
-var probeAdminCommands = []string{"register", "enroll", "assign", "prepare", "watchdog", "status", "ack", "command-status", "rotate-credential", "rotation-status", "rotate-certificate", "certificate-rotation-status", "prepare-reset", "activate-reset", "reset-status"}
+var probeAdminCommands = []string{"register", "enroll", "assign", "prepare", "watchdog", "alert-channels", "status", "ack", "command-status", "rotate-credential", "rotation-status", "rotate-certificate", "certificate-rotation-status", "prepare-reset", "activate-reset", "reset-status"}
 
 // ProbeAdminNeedsConfig reports whether RunProbeAdmin will use its Config for
 // args. Help, no arguments and unknown commands only print usage, so the caller
@@ -83,7 +85,7 @@ func RunProbeAdmin(ctx context.Context, cfg Config, args []string, out, stderr i
 		_, _ = io.WriteString(stderr, probeAdminUsage)
 		return 2
 	}
-	var probeID, streamID, key, name, location, endpoint, pin, tokenFile, documentFile, members, channelIDs string
+	var probeID, streamID, key, name, location, endpoint, pin, tokenFile, documentFile, members, channelIDs, hiddenTargetIDs string
 	var monitorID, revision int64
 	var bindingsFile string
 	var enabled bool
@@ -104,7 +106,8 @@ func RunProbeAdmin(ctx context.Context, cfg Config, args []string, out, stderr i
 	f.StringVar(&key, "key", "", "stable registration slug")
 	f.StringVar(&name, "name", "", "display name")
 	f.StringVar(&location, "location", "", "display location")
-	f.StringVar(&channelIDs, "notifications", "", "complete watchdog channel set")
+	f.StringVar(&channelIDs, "notifications", "", "complete watchdog or alert channel set")
+	f.StringVar(&hiddenTargetIDs, "hide-target", "", "alert channels that omit the monitor target")
 	f.BoolVar(&enabled, "enabled", false, "enable connection watchdog")
 	watchdogDefaults := domain.DefaultProbeWatchdogSettings() // shared with the settings API
 	f.Int64Var(&lostSeconds, "lost-after-seconds", int64(watchdogDefaults.LostAfterSeconds), "seconds since the last healthy application-health frame, not disconnect")
@@ -186,6 +189,7 @@ func RunProbeAdmin(ctx context.Context, cfg Config, args []string, out, stderr i
 		AppliedRevision     *probe.Decimal                     `json:"applied_revision,omitempty"`
 		SyncPending         *bool                              `json:"sync_pending,omitempty"`
 		Watchdog            *probeAdminWatchdogView            `json:"watchdog,omitempty"`
+		AlertChannels       *probeAdminAlertChannelsView       `json:"alert_channels,omitempty"`
 		Command             *probeAdminCommandView             `json:"command,omitempty"`
 		Rotation            *probeAdminRotationView            `json:"rotation,omitempty"`
 		CertificateRotation *probeAdminCertificateRotationView `json:"certificate_rotation,omitempty"`
@@ -355,6 +359,18 @@ func RunProbeAdmin(ctx context.Context, cfg Config, args []string, out, stderr i
 			return fail("Watchdog settings failed; check current settings revision, enabled registration and notification IDs")
 		}
 		result.State, result.Watchdog = "watchdog_saved", probeAdminWatchdog(saved)
+	case "alert-channels":
+		explicitChannels := false
+		f.Visit(func(option *flag.Flag) { explicitChannels = explicitChannels || option.Name == "notifications" })
+		channels, err := probeAdminAlertChannelList(channelIDs, hiddenTargetIDs)
+		if err != nil || !explicitChannels {
+			return fail("A complete alert channel list requires explicit --notifications with unique notification IDs; --hide-target may only name IDs from that list")
+		}
+		saved, err := repository.NewProbeAlertChannelStore(db).Replace(ctx, probeID, revision, channels)
+		if err != nil {
+			return fail("Alert channels failed; check current list revision, enabled registration and notification IDs")
+		}
+		result.State, result.AlertChannels = "alert_channels_saved", probeAdminAlertChannels(saved)
 	case "status":
 		c, err := connections.GetConnection(ctx, probeID)
 		if err != nil {
@@ -380,6 +396,11 @@ func RunProbeAdmin(ctx context.Context, cfg Config, args []string, out, stderr i
 			return fail("Watchdog settings are unavailable")
 		}
 		result.Watchdog = probeAdminWatchdog(settings)
+		channels, err := repository.NewProbeAlertChannelStore(db).Get(ctx, probeID)
+		if err != nil {
+			return fail("Alert channels are unavailable")
+		}
+		result.AlertChannels = probeAdminAlertChannels(channels)
 	}
 	if json.NewEncoder(out).Encode(result) != nil {
 		return fail("Result output failed")
@@ -464,16 +485,67 @@ func probeAdminWatchdogSettings(enabled bool, lost, recoverAfter, resend int64, 
 		return s, domain.ErrValidation
 	}
 	s = domain.ProbeWatchdogSettings{Enabled: enabled, LostAfterSeconds: int32(lost), RecoverAfterSeconds: int32(recoverAfter), ResendInterval: int32(resend), NotificationIDs: []int64{}}
-	if channels != "" {
-		for _, text := range strings.Split(channels, ",") {
-			id, err := strconv.ParseInt(text, 10, 64)
-			if err != nil || strconv.FormatInt(id, 10) != text {
-				return s, domain.ErrValidation
-			}
-			s.NotificationIDs = append(s.NotificationIDs, id)
+	ids, err := probeAdminNotificationIDs(channels)
+	if err != nil {
+		return s, err
+	}
+	s.NotificationIDs = ids
+	return s, domain.ValidateProbeWatchdogSettings(s)
+}
+
+// probeAdminNotificationIDs parses a comma-separated ID list. Empty means none.
+func probeAdminNotificationIDs(list string) ([]int64, error) {
+	ids := []int64{}
+	if list == "" {
+		return ids, nil
+	}
+	for text := range strings.SplitSeq(list, ",") {
+		id, err := strconv.ParseInt(text, 10, 64)
+		if err != nil || strconv.FormatInt(id, 10) != text {
+			return nil, domain.ErrValidation
+		}
+		ids = append(ids, id)
+	}
+	return ids, nil
+}
+
+type probeAdminAlertChannelView struct {
+	NotificationID int64 `json:"notification_id"`
+	IncludeTarget  bool  `json:"include_target"`
+}
+
+type probeAdminAlertChannelsView struct {
+	Revision probe.Decimal                `json:"revision"`
+	Channels []probeAdminAlertChannelView `json:"channels"`
+}
+
+func probeAdminAlertChannels(s domain.ProbeAlertChannels) *probeAdminAlertChannelsView {
+	view := &probeAdminAlertChannelsView{Revision: probe.Decimal(s.Revision), Channels: make([]probeAdminAlertChannelView, 0, len(s.Channels))}
+	for _, channel := range s.Channels {
+		view.Channels = append(view.Channels, probeAdminAlertChannelView(channel))
+	}
+	return view
+}
+
+func probeAdminAlertChannelList(notifications, hiddenTargets string) ([]domain.ProbeAlertChannel, error) {
+	ids, err := probeAdminNotificationIDs(notifications)
+	if err != nil {
+		return nil, err
+	}
+	hidden, err := probeAdminNotificationIDs(hiddenTargets)
+	if err != nil {
+		return nil, err
+	}
+	for _, id := range hidden {
+		if !slices.Contains(ids, id) {
+			return nil, domain.ErrValidation
 		}
 	}
-	return s, domain.ValidateProbeWatchdogSettings(s)
+	channels := make([]domain.ProbeAlertChannel, 0, len(ids))
+	for _, id := range ids {
+		channels = append(channels, domain.ProbeAlertChannel{NotificationID: id, IncludeTarget: !slices.Contains(hidden, id)})
+	}
+	return channels, domain.ValidateProbeAlertChannels(domain.ProbeAlertChannels{Channels: channels})
 }
 
 func readPrivateProbeInput(path string, limit int) ([]byte, error) {

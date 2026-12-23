@@ -2945,6 +2945,19 @@ keeps the V1 positive timing range with a lower suspect threshold only when a
 custom loss interval is 45 seconds or shorter. These prerequisites do not prove
 running watchdogs, provider delivery, commands or full partition recovery.
 
+### Alert channels for one probe
+
+Run `go test -race -count=1 ./internal/adapters/repository -run '^TestProbeAlertChannels'`
+with `TEST_MARIADB_DSN` naming a disposable local DB. Both engine branches must
+execute. `ProbeAlertsOwnListWithoutHub` publishes a real snapshot, applies it to an
+edge store, reopens that store with no hub connection, and requires down, reminder,
+certificate and recovery alerts to use only the probe's channels while an
+escalation step keeps its own. `NoListKeepsDocument` requires a byte-identical snapshot for a probe with
+no list. The others cover scope, channel deletion, concurrent CAS and restart,
+late rollback, bounds, and the migration round trip. The API contract runs the
+production router. `python3 -B scripts/m6_dual_engine_gate.py` requires every
+MariaDB leaf. These tests use the current edge code, not a released probe binary.
+
 ## M3 certificate source storage
 
 Run `go test -race -count=1 ./internal/adapters/auth ./internal/adapters/probe ./internal/adapters/repository/edge -run 'TestEdgeCertificate|TestEdgeCredentialRotation|TestRuntimeIdentity'`.

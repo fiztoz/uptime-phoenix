@@ -204,6 +204,7 @@ func Run(cfg Config) error {
 	// Folder alerting: without this the group attach/detach routes fail closed
 	// rather than 2xx-ing into the void, and no folder ever alerts.
 	notificationSvc.SetGroupNotificationRepo(repos.groupNotif)
+	notificationSvc.SetProbeAlertChannelReader(repo.NewProbeAlertChannelStore(db))
 	// Reverse-assignment UI (GET /api/notifications/:id/assignments) resolves
 	// monitor and folder names from these lookups.
 	notificationSvc.SetAssignmentLookups(repos.monitor, repos.monitorGroup)
@@ -935,6 +936,7 @@ func Run(cfg Config) error {
 		ProbeFleet:          handlers.NewProbeFleetHandlers(fleetSvc, cfg.ProbesEnabled),
 		ProbeAdmin:          handlers.NewProbeAdminHandlers(adminSvc, fleetSvc, cfg.ProbesEnabled),
 		ProbeWatchdog:       handlers.NewProbeWatchdogHandlers(repo.NewProbeWatchdogSettingsStore(db), cfg.ProbesEnabled),
+		ProbeAlertChannels:  handlers.NewProbeAlertChannelHandlers(repo.NewProbeAlertChannelStore(db), cfg.ProbesEnabled),
 		ProbePreflights:     handlers.NewProbePreflightHandlers(preflightOperations, cfg.ProbeSSHPreflightEnabled && cfg.Mode != "worker"),
 		ProbeInstalls:       handlers.NewProbeInstallHandlers(installOperations.service(), cfg.ProbeSSHInstallEnabled && cfg.Mode != "worker"),
 		ProbeActivations:    handlers.NewProbeActivationHandlers(installOperations.activationService(), cfg.ProbeSSHInstallEnabled && cfg.Mode != "worker"),
