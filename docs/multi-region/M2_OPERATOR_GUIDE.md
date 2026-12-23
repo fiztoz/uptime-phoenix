@@ -230,13 +230,27 @@ What the list does and does not cover:
 - `GET /api/notifications/:id/assignments` lists the probes that use a channel
   under `probes` for admins, so check it before you delete a channel.
 
-Older remote probes need no upgrade. Saving is not applying: the hub prepares a
-new configuration revision, and a disconnected probe keeps its previous channels
-until it reconnects. As with any configuration edit, an alert that is still
-waiting to be sent or retried under the previous revision may be superseded, so
-avoid changing the list during an incident. The web interface,
-configuration-as-code and backup export do not carry this list yet. Record it
-before you restore a hub from an export.
+Older remote probes need no upgrade.
+
+Saving is not applying. The hub looks for saved changes about every 15 seconds,
+then the probe reconnects briefly to take the new configuration. Until it has
+applied that, its alerts still go to the previous channels, so the first alert
+right after a save or a clear can reach the old channel. A disconnected probe
+keeps its previous channels until it reconnects.
+
+To confirm a change, note `applied_revision` from
+`phoenix-probe-admin status --probe-id UUID` before you save, then wait until it
+is higher. Do not rely on `sync_pending` alone: it compares the last prepared
+configuration with the applied one, so it can read `false` until the hub has
+prepared the change. A save that does not change what the probe sends, for
+example when none of its monitors has a channel, creates no new revision.
+
+As with any configuration edit, an alert that is still waiting to be sent or
+retried under the previous revision may be superseded, so avoid changing the list
+during an incident.
+
+The web interface, configuration-as-code and backup export do not carry this list
+yet. Record it before you restore a hub from an export.
 
 ## Connection-watchdog settings
 
