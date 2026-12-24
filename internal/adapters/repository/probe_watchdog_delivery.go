@@ -37,7 +37,7 @@ func (s *ProbeWatchdogStore) AuthorizeWatchdogDelivery(ctx context.Context, a do
 			return err
 		}
 		if active.HubID != config.HubID || active.Revision != config.Revision || active.SHA256 != config.SHA256 {
-			return nil
+			return ports.ErrStaleLocalState
 		}
 		incident, err := lockDeliveryIncident(ctx, tx, sourceID)
 		if err != nil {
@@ -59,7 +59,7 @@ func (s *ProbeWatchdogStore) AuthorizeWatchdogDelivery(ctx context.Context, a do
 			return ports.ErrConflict
 		}
 		inc := incidentFromModel(incident)
-		if item.ConfigRevision != config.Revision || item.NotificationVersion != config.Revision || !domain.ProbeWatchdogDeliveryEligible(item, &inc) {
+		if item.ConfigRevision != item.NotificationVersion || item.NotificationVersion > config.Revision || !domain.ProbeWatchdogDeliveryEligible(item, &inc) {
 			return nil
 		}
 		now, err := replayDatabaseTime(ctx, tx)

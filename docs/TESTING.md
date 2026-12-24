@@ -252,6 +252,22 @@ restore, damaged retained ciphertext, decoder refusal and final DB authorization
 These local regressions do not establish remote-edge compatibility or
 aggregate-delivery runtime acceptance.
 
+Remote probes have their own regressions for alerts that wait across a settings
+change:
+
+```sh
+go test -race -count=1 ./internal/core/services -run 'AcrossConfigChange|EdgeDelivery(UnchangedRevision|HistoryFailure|ConfigApplied|AlertKind|Escalation)|EdgeConfigServiceLoadFrom'
+go test -race -count=1 ./internal/adapters/repository/edge -run '^TestEdge(WaitingAlert|WatchdogSendAuthorization|MetadataCleanupKeepsConfigHistory)'
+
+# Destructive repository fixtures: use ONLY an owned disposable MariaDB database.
+go test -race -count=1 ./internal/adapters/repository -run '^(TestHubWatchdogAlertAcrossConfigChange|TestProbeAlertChannelsContract)$'
+```
+
+The edge cases run real snapshot decoding, encryption, activation, the SQLite outbox
+and a restart; only the check result and provider are controlled. The repository tests
+need both engines, and `WaitingAlertAfterListChange` publishes each change of a probe's
+own channel list from the hub. None of them runs a released probe binary.
+
 ### API key last use
 
 ```sh

@@ -14,6 +14,8 @@ import (
 	"github.com/fiztoz/uptime-phoenix/internal/core/ports"
 )
 
+var _ ports.EdgeConfigHistoryRepository = (*Store)(nil)
+
 type configRow struct {
 	bun.BaseModel    `bun:"table:edge_config,alias:c"`
 	Revision         int64 `bun:",pk"`
@@ -119,6 +121,18 @@ func (s *Store) ReadActiveConfig(ctx context.Context) (domain.EdgeActiveConfig, 
 		return domain.EdgeActiveConfig{}, storageError(ctx, err)
 	}
 	return result, nil
+}
+
+// ReadConfigFrom returns the oldest retained configuration at or after revision.
+func (s *Store) ReadConfigFrom(ctx context.Context, revision int64) (domain.ProtectedProbeConfig, error) {
+	if revision < 1 {
+		return domain.ProtectedProbeConfig{}, domain.ErrValidation
+	}
+	var row configRow
+	if err := s.db.NewSelect().Model(&row).Where("c.revision >= ?", revision).OrderExpr("c.revision ASC").Limit(1).Scan(ctx); err != nil {
+		return domain.ProtectedProbeConfig{}, storageError(ctx, err)
+	}
+	return row.active(nil).Snapshot, nil
 }
 
 func readActiveConfig(ctx context.Context, db bun.IDB) (domain.EdgeActiveConfig, error) {

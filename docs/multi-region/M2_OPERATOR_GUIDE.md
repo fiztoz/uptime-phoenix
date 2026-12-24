@@ -254,9 +254,12 @@ configuration with the applied one, so it can read `false` until the hub has
 prepared the change. A save that does not change what the probe sends, for
 example when none of its monitors has a channel, creates no new revision.
 
-As with any configuration edit, an alert that is still waiting to be sent or
-retried under the previous revision may be superseded, so avoid changing the list
-during an incident.
+An alert that is already waiting to be sent or retried follows the new list as
+soon as the probe has applied it. It still goes to a channel that stays on the
+list. It is dropped for a channel you removed, and a channel you added gets only
+later alerts. So do not remove a channel during an incident if its alert may still
+be waiting. This needs an upgraded probe: an older one drops all its waiting
+alerts when any of its settings change.
 
 Configuration-as-code and backup export do not carry this list yet. Record it
 before you restore a hub from an export.

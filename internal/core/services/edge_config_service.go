@@ -19,6 +19,11 @@ type EdgeConfigService struct {
 	preparations ports.EdgeDeliveryPreparationRepository
 }
 
+var (
+	_ ports.EdgeConfigReader        = (*EdgeConfigService)(nil)
+	_ ports.EdgeConfigHistoryReader = (*EdgeConfigService)(nil)
+)
+
 // NewEdgeConfigService wires storage, bounded decoding and an explicitly loaded key.
 func NewEdgeConfigService(identity ports.EdgeIdentityRepository, store ports.EdgeConfigRepository, decoder ports.EdgeConfigDecoder, protector ports.ProbeConfigProtector) *EdgeConfigService {
 	return &EdgeConfigService{identity: identity, store: store, decoder: decoder, protector: protector}
@@ -109,10 +114,41 @@ func (s *EdgeConfigService) Load(ctx context.Context) (*domain.EdgeResolvedConfi
 	return s.decodeActive(ctx, active)
 }
 
+// LoadFrom authenticates the oldest retained configuration at or after revision.
+// It is evidence of earlier settings for queued alerts, never executed settings.
+func (s *EdgeConfigService) LoadFrom(ctx context.Context, revision int64) (*domain.EdgeResolvedConfig, error) {
+	history, ok := s.store.(ports.EdgeConfigHistoryRepository)
+	if !ok {
+		return nil, ports.ErrNotFound
+	}
+	snapshot, err := history.ReadConfigFrom(ctx, revision)
+	if err != nil {
+		return nil, err
+	}
+	resolved, err := s.decodeSnapshot(ctx, snapshot)
+	if err != nil {
+		if ctx.Err() != nil {
+			return nil, ctx.Err()
+		}
+		return nil, domain.ErrValidation // Decoder diagnostics may contain secrets.
+	}
+	return resolved, nil
+}
+
 // decodeActive validates one captured snapshot/fact tuple. A second storage read
 // would authenticate different facts during concurrent activation or repair.
 func (s *EdgeConfigService) decodeActive(ctx context.Context, active domain.EdgeActiveConfig) (*domain.EdgeResolvedConfig, error) {
-	p := active.Snapshot
+	resolved, err := s.decodeSnapshot(ctx, active.Snapshot)
+	if err != nil {
+		return nil, err
+	}
+	if err := validateEdgeRegionalApplications(resolved, active.RegionalDeliveryApplications); err != nil {
+		return nil, err
+	}
+	return resolved, nil
+}
+
+func (s *EdgeConfigService) decodeSnapshot(ctx context.Context, p domain.ProtectedProbeConfig) (*domain.EdgeResolvedConfig, error) {
 	if subtle.ConstantTimeCompare([]byte(p.KeyConfirmation), []byte(s.protector.KeyHash(p.HubID))) != 1 {
 		return nil, domain.ErrValidation
 	}
@@ -127,9 +163,6 @@ func (s *EdgeConfigService) decodeActive(ctx context.Context, active domain.Edge
 	}
 	if resolved == nil || !domain.SameProbeConfigMetadata(resolved.Metadata, p.ProbeConfigMetadata) {
 		return nil, domain.ErrValidation
-	}
-	if err := validateEdgeRegionalApplications(resolved, active.RegionalDeliveryApplications); err != nil {
-		return nil, err
 	}
 	return resolved, nil
 }
