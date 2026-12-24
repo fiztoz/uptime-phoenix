@@ -328,6 +328,17 @@ REQUIRED |= {
 # revision and no-receipt contract on real MariaDB through the production router.
 REQUIRED |= {"TestProbeWatchdogSettingsAPIContract/mariadb"}
 
+# A probe's own alert channel list must route, fall back and keep its revision
+# fence on real MariaDB, through the store and the production router.
+REQUIRED |= {
+    f"TestProbeAlertChannelsContract/mariadb/{case}"
+    for case in (
+        "ProbeAlertsOwnListWithoutHub", "SnapshotScope", "NoListKeepsDocument",
+        "DeletedChannelFallsBack", "ConcurrentCASAndRestart",
+        "LateRollbackAndBounds", "MigrationRoundTrip",
+    )
+} | {"TestProbeAlertChannelsAPIContract/mariadb"}
+
 
 # The aggregate paging gate (#119) must refuse, with no partial writes, on
 # real MariaDB through the production router and stores.

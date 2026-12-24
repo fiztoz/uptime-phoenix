@@ -1054,6 +1054,30 @@ func containsID(ids []int64, want int64) bool {
 	return false
 }
 
+type probeAlertUseFake struct{}
+
+func (probeAlertUseFake) ListProbesByChannel(context.Context, int64) ([]domain.ProbeAlertChannelUse, error) {
+	return []domain.ProbeAlertChannelUse{{ProbeID: "p1", Name: "Singapore"}}, nil
+}
+
+// Deleting a channel also takes it off a probe's own list, so an admin must see
+// that use. Probe administration is admin-only, so nobody else does.
+func TestNotificationHandlers_ListAssignments_ProbesForAdminsOnly(t *testing.T) {
+	h := newNotifHTTPHarness(t)
+	h.svc.SetProbeAlertChannelReader(probeAlertUseFake{})
+	id := h.createNotif(t, h.tokenA, "probe-list")
+	path := "/api/notifications/" + floatToIntStr(float64(id)) + "/assignments"
+	for _, tc := range []struct{ name, token, want string }{
+		{"admin", h.tokenA, `"probes":[{"id":"p1","name":"Singapore"}]`},
+		{"notification manager", h.tokenB, `"probes":[]`},
+	} {
+		rec := h.do(t, http.MethodGet, path, tc.token, nil)
+		if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), tc.want) {
+			t.Errorf("%s: %d %s; want %s", tc.name, rec.Code, rec.Body.String(), tc.want)
+		}
+	}
+}
+
 // TestNotificationHandlers_ListAssignments_EffectAndRBAC asserts reverse
 // assignment listing reflects attach/detach (AGENTS rule 7) and never leaks
 // monitors or folders the caller cannot view.

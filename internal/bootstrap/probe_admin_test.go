@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -44,6 +45,21 @@ func TestProbeAdminWatchdogSettingsRejectTruncationAndAmbiguity(t *testing.T) {
 	s, err := probeAdminWatchdogSettings(true, 90, 30, 5, "2,1")
 	if err != nil || !s.Enabled || s.ResendInterval != 5 || len(s.NotificationIDs) != 2 {
 		t.Fatal("valid complete settings rejected", err)
+	}
+}
+
+func TestProbeAdminAlertChannelList(t *testing.T) {
+	got, err := probeAdminAlertChannelList("12,7", "7")
+	if want := []domain.ProbeAlertChannel{{NotificationID: 12, IncludeTarget: true}, {NotificationID: 7}}; err != nil || !slices.Equal(got, want) {
+		t.Fatalf("list = %+v %v; want %+v", got, err, want)
+	}
+	if got, err := probeAdminAlertChannelList("", ""); err != nil || len(got) != 0 {
+		t.Fatalf("explicit clear = %+v %v", got, err)
+	}
+	for _, bad := range [][2]string{{"1,1", ""}, {"01", ""}, {"1,", ""}, {"-1", ""}, {"0", ""}, {"1", "2"}, {"", "1"}, {"1", "x"}} {
+		if _, err := probeAdminAlertChannelList(bad[0], bad[1]); !errors.Is(err, domain.ErrValidation) {
+			t.Errorf("--notifications %q --hide-target %q accepted: %v", bad[0], bad[1], err)
+		}
 	}
 }
 
