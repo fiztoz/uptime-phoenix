@@ -39,6 +39,11 @@ at the bottom.
 
 ### Fixed
 
+- Saving a change on a remote probe no longer drops its alerts that are waiting to
+  be sent or retried. They were dropped after any edit, even to another monitor. An
+  alert is now dropped only if its own channel or template was edited, disabled or
+  removed, or if the alert no longer applies. The hub's own alerts about a probe's
+  connection follow the same rule. Probes need an upgrade to get this fix.
 - Status history for monitors with remote probes names the regions that were
   down and why, instead of showing a dash, and shows readable text instead of
   codes such as `unconfirmed_checks` (#381).

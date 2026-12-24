@@ -213,8 +213,23 @@ transaction and still checks current claims, generation, monitor activity, chann
 links, incident lifecycle and source gates. It sends only current authenticated
 settings and does not rewrite the intent's original identity. The encoder/comparer
 and configuration protector are explicit adapter dependencies; without them,
-cross-revision work remains ineligible. This compatibility path is local-only;
-it does not change the remote edge channel-version protocol.
+cross-revision work remains ineligible.
+
+A remote probe applies the same rule to its own queued alerts, and so does the hub
+to its alerts about a probe's connection. The probe walks the snapshots it retained
+since the alert was queued; the hub walks the ones the probe confirmed applying, so a
+revision that was only prepared does not count. Each must hold the same active channel
+and template, ignoring revisions and display names. The current graph still decides
+whether the monitor, link or escalation step, assignment generation, maintenance state
+and incident allow a send, and supplies the settings used. It also has to keep that kind of alert turned
+on: a certificate incident stays open after certificate alerts are turned off, and a
+capacity incident closes only at the next check. A snapshot that is missing or cannot be
+authenticated proves nothing, so the alert is superseded; a failed storage read leaves
+it queued. If a configuration is applied between that check and the final
+authorization, storage reports a stale graph and the alert is evaluated again instead
+of being retired. The probe keeps every later snapshot while an older alert is
+unfinished. The outcome still carries the original channel version, so the wire format
+and hub replay checks do not change.
 
 V1 availability beats and notification intents are separate queues. Provider unavailability cannot block recording checks or telemetry replication. After a process crash following provider acceptance but before local acknowledgement, a duplicate external notification is possible unless that provider supports a usable idempotency key. Do not claim exactly-once external delivery.
 

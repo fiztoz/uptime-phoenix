@@ -31,6 +31,7 @@ func TestProbeAlertChannelsContract(t *testing.T) {
 		t.Run(engine, func(t *testing.T) {
 			for name, test := range map[string]func(*testing.T, probeRegistryFixture){
 				"ProbeAlertsOwnListWithoutHub": testAlertChannelsOffline,
+				"WaitingAlertAfterListChange":  testAlertChannelsWaitingAlert,
 				"SnapshotScope":                testAlertChannelsSnapshot,
 				"NoListKeepsDocument":          testAlertChannelsNoList,
 				"DeletedChannelFallsBack":      testAlertChannelsDeletion,
@@ -95,6 +96,42 @@ func (s *channelSender) Send(_ context.Context, config map[string]any, alert dom
 	return nil
 }
 
+// newEnrolledProbe creates probe storage that trusts this hub and returns a
+// function that opens it. Only one handle can be open at a time.
+func newEnrolledProbe(t *testing.T, at time.Time) func() *edge.Store {
+	t.Helper()
+	ctx, dir := t.Context(), t.TempDir()
+	if err := os.Chmod(dir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	identity := domain.EdgeIdentity{ProbeID: probeRegistryID1, StreamID: uuid.NewString(), Fingerprint: strings.Repeat("a", 64)}
+	open := func() *edge.Store {
+		t.Helper()
+		store, err := edge.Open(ctx, dir, identity, edge.WithTelemetryEncoder(probe.EdgeTelemetryEncoder{}))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return store
+	}
+	store := open()
+	enrollment := services.NewEdgeEnrollmentService(store)
+	token, err := enrollment.Issue(ctx, at)
+	if err != nil {
+		t.Fatal(err)
+	}
+	runtimeToken := "phx_probe_" + base64.RawURLEncoding.EncodeToString(bytes.Repeat([]byte{1}, 32))
+	if err := enrollment.Accept(ctx, token, runtimeToken, domain.EdgeEnrollment{HubID: probeRegistryID2, ProbeID: probeRegistryID1, EnrollmentID: uuid.NewString(), CredentialVersion: 1}, at); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.AcceptConnectionGeneration(ctx, probeRegistryID2, 1); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.Close(); err != nil {
+		t.Fatal(err)
+	}
+	return open
+}
+
 // The document the hub publishes is all an edge needs: after a cold restart and
 // with no hub, the probe's down, reminder, certificate and recovery alerts use
 // its own list, while escalation keeps the policy's channels.
@@ -118,35 +155,11 @@ func testAlertChannelsOffline(t *testing.T, f probeRegistryFixture) {
 	document, _ := publishedDocument(t, f, syncer, protector, probeRegistryID1, at)
 	defer clear(document)
 
-	dir := t.TempDir()
-	if err := os.Chmod(dir, 0700); err != nil {
-		t.Fatal(err)
-	}
-	identity := domain.EdgeIdentity{ProbeID: probeRegistryID1, StreamID: uuid.NewString(), Fingerprint: strings.Repeat("a", 64)}
-	open := func() *edge.Store {
-		t.Helper()
-		store, err := edge.Open(ctx, dir, identity, edge.WithTelemetryEncoder(probe.EdgeTelemetryEncoder{}))
-		if err != nil {
-			t.Fatal(err)
-		}
-		return store
-	}
+	open := newEnrolledProbe(t, at)
 	configs := func(store *edge.Store) *services.EdgeConfigService {
 		return services.NewEdgeConfigService(store, store, probe.NewEdgeConfigDecoder(checker.Get, notifier.Get), protector)
 	}
 	store := open()
-	enrollment := services.NewEdgeEnrollmentService(store)
-	token, err := enrollment.Issue(ctx, at)
-	if err != nil {
-		t.Fatal(err)
-	}
-	runtimeToken := "phx_probe_" + base64.RawURLEncoding.EncodeToString(bytes.Repeat([]byte{1}, 32))
-	if err := enrollment.Accept(ctx, token, runtimeToken, domain.EdgeEnrollment{HubID: probeRegistryID2, ProbeID: probeRegistryID1, EnrollmentID: uuid.NewString(), CredentialVersion: 1}, at); err != nil {
-		t.Fatal(err)
-	}
-	if err := store.AcceptConnectionGeneration(ctx, probeRegistryID2, 1); err != nil {
-		t.Fatal(err)
-	}
 	if _, err := configs(store).Apply(ctx, document, 1, at); err != nil {
 		t.Fatal(err)
 	}
@@ -191,6 +204,77 @@ func testAlertChannelsOffline(t *testing.T, f probeRegistryFixture) {
 	expect("recovery with an expiring certificate", ports.CheckResult{Status: domain.StatusUp, Metadata: map[string]string{
 		"tls_not_after": notAfter.Format(time.RFC3339Nano), "tls_days_remaining": "5", "tls_issuer": "Phoenix Test CA",
 	}}, at.Add(4*time.Minute), "backup", "backup", "team without target", "team without target")
+}
+
+// An alert that is still waiting follows the list the probe has when it sends:
+// a channel that stays is alerted with its current target setting, a removed one
+// is not, and an added one gets only the alerts raised after it was added.
+func testAlertChannelsWaitingAlert(t *testing.T, f probeRegistryFixture) {
+	syncer, protector, monitor, own := remoteSyncFixture(t, f)
+	ctx := t.Context()
+	at := time.Now().UTC().Add(-10 * time.Minute)
+	if _, err := f.db.ExecContext(ctx, "UPDATE monitors SET max_retries = 0, resend_interval = 1 WHERE id = ?", monitor); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.db.ExecContext(ctx, "UPDATE notifications SET type = 'webhook', config = ? WHERE id = ?", repository.JSONField{"url": "https://example.test/own"}, own); err != nil {
+		t.Fatal(err)
+	}
+	stays, removed, added := webhookChannel(t, f, "stays"), webhookChannel(t, f, "removed"), webhookChannel(t, f, "added")
+	lists := repository.NewProbeAlertChannelStore(f.db)
+	store := newEnrolledProbe(t, at)()
+	t.Cleanup(func() { _ = store.Close() })
+	saved := services.NewEdgeConfigService(store, store, probe.NewEdgeConfigDecoder(checker.Get, notifier.Get), protector)
+	revision := int64(0)
+	save := func(channels ...domain.ProbeAlertChannel) *domain.EdgeResolvedConfig {
+		t.Helper()
+		list, err := lists.Replace(ctx, probeRegistryID1, revision, channels)
+		if err != nil {
+			t.Fatal(err)
+		}
+		revision = list.Revision
+		document, _ := publishedDocument(t, f, syncer, protector, probeRegistryID1, at)
+		defer clear(document)
+		config, err := saved.Apply(ctx, document, 1, at)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return config
+	}
+	recorder := services.NewEdgeRecordingService(store, store, nil)
+	down := func(config *domain.EdgeResolvedConfig, when time.Time) {
+		t.Helper()
+		if _, err := recorder.Record(ctx, config, config.Assignments[0], ports.CheckResult{Status: domain.StatusDown, Message: "controlled failure"}, when); err != nil {
+			t.Fatal(err)
+		}
+	}
+	sender := &channelSender{}
+	delivery := services.NewEdgeDeliveryService(store, saved, store, nil, func(kind string) (ports.NotificationSender, bool) { return sender, kind == "webhook" })
+	expect := func(what string, want ...string) {
+		t.Helper()
+		sender.sent = nil
+		for worked := true; worked; {
+			var err error
+			if worked, err = delivery.ProcessNext(ctx, probeRegistryID1); err != nil {
+				t.Fatalf("%s: %v", what, err)
+			}
+		}
+		slices.Sort(sender.sent)
+		if !slices.Equal(sender.sent, want) {
+			t.Fatalf("%s alerted %q; want %q", what, sender.sent, want)
+		}
+	}
+
+	down(save(domain.ProbeAlertChannel{NotificationID: stays, IncludeTarget: true}, domain.ProbeAlertChannel{NotificationID: removed}), at)
+	changed := save(domain.ProbeAlertChannel{NotificationID: stays}, domain.ProbeAlertChannel{NotificationID: added})
+	expect("alert waiting while the list changed", "stays without target")
+	down(changed, at.Add(2*time.Minute))
+	expect("reminder on the new list", "added without target", "stays without target")
+
+	down(changed, at.Add(4*time.Minute))
+	cleared := save()
+	expect("alert waiting while the list was cleared")
+	down(cleared, at.Add(6*time.Minute))
+	expect("reminder on the monitor's own channels", "own without target")
 }
 
 // jsonPaths collects every object key path, ignoring array positions.

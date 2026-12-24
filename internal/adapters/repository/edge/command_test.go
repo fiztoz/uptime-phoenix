@@ -488,8 +488,17 @@ func TestEdgeRegionalDeliveryAuthority(t *testing.T) {
 			got, err := s.AuthorizeEdgeDelivery(t.Context(), claim, config.Snapshot.ProbeConfigMetadata, 10*time.Second)
 			switch scenario {
 			case "replaced config":
-				if err != nil || got != nil {
+				// The graph is stale, not the alert: the caller evaluates it again
+				// and the same claim is authorized under the current graph.
+				if !errors.Is(err, ports.ErrStaleLocalState) || got != nil {
 					t.Fatal("obsolete config authorized", err)
+				}
+				current, err := s.ReadActiveConfig(t.Context())
+				if err != nil {
+					t.Fatal(err)
+				}
+				if got, err := s.AuthorizeEdgeDelivery(t.Context(), claim, current.Snapshot.ProbeConfigMetadata, 10*time.Second); err != nil || got == nil || got.NotificationVersion != items[0].NotificationVersion {
+					t.Fatal("replaced config retired a queued alert", err)
 				}
 			case "acked recovery after next outage":
 				if err != nil || got == nil || got.CheckStatus != domain.StatusUp {

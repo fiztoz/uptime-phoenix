@@ -28,7 +28,7 @@ func (s *Store) AuthorizeWatchdogDelivery(ctx context.Context, a domain.ProbeWat
 			return err
 		}
 		if !domain.SameProbeConfigMetadata(active.Snapshot.ProbeConfigMetadata, config) {
-			return nil
+			return ports.ErrStaleLocalState
 		}
 		var row edgeDeliveryRow
 		if err := tx.NewSelect().Model(&row).Where("delivery_id=?", claim.DeliveryID).Scan(ctx); err != nil {
@@ -42,7 +42,7 @@ func (s *Store) AuthorizeWatchdogDelivery(ctx context.Context, a domain.ProbeWat
 		if err := tx.NewSelect().Model(&incident).Where("source_alert_id=?", item.SourceAlertID).Scan(ctx); err != nil {
 			return err
 		}
-		if item.ConfigRevision != config.Revision || item.NotificationVersion != config.Revision || !domain.ProbeWatchdogDeliveryEligible(item, incident.incident(i.ProbeID)) {
+		if item.ConfigRevision != item.NotificationVersion || item.NotificationVersion > config.Revision || !domain.ProbeWatchdogDeliveryEligible(item, incident.incident(i.ProbeID)) {
 			return nil
 		}
 		// The DB owns expiry; source wall time and peer-reported clock are not authority.

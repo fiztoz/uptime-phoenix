@@ -51,6 +51,21 @@ type EdgeConfigReader interface {
 	Load(ctx context.Context) (*domain.EdgeResolvedConfig, error)
 }
 
+// EdgeConfigHistoryRepository reads configurations retained after a newer one was
+// applied. ReadConfigFrom returns the oldest retained one at or after revision,
+// or ErrNotFound. Its bytes are not authenticated.
+type EdgeConfigHistoryRepository interface {
+	ReadConfigFrom(ctx context.Context, revision int64) (domain.ProtectedProbeConfig, error)
+}
+
+// EdgeConfigHistoryReader authenticates retained configurations. LoadFrom returns
+// the oldest one at or after revision that the probe applied, ErrNotFound when
+// there is none, and ErrValidation when it cannot be authenticated or decoded.
+// The result is evidence of past settings and never authorizes a send.
+type EdgeConfigHistoryReader interface {
+	LoadFrom(ctx context.Context, revision int64) (*domain.EdgeResolvedConfig, error)
+}
+
 // EdgeCheckRepository atomically allocates sequence numbers and records state,
 // telemetry, incident transitions and provider intents without provider I/O.
 type EdgeCheckRepository interface {

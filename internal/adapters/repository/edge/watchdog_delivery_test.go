@@ -39,7 +39,7 @@ func TestEdgeWatchdogSendAuthorization(t *testing.T) {
 	}
 	old := meta
 	old.Revision++
-	if got, err := s.AuthorizeWatchdogDelivery(ctx, a, claim, old, 10*time.Second); err != nil || got != nil {
+	if got, err := s.AuthorizeWatchdogDelivery(ctx, a, claim, old, 10*time.Second); !errors.Is(err, ports.ErrStaleLocalState) || got != nil {
 		t.Fatal("config change authorized stale I/O", err)
 	}
 	if _, err := s.db.ExecContext(ctx, "UPDATE edge_delivery_outbox SET lease_until=? WHERE delivery_id=?", time.Now().UTC().Add(5*time.Second).UnixMicro(), claim.DeliveryID); err != nil {
@@ -81,5 +81,35 @@ func TestEdgeWatchdogSendAuthorization(t *testing.T) {
 	claim = domain.DeliveryClaim{ProbeID: item.ProbeID, DeliveryID: item.DeliveryID, Attempt: item.Attempt, LeaseToken: item.LeaseToken}
 	if got, err := s.AuthorizeWatchdogDelivery(ctx, a, claim, meta, 10*time.Second); err != nil || got == nil || got.CheckStatus != domain.StatusUp {
 		t.Fatal("ACK suppressed recovery", err)
+	}
+}
+
+// A later configuration alone does not make a queued connection alert obsolete.
+// The service compares its channel; storage fences the exact current graph.
+func TestEdgeWatchdogSendAuthorizationAfterConfigChange(t *testing.T) {
+	s, _, a := watchdogFixture(t)
+	ctx := t.Context()
+	if _, err := s.CommitWatchdog(ctx, a, watchdogOpening()); err != nil {
+		t.Fatal(err)
+	}
+	a.HealthGeneration = 0
+	before, err := s.ReadActiveConfig(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	next := protectedConfig(t, 2)
+	if err := s.ActivateConfig(ctx, next); err != nil {
+		t.Fatal(err)
+	}
+	items, err := s.ClaimDeliveries(ctx, a.ProbeID, time.Now().UTC(), time.Minute, 1)
+	if err != nil || len(items) != 1 {
+		t.Fatal("claim", err)
+	}
+	claim := domain.DeliveryClaim{ProbeID: items[0].ProbeID, DeliveryID: items[0].DeliveryID, Attempt: items[0].Attempt, LeaseToken: items[0].LeaseToken}
+	if got, err := s.AuthorizeWatchdogDelivery(ctx, a, claim, before.Snapshot.ProbeConfigMetadata, 10*time.Second); !errors.Is(err, ports.ErrStaleLocalState) || got != nil {
+		t.Fatal("replaced graph authorized I/O", err)
+	}
+	if got, err := s.AuthorizeWatchdogDelivery(ctx, a, claim, next.Snapshot.ProbeConfigMetadata, 10*time.Second); err != nil || got == nil || got.NotificationVersion != 1 || got.ConfigRevision != 1 {
+		t.Fatal("config change retired queued watchdog alert", err)
 	}
 }

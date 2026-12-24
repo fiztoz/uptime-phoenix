@@ -119,6 +119,10 @@ func (s *EdgeDeliveryService) process(ctx context.Context, item domain.QueuedDel
 	if item.EventKind == domain.DeliveryEventProbeConnection && s.watchdog != nil {
 		return s.watchdog.Process(ctx, item)
 	}
+	return retryMovedDeliveryConfig(func() error { return s.deliver(ctx, item) })
+}
+
+func (s *EdgeDeliveryService) deliver(ctx context.Context, item domain.QueuedDelivery) error {
 	claim := domain.DeliveryClaim{DeliveryID: item.DeliveryID, ProbeID: item.ProbeID, Attempt: item.Attempt, LeaseToken: item.LeaseToken}
 	finish := func(status, code string, retry time.Time) error {
 		if err := s.outbox.FinishDelivery(ctx, claim, domain.DeliveryResult{Status: status, ErrorCode: code, At: s.now().UTC(), RetryAt: retry}); err != nil {
@@ -143,7 +147,7 @@ func (s *EdgeDeliveryService) process(ctx context.Context, item domain.QueuedDel
 		}
 	}
 	channel, exists := config.Channels[item.NotificationID]
-	if assignment == nil || !exists || channel.Notification == nil || !channel.Notification.Active || channel.Version != item.NotificationVersion {
+	if assignment == nil || !exists || channel.Notification == nil || !channel.Notification.Active || !alertKindEnabled(assignment.Monitor, item) {
 		return finish(domain.DeliveryStatusSuperseded, "", time.Time{})
 	}
 	linked, includeTarget := false, false
@@ -175,6 +179,14 @@ func (s *EdgeDeliveryService) process(ctx context.Context, item domain.QueuedDel
 	if item.CheckStatus == domain.StatusDown && (evidence.Incident == nil || evidence.Incident.SourceAlertID != item.SourceAlertID || evidence.Incident.Status != domain.AlertStatusFiring) {
 		return finish(domain.DeliveryStatusSuperseded, "", time.Time{})
 	}
+	// Last, because it may have to read retained configurations.
+	unchanged, err := deliveryChannelUnchanged(ctx, s.configs, config, item.NotificationID, item.NotificationVersion)
+	if err != nil {
+		return err
+	}
+	if !unchanged {
+		return finish(domain.DeliveryStatusSuperseded, "", time.Time{})
+	}
 	provider, ok := s.sender(channel.Notification.Type)
 	if !ok || provider == nil {
 		return finish(domain.DeliveryStatusFailed, domain.ErrCodeUnknownSenderType, time.Time{})
@@ -184,6 +196,9 @@ func (s *EdgeDeliveryService) process(ctx context.Context, item domain.QueuedDel
 	sendCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()
 	stored, err := s.outbox.AuthorizeEdgeDelivery(sendCtx, claim, config.Metadata, 10*time.Second)
+	if errors.Is(err, ports.ErrStaleLocalState) {
+		return errDeliveryConfigMoved
+	}
 	if err != nil {
 		return err
 	}
@@ -241,6 +256,24 @@ func (s *EdgeDeliveryService) logOutcome(ctx context.Context, item domain.Queued
 		attrs = append(attrs, slog.String("error_code", code))
 	}
 	s.logger.LogAttrs(ctx, level, "regional alert delivery finished", attrs...)
+}
+
+// alertKindEnabled reports whether the monitor still asks for this kind of
+// alert. The incident cannot answer that: turning off certificate alerts leaves
+// a certificate incident open, and turning off a capacity check closes its
+// incident only at the next check.
+func alertKindEnabled(m *domain.Monitor, item domain.QueuedDelivery) bool {
+	switch item.EventKind {
+	case domain.DeliveryEventCertificateExpiry:
+		return m.CertExpiryNotify
+	case domain.DeliveryEventCapacityCondition:
+		// Work without its snapshot is not judged here, so it still fails loudly.
+		// Configuration-as-code keeps old settings when it changes a monitor's
+		// type, so the setting alone does not mean that the check still runs.
+		return item.Condition == nil || m.Type == "database" && ConditionKindEnabled(m.Config, item.Condition.Kind)
+	default:
+		return true
+	}
 }
 
 func escalationStepAuthorized(config *domain.EdgeResolvedConfig, assignment *domain.EdgeResolvedAssignment, item domain.QueuedDelivery) bool {

@@ -10,6 +10,8 @@ import (
 // EdgeDeliveryRepository adds atomic source/config/attempt authorization to the
 // outbox. A nil authorized item means the intent was superseded. ACK committed
 // before authorization suppresses DOWN; already authorized I/O may complete.
+// ErrStaleLocalState means another configuration was applied since the caller
+// read its graph: the caller must evaluate the intent again, not retire it.
 type EdgeDeliveryRepository interface {
 	DeliveryOutboxRepository
 	AuthorizeEdgeDelivery(context.Context, domain.DeliveryClaim, domain.ProbeConfigMetadata, time.Duration) (*domain.QueuedDelivery, error)
