@@ -256,7 +256,7 @@ Remote probes have their own regressions for alerts that wait across a settings
 change:
 
 ```sh
-go test -race -count=1 ./internal/core/services -run 'AcrossConfigChange|EdgeDelivery(UnchangedRevision|HistoryFailure|ConfigApplied|AlertKind)|EdgeConfigServiceLoadFrom'
+go test -race -count=1 ./internal/core/services -run 'AcrossConfigChange|EdgeDelivery(UnchangedRevision|HistoryFailure|ConfigApplied|AlertKind|Escalation)|EdgeConfigServiceLoadFrom'
 go test -race -count=1 ./internal/adapters/repository/edge -run '^TestEdge(WaitingAlert|WatchdogSendAuthorization|MetadataCleanupKeepsConfigHistory)'
 
 # Destructive repository fixtures: use ONLY an owned disposable MariaDB database.

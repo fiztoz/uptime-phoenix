@@ -268,7 +268,9 @@ func alertKindEnabled(m *domain.Monitor, item domain.QueuedDelivery) bool {
 		return m.CertExpiryNotify
 	case domain.DeliveryEventCapacityCondition:
 		// Work without its snapshot is not judged here, so it still fails loudly.
-		return item.Condition == nil || ConditionKindEnabled(m.Config, item.Condition.Kind)
+		// Configuration-as-code keeps old settings when it changes a monitor's
+		// type, so the setting alone does not mean that the check still runs.
+		return item.Condition == nil || m.Type == "database" && ConditionKindEnabled(m.Config, item.Condition.Kind)
 	default:
 		return true
 	}

@@ -195,6 +195,10 @@ func capacityItem(item *domain.QueuedDelivery) {
 	item.Condition = &domain.EdgeConditionAlertContent{Kind: domain.MonitorConditionStorage, State: domain.ConditionStateWarning, PreviousState: domain.ConditionStateOK, Message: "storage is nearly full", ObservedAt: item.StartedAt}
 }
 
+func capacityMonitor(kind, setting string, enabled bool) func(*domain.Monitor) {
+	return func(m *domain.Monitor) { m.Type, m.Config = kind, map[string]any{setting: enabled} }
+}
+
 // Certificate and capacity alerts have their own switch on the monitor, and
 // neither incident closes at the moment that switch is turned off.
 func TestEdgeDeliveryAlertKindTurnedOff(t *testing.T) {
@@ -207,14 +211,62 @@ func TestEdgeDeliveryAlertKindTurnedOff(t *testing.T) {
 	}{
 		{"certificate alerts on", certificateItem(expiry), func(m *domain.Monitor) { m.CertExpiryNotify = true }, true},
 		{"certificate alerts off", certificateItem(expiry), func(*domain.Monitor) {}, false},
-		{"capacity check on", capacityItem, func(m *domain.Monitor) { m.Config = map[string]any{"check_storage": true} }, true},
-		{"capacity check off", capacityItem, func(m *domain.Monitor) { m.Config = map[string]any{"check_storage": false} }, false},
-		{"only the other capacity check on", capacityItem, func(m *domain.Monitor) { m.Config = map[string]any{"check_session_pool": true} }, false},
+		{"capacity check on", capacityItem, capacityMonitor("database", "check_storage", true), true},
+		{"capacity check off", capacityItem, capacityMonitor("database", "check_storage", false), false},
+		{"only the other capacity check on", capacityItem, capacityMonitor("database", "check_session_pool", true), false},
+		{"no longer a database monitor", capacityItem, capacityMonitor("http", "check_storage", true), false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			f, _, svc := deliveryChangeFixture(t)
 			tc.item(&f.item)
 			f.apply(4, func(c *domain.EdgeResolvedConfig) { tc.config(c.Assignments[0].Monitor) })
+			if _, err := svc.ProcessNext(t.Context(), "probe"); err != nil {
+				t.Fatal(err)
+			}
+			wantSends, wantStatus := 0, domain.DeliveryStatusSuperseded
+			if tc.sent {
+				wantSends, wantStatus = 1, domain.DeliveryStatusSent
+			}
+			if len(f.sent) != wantSends || f.result.Status != wantStatus || f.finished != 1 {
+				t.Fatalf("sends=%d outcome=%q finished=%d; want %d %q once", len(f.sent), f.result.Status, f.finished, wantSends, wantStatus)
+			}
+		})
+	}
+}
+
+// An escalation step names its own channel, so the monitor's channel list says
+// nothing about it. Only the policy the monitor uses now can still allow it.
+func TestEdgeDeliveryEscalationPolicyChanged(t *testing.T) {
+	const policyID, stepChannel = int64(30), int64(9)
+	for _, tc := range []struct {
+		name string
+		edit func(*domain.EdgeResolvedConfig)
+		sent bool
+	}{
+		{"other settings edited", func(c *domain.EdgeResolvedConfig) { c.Assignments[1].Monitor.Description = "edited" }, true},
+		{"later step edited", func(c *domain.EdgeResolvedConfig) { c.Policies[policyID].Steps[1].WaitMinutes = 60 }, true},
+		{"policy turned off", func(c *domain.EdgeResolvedConfig) { c.Policies[policyID].Enabled = false }, false},
+		{"policy taken off the monitor", func(c *domain.EdgeResolvedConfig) { c.Assignments[0].EscalationPolicyID = nil }, false},
+		{"policy replaced on the monitor", func(c *domain.EdgeResolvedConfig) {
+			other := *c.Policies[policyID]
+			other.ID = 31
+			c.Policies[other.ID], c.Assignments[0].EscalationPolicyID = &other, &other.ID
+		}, false},
+		{"step removed", func(c *domain.EdgeResolvedConfig) { c.Policies[policyID].Steps = c.Policies[policyID].Steps[1:] }, false},
+		{"channel taken off the step", func(c *domain.EdgeResolvedConfig) { c.Policies[policyID].Steps[0].NotificationIDs = []int64{7} }, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f, _, svc := deliveryChangeFixture(t)
+			f.item.NotificationID, f.item.EscalationPolicyID, f.item.EscalationStep = stepChannel, policyID, 1
+			f.apply(4, func(c *domain.EdgeResolvedConfig) {
+				id := policyID
+				c.Assignments[0].EscalationPolicyID = &id
+				c.Policies = map[int64]*domain.EscalationPolicy{policyID: {ID: policyID, Enabled: true, Steps: []domain.EscalationStep{
+					{StepOrder: 1, WaitMinutes: 5, NotificationIDs: []int64{stepChannel}},
+					{StepOrder: 2, WaitMinutes: 5, NotificationIDs: []int64{7, stepChannel}},
+				}}}
+				tc.edit(c)
+			})
 			if _, err := svc.ProcessNext(t.Context(), "probe"); err != nil {
 				t.Fatal(err)
 			}

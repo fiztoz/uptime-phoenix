@@ -220,8 +220,8 @@ to its alerts about a probe's connection. The probe walks the snapshots it retai
 since the alert was queued; the hub walks the ones the probe confirmed applying, so a
 revision that was only prepared does not count. Each must hold the same active channel
 and template, ignoring revisions and display names. The current graph still decides
-whether the monitor, link, assignment generation, maintenance state and incident allow
-a send, and supplies the settings used. It also has to keep that kind of alert turned
+whether the monitor, link or escalation step, assignment generation, maintenance state
+and incident allow a send, and supplies the settings used. It also has to keep that kind of alert turned
 on: a certificate incident stays open after certificate alerts are turned off, and a
 capacity incident closes only at the next check. A snapshot that is missing or cannot be
 authenticated proves nothing, so the alert is superseded; a failed storage read leaves
