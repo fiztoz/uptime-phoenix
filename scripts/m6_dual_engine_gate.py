@@ -333,7 +333,8 @@ REQUIRED |= {"TestProbeWatchdogSettingsAPIContract/mariadb"}
 REQUIRED |= {
     f"TestProbeAlertChannelsContract/mariadb/{case}"
     for case in (
-        "ProbeAlertsOwnListWithoutHub", "SnapshotScope", "NoListKeepsDocument",
+        "ProbeAlertsOwnListWithoutHub", "WaitingAlertAfterListChange",
+        "SnapshotScope", "NoListKeepsDocument",
         "DeletedChannelFallsBack", "ConcurrentCASAndRestart",
         "LateRollbackAndBounds", "MigrationRoundTrip",
     )
