@@ -131,11 +131,16 @@ func (h *queuedAlertHarness) apply(edit func(*probe.ConfigSnapshot)) *domain.Edg
 
 func (h *queuedAlertHarness) record(config *domain.EdgeResolvedConfig, status domain.Status) {
 	h.t.Helper()
+	h.recordResult(config, ports.CheckResult{Status: status, Message: "controlled result"}, time.Now().UTC())
+}
+
+func (h *queuedAlertHarness) recordResult(config *domain.EdgeResolvedConfig, result ports.CheckResult, at time.Time) {
+	h.t.Helper()
 	for _, a := range config.Assignments {
 		if a.Monitor.ID != queuedAlertMonitor {
 			continue
 		}
-		if _, err := services.NewEdgeRecordingService(h.store, h.store, nil).Record(h.t.Context(), config, a, ports.CheckResult{Status: status, Message: "controlled result"}, time.Now().UTC()); err != nil {
+		if _, err := services.NewEdgeRecordingService(h.store, h.store, nil).Record(h.t.Context(), config, a, result, at); err != nil {
 			h.t.Fatalf("record: %v", err)
 		}
 		return
@@ -269,6 +274,67 @@ func TestEdgeWaitingAlertAcrossConfigChange(t *testing.T) {
 				t.Fatalf("finished alert sent again: %d sends", len(h.sender.alerts))
 			}
 		})
+	}
+}
+
+// TestEdgeWaitingAlertKindTurnedOff covers the two alert kinds with their own
+// switch on the monitor. Turning the switch off has to stop an alert that is
+// still waiting: certificate incidents stay open without it, and a capacity
+// incident is only closed by the next check.
+func TestEdgeWaitingAlertKindTurnedOff(t *testing.T) {
+	expiry := time.Now().UTC().Add(5 * 24 * time.Hour).Truncate(time.Second)
+	monitor := func(s *probe.ConfigSnapshot) *probe.ConfigMonitor { return &s.Assignments[0].Monitor }
+	storage := func(enabled bool) json.RawMessage {
+		return json.RawMessage(fmt.Sprintf(`{"engine":"postgres","connection_string":"postgres://db.example.test/app","check_storage":%t}`, enabled))
+	}
+	for _, kind := range []struct {
+		name    string
+		on, off func(*probe.ConfigSnapshot)
+		checks  []ports.CheckResult
+	}{
+		{"certificate",
+			func(s *probe.ConfigSnapshot) { monitor(s).CertExpiryNotify = true },
+			func(s *probe.ConfigSnapshot) { monitor(s).CertExpiryNotify = false },
+			[]ports.CheckResult{certResult(5, expiry)}},
+		{"capacity",
+			func(s *probe.ConfigSnapshot) {
+				monitor(s).Type, monitor(s).Config, monitor(s).AcceptedStatusCodes = "database", storage(true), []string{}
+				s.Assignments[0].RequiredCapabilities = []string{"checker.database.v1"}
+			},
+			func(s *probe.ConfigSnapshot) { monitor(s).Config = storage(false) },
+			[]ports.CheckResult{capacityResult(domain.ConditionStateWarning, 84), capacityResult(domain.ConditionStateWarning, 85)}},
+	} {
+		for _, tc := range []struct {
+			name string
+			edit func(*probe.ConfigSnapshot)
+			sent bool
+		}{
+			{"unrelated edit", nil, true},
+			{"turned off", kind.off, false},
+		} {
+			t.Run(kind.name+" "+tc.name, func(t *testing.T) {
+				h := newQueuedAlertHarness(t)
+				config := h.apply(kind.on)
+				for n, check := range kind.checks {
+					h.recordResult(config, check, time.Now().UTC().Add(time.Duration(n)*time.Second))
+				}
+				h.sender.failOnce = true
+				h.deliver(h.configs)
+				if got := h.row(domain.StatusUp); got.Status != domain.DeliveryStatusRetrying || len(h.sender.alerts) != 0 {
+					t.Fatalf("alert is not waiting to retry: %+v sends=%d", got, len(h.sender.alerts))
+				}
+				h.apply(tc.edit)
+				h.restart()
+				h.deliver(h.configs)
+				want, sends := domain.DeliveryStatusSuperseded, 0
+				if tc.sent {
+					want, sends = domain.DeliveryStatusSent, 1
+				}
+				if got := h.row(domain.StatusUp); got.Status != want || len(h.sender.alerts) != sends {
+					t.Fatalf("outcome %+v sends=%d; want %s sends=%d", got, len(h.sender.alerts), want, sends)
+				}
+			})
+		}
 	}
 }
 

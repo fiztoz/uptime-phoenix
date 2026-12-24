@@ -147,7 +147,7 @@ func (s *EdgeDeliveryService) deliver(ctx context.Context, item domain.QueuedDel
 		}
 	}
 	channel, exists := config.Channels[item.NotificationID]
-	if assignment == nil || !exists || channel.Notification == nil || !channel.Notification.Active {
+	if assignment == nil || !exists || channel.Notification == nil || !channel.Notification.Active || !alertKindEnabled(assignment.Monitor, item) {
 		return finish(domain.DeliveryStatusSuperseded, "", time.Time{})
 	}
 	linked, includeTarget := false, false
@@ -256,6 +256,22 @@ func (s *EdgeDeliveryService) logOutcome(ctx context.Context, item domain.Queued
 		attrs = append(attrs, slog.String("error_code", code))
 	}
 	s.logger.LogAttrs(ctx, level, "regional alert delivery finished", attrs...)
+}
+
+// alertKindEnabled reports whether the monitor still asks for this kind of
+// alert. The incident cannot answer that: turning off certificate alerts leaves
+// a certificate incident open, and turning off a capacity check closes its
+// incident only at the next check.
+func alertKindEnabled(m *domain.Monitor, item domain.QueuedDelivery) bool {
+	switch item.EventKind {
+	case domain.DeliveryEventCertificateExpiry:
+		return m.CertExpiryNotify
+	case domain.DeliveryEventCapacityCondition:
+		// Work without its snapshot is not judged here, so it still fails loudly.
+		return item.Condition == nil || ConditionKindEnabled(m.Config, item.Condition.Kind)
+	default:
+		return true
+	}
 }
 
 func escalationStepAuthorized(config *domain.EdgeResolvedConfig, assignment *domain.EdgeResolvedAssignment, item domain.QueuedDelivery) bool {

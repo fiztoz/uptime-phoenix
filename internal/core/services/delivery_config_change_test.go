@@ -183,6 +183,52 @@ func TestEdgeDeliveryAcrossConfigChange(t *testing.T) {
 	}
 }
 
+func certificateItem(notAfter time.Time) func(*domain.QueuedDelivery) {
+	return func(item *domain.QueuedDelivery) {
+		item.EventKind, item.CheckStatus = domain.DeliveryEventCertificateExpiry, domain.StatusUp
+		item.Certificate = &domain.EdgeCertAlertContent{NotAfter: notAfter, Message: "certificate expires soon", DaysRemaining: 5, Threshold: 7}
+	}
+}
+
+func capacityItem(item *domain.QueuedDelivery) {
+	item.EventKind, item.CheckStatus = domain.DeliveryEventCapacityCondition, domain.StatusUp
+	item.Condition = &domain.EdgeConditionAlertContent{Kind: domain.MonitorConditionStorage, State: domain.ConditionStateWarning, PreviousState: domain.ConditionStateOK, Message: "storage is nearly full", ObservedAt: item.StartedAt}
+}
+
+// Certificate and capacity alerts have their own switch on the monitor, and
+// neither incident closes at the moment that switch is turned off.
+func TestEdgeDeliveryAlertKindTurnedOff(t *testing.T) {
+	expiry := time.Now().UTC().Add(5 * 24 * time.Hour)
+	for _, tc := range []struct {
+		name   string
+		item   func(*domain.QueuedDelivery)
+		config func(*domain.Monitor)
+		sent   bool
+	}{
+		{"certificate alerts on", certificateItem(expiry), func(m *domain.Monitor) { m.CertExpiryNotify = true }, true},
+		{"certificate alerts off", certificateItem(expiry), func(*domain.Monitor) {}, false},
+		{"capacity check on", capacityItem, func(m *domain.Monitor) { m.Config = map[string]any{"check_storage": true} }, true},
+		{"capacity check off", capacityItem, func(m *domain.Monitor) { m.Config = map[string]any{"check_storage": false} }, false},
+		{"only the other capacity check on", capacityItem, func(m *domain.Monitor) { m.Config = map[string]any{"check_session_pool": true} }, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f, _, svc := deliveryChangeFixture(t)
+			tc.item(&f.item)
+			f.apply(4, func(c *domain.EdgeResolvedConfig) { tc.config(c.Assignments[0].Monitor) })
+			if _, err := svc.ProcessNext(t.Context(), "probe"); err != nil {
+				t.Fatal(err)
+			}
+			wantSends, wantStatus := 0, domain.DeliveryStatusSuperseded
+			if tc.sent {
+				wantSends, wantStatus = 1, domain.DeliveryStatusSent
+			}
+			if len(f.sent) != wantSends || f.result.Status != wantStatus || f.finished != 1 {
+				t.Fatalf("sends=%d outcome=%q finished=%d; want %d %q once", len(f.sent), f.result.Status, f.finished, wantSends, wantStatus)
+			}
+		})
+	}
+}
+
 func TestEdgeDeliveryUnchangedRevisionReadsNoHistory(t *testing.T) {
 	f, _, svc := deliveryChangeFixture(t)
 	if _, err := svc.ProcessNext(t.Context(), "probe"); err != nil || len(f.sent) != 1 || f.reads != 0 {

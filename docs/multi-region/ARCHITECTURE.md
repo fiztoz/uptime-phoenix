@@ -221,7 +221,9 @@ since the alert was queued; the hub walks the ones the probe confirmed applying,
 revision that was only prepared does not count. Each must hold the same active channel
 and template, ignoring revisions and display names. The current graph still decides
 whether the monitor, link, assignment generation, maintenance state and incident allow
-a send, and supplies the settings used. A snapshot that is missing or cannot be
+a send, and supplies the settings used. It also has to keep that kind of alert turned
+on: a certificate incident stays open after certificate alerts are turned off, and a
+capacity incident closes only at the next check. A snapshot that is missing or cannot be
 authenticated proves nothing, so the alert is superseded; a failed storage read leaves
 it queued. If a configuration is applied between that check and the final
 authorization, storage reports a stale graph and the alert is evaluated again instead
