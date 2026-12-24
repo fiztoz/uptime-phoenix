@@ -260,6 +260,56 @@ test("a probe paused during a save locks the list and keeps the choice", async (
   );
 });
 
+test("a save refused for a pause that is already over says so", async ({
+  page,
+}) => {
+  await loginViaUI(page);
+  const headers = { Authorization: `Bearer ${await authToken(page)}` };
+  const name = uniqueName("Ops");
+  await createChannel(page, headers, name);
+  const probeId = await createProbe(
+    page,
+    headers,
+    uniqueName("Resumed alert region"),
+  );
+  // The probe was paused when the save arrived, but reloading it finds it
+  // running again, so the paused note cannot explain the refusal.
+  let refuse = true;
+  await page.route("**/alert-channels", (route) =>
+    refuse && route.request().method() === "PUT"
+      ? route.fulfill({
+          status: 409,
+          json: { error: "the probe is disabled", code: "probe_disabled" },
+        })
+      : route.continue(),
+  );
+  await page.goto(`${BASE_URL}/probes/${probeId}`);
+  const section = page.getByRole("region", {
+    name: "Alert channels",
+    exact: true,
+  });
+  const tick = section.getByRole("checkbox", { name, exact: true });
+  const save = section.getByRole("button", {
+    name: "Save alert channels",
+    exact: true,
+  });
+
+  await tick.check();
+  await save.click();
+  await expect(section.getByRole("alert")).toContainText(
+    "Could not save the alert channels.",
+  );
+  await expect(tick).toBeChecked();
+  expect((await savedList(page, headers, probeId)).channels).toEqual([]);
+
+  refuse = false;
+  await save.click();
+  await expect(section.getByTestId("probe-alert-channels-state")).toContainText(
+    "A list is saved.",
+  );
+  await expect(section.getByRole("alert")).toHaveCount(0);
+});
+
 test("the Local probe and a user who is not an admin get no channel list", async ({
   page,
 }) => {

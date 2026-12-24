@@ -74,7 +74,7 @@ export function sameAlertChannels(
 
 /**
  * True when a non-empty list holds only disabled channels. The probe does not
- * fall back to the monitors' channels then, so its monitor alerts go nowhere.
+ * fall back to the monitors' channels then, so the list alerts nobody.
  */
 export function alertChannelsAllDisabled(
   draft: ProbeAlertChannel[],

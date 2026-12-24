@@ -119,8 +119,11 @@
       saved = true;
     } catch (error) {
       const refused = alertChannelsProblem(error);
-      if (refused === "paused") await onPaused();
-      else problem = refused;
+      if (refused === "paused") {
+        await onPaused();
+        // The page shows no pause if the reload failed or the probe runs again.
+        if (enabled) problem = "other";
+      } else problem = refused;
     } finally {
       saving = false;
       onSaving(false);

@@ -229,7 +229,7 @@ What the list does and does not cover:
 
 - It covers the first notification, reminders, recovery, certificate and
   capacity alerts for monitors on that probe, with the hub up or down.
-- A monitor with no channels of its own stays silent on the probe.
+- The list adds no alerts to a monitor with no channels of its own.
 - Escalation steps still use the channels in the escalation policy.
 - Checks that run on the hub, folder alerts, aggregate alerts and
   lost-connection alerts keep their own channels.
