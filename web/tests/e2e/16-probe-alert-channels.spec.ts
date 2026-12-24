@@ -104,7 +104,9 @@ test("admin sets, keeps through a conflict, and clears a probe's own alert chann
   await expect(save).toBeDisabled();
 
   // Only disabled channels would silence the probe, so the page says so.
-  await expect(section).toContainText("Webhook · Disabled");
+  await expect(tick(mutedName)).toHaveAccessibleDescription(
+    "Webhook · Disabled",
+  );
   await tick(mutedName).check();
   await expect(section).toContainText("Every ticked channel is disabled.");
   await tick(mutedName).uncheck();
@@ -186,6 +188,76 @@ test("admin sets, keeps through a conflict, and clears a probe's own alert chann
       () => document.documentElement.scrollWidth <= window.innerWidth,
     ),
   ).toBe(true);
+});
+
+test("a probe paused during a save locks the list and keeps the choice", async ({
+  page,
+}) => {
+  await loginViaUI(page);
+  const headers = { Authorization: `Bearer ${await authToken(page)}` };
+  const name = uniqueName("Ops");
+  await createChannel(page, headers, name);
+  const probeId = await createProbe(
+    page,
+    headers,
+    uniqueName("Paused alert region"),
+  );
+  // Without live events, only the refused save can tell the page.
+  await page.routeWebSocket(/\/ws(\?|$)/, () => {});
+  await page.goto(`${BASE_URL}/probes/${probeId}`);
+  const section = page.getByRole("region", {
+    name: "Alert channels",
+    exact: true,
+  });
+  const tick = section.getByRole("checkbox", { name, exact: true });
+  const save = section.getByRole("button", {
+    name: "Save alert channels",
+    exact: true,
+  });
+  const refresh = page.getByRole("button", { name: "Refresh", exact: true });
+  const paused = section.getByText("This probe is paused.");
+
+  // Another admin pauses the probe while this save is on its way.
+  let release = () => {};
+  const held = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  await page.route("**/alert-channels", async (route) => {
+    if (route.request().method() === "PUT") await held;
+    await route.continue();
+  });
+  await tick.check();
+  await save.click();
+  // A refresh now would load the list from before this save.
+  await expect(refresh).toBeDisabled();
+  const probe = await created<{
+    name: string;
+    location: string;
+    revision: string;
+  }>(await page.request.get(`${API_BASE}/api/probes/${probeId}`, { headers }));
+  await created(
+    await page.request.patch(`${API_BASE}/api/probes/${probeId}`, {
+      headers,
+      data: {
+        name: probe.name,
+        location: probe.location,
+        enabled: false,
+        revision: probe.revision,
+      },
+    }),
+  );
+  release();
+
+  await expect(refresh).toBeEnabled();
+  await expect(paused).toHaveCount(1);
+  await expect(tick).toBeDisabled();
+  await expect(tick).toBeChecked();
+  await page.getByRole("button", { name: "Resume probe", exact: true }).click();
+  await expect(paused).toHaveCount(0);
+  await save.click();
+  await expect(section.getByTestId("probe-alert-channels-state")).toContainText(
+    "A list is saved.",
+  );
 });
 
 test("the Local probe and a user who is not an admin get no channel list", async ({

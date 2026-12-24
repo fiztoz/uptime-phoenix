@@ -29,7 +29,19 @@
   import LoadErrorNotice from "#lib/components/LoadErrorNotice.svelte";
   import * as m from "#lib/paraglide/messages.js";
 
-  let { probeId, enabled }: { probeId: string; enabled: boolean } = $props();
+  let {
+    probeId,
+    enabled,
+    onSaving,
+    onPaused,
+  }: {
+    probeId: string;
+    enabled: boolean;
+    /** Reports the start and end of a save. */
+    onSaving: (saving: boolean) => void;
+    /** A save was refused because the probe is paused: reload its state. */
+    onPaused: () => Promise<void>;
+  } = $props();
 
   let channels = $state<Notification[]>([]);
   let baseline = $state<ProbeAlertChannelsView | null>(null);
@@ -38,7 +50,8 @@
   let loadFailed = $state(false);
   let saving = $state(false);
   let saved = $state(false);
-  let problem = $state<AlertChannelsProblem | null>(null);
+  // Whether the probe is paused is the page's to say, through `enabled`.
+  let problem = $state<Exclude<AlertChannelsProblem, "paused"> | null>(null);
 
   const buttonClass =
     "rounded-lg border border-border px-4 py-2 text-sm hover:bg-accent disabled:opacity-60";
@@ -56,8 +69,6 @@
         return m.probes_alerts_conflict();
       case "missing":
         return m.probes_alerts_missing();
-      case "paused":
-        return m.probes_alerts_paused();
       case "other":
         return m.probes_alerts_save_failed();
       default:
@@ -95,6 +106,7 @@
     event.preventDefault();
     if (!baseline || !changed || locked) return;
     saving = true;
+    onSaving(true);
     saved = false;
     problem = null;
     try {
@@ -106,9 +118,12 @@
       draft = baseline.channels;
       saved = true;
     } catch (error) {
-      problem = alertChannelsProblem(error);
+      const refused = alertChannelsProblem(error);
+      if (refused === "paused") await onPaused();
+      else problem = refused;
     } finally {
       saving = false;
+      onSaving(false);
     }
   }
 
@@ -143,7 +158,9 @@
         : m.probes_alerts_off()}
     </p>
     {#if !enabled}
-      <p class="text-sm text-warning">{m.probes_alerts_paused()}</p>
+      <p role="status" class="text-sm text-warning">
+        {m.probes_alerts_paused()}
+      </p>
     {/if}
     {#if rows.length === 0}
       <p class="text-sm text-muted-foreground">
@@ -169,6 +186,9 @@
                   type="checkbox"
                   class="mt-0.5 h-4 w-4 shrink-0 accent-primary disabled:opacity-50"
                   aria-label={name}
+                  aria-describedby={row.channel
+                    ? `probe-alert-channel-${row.id}`
+                    : undefined}
                   checked={item !== undefined}
                   disabled={locked}
                   onchange={(e) =>
@@ -183,7 +203,9 @@
                 <span class="min-w-0">
                   <span class="block truncate font-medium">{name}</span>
                   {#if row.channel}
-                    <span class="text-xs text-muted-foreground"
+                    <span
+                      id="probe-alert-channel-{row.id}"
+                      class="text-xs text-muted-foreground"
                       >{notificationTypeConfig[row.channel.type]?.label ??
                         row.channel.type}{#if !row.channel.active}{` · ${m.notifications_disabled()}`}{/if}</span
                     >

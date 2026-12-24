@@ -39,6 +39,7 @@
   // Refresh reloads the alert channel list too; live events leave it alone so
   // they never discard an unsaved choice.
   let refreshes = $state(0);
+  let savingAlerts = $state(false);
   const inputClass =
     "w-full rounded-lg border border-border bg-surface px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-ring";
   const buttonClass =
@@ -250,7 +251,10 @@
             {probe.location} · <span class="font-mono">{probe.key}</span>
           </p>
         </div>
-        <button class={buttonClass} onclick={refresh} disabled={busy}
+        <button
+          class={buttonClass}
+          onclick={refresh}
+          disabled={busy || savingAlerts}
           >{m.probes_refresh()}</button
         >
       </header>
@@ -333,6 +337,8 @@
         {#key `${probe.id}:${refreshes}`}<ProbeAlertChannels
             probeId={probe.id}
             enabled={probe.enabled}
+            onSaving={(saving) => (savingAlerts = saving)}
+            onPaused={() => load(false)}
           />{/key}
       {/if}
       {#if remote && probe.enrollment_state !== "revoked"}
