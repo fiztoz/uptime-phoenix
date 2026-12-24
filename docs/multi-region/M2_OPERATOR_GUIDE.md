@@ -194,6 +194,15 @@ monitor alert from that probe somewhere else, for example to the team in that
 region. The list replaces the monitor's channels on that probe; it is not added
 to them.
 
+Admins set it in the web interface under **Probes**, on the probe's own page, in
+**Alert channels**. Tick the channels to use and save. Tick none and save to clear
+the list. If another admin saved the list in the meantime, the page keeps your
+choices, saves nothing and asks you to load the latest list. A paused probe has to
+be resumed first. The hub's own Local probe has no list. A channel's page names
+the probes that use it.
+
+The same setting from the command line:
+
 ```sh
 phoenix-probe-admin status --probe-id UUID   # read alert_channels.revision
 phoenix-probe-admin alert-channels --probe-id UUID --expected-revision 0 \
@@ -249,8 +258,8 @@ As with any configuration edit, an alert that is still waiting to be sent or
 retried under the previous revision may be superseded, so avoid changing the list
 during an incident.
 
-The web interface, configuration-as-code and backup export do not carry this list
-yet. Record it before you restore a hub from an export.
+Configuration-as-code and backup export do not carry this list yet. Record it
+before you restore a hub from an export.
 
 ## Connection-watchdog settings
 

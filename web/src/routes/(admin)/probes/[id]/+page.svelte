@@ -19,6 +19,7 @@
   import { probeEventMatches } from "#lib/probe-detail-events.js";
   import ProbeStatus from "#lib/components/ProbeStatus.svelte";
   import ProbeOperation from "#lib/components/ProbeOperation.svelte";
+  import ProbeAlertChannels from "#lib/components/ProbeAlertChannels.svelte";
   import * as m from "#lib/paraglide/messages.js";
   let probe = $state<ProbeDetailView | null>(null);
   let loading = $state(true);
@@ -35,6 +36,9 @@
   let receipt = $state<ProbeOperationView | null>(null);
   let destructive = $state<"revoke" | "delete" | null>(null);
   let remoteUnconfirmed = $state(false);
+  // Refresh reloads the alert channel list too; live events leave it alone so
+  // they never discard an unsaved choice.
+  let refreshes = $state(0);
   const inputClass =
     "w-full rounded-lg border border-border bg-surface px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-ring";
   const buttonClass =
@@ -74,6 +78,10 @@
     } finally {
       loading = false;
     }
+  }
+  function refresh() {
+    refreshes += 1;
+    void load();
   }
   async function run(action: () => Promise<void>) {
     if (busy) return;
@@ -242,7 +250,7 @@
             {probe.location} · <span class="font-mono">{probe.key}</span>
           </p>
         </div>
-        <button class={buttonClass} onclick={() => load()} disabled={busy}
+        <button class={buttonClass} onclick={refresh} disabled={busy}
           >{m.probes_refresh()}</button
         >
       </header>
@@ -312,6 +320,20 @@
               {m.probes_pause_help()}
             </p>{/if}
         </form>
+      {/if}
+      {#if !remote}
+        <section
+          class="space-y-2 rounded-xl border border-border bg-card p-5"
+          aria-label={m.probes_alerts_title()}
+        >
+          <h2 class="text-sm font-semibold">{m.probes_alerts_title()}</h2>
+          <p class="text-sm text-muted-foreground">{m.probes_alerts_local()}</p>
+        </section>
+      {:else if probe.enrollment_state !== "revoked"}
+        {#key `${probe.id}:${refreshes}`}<ProbeAlertChannels
+            probeId={probe.id}
+            enabled={probe.enabled}
+          />{/key}
       {/if}
       {#if remote && probe.enrollment_state !== "revoked"}
         <form

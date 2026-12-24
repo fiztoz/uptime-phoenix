@@ -25,8 +25,9 @@ at the bottom.
   for a region that is down (#379).
 - A remote probe can have its own alert channels. The list replaces each
   monitor's channels for alerts sent by that probe, also while the hub is down.
-  Admins set it through the API or `phoenix-probe-admin alert-channels`. Probes
-  without a list are unchanged, and older probes need no upgrade.
+  Admins set it on the probe's page, through the API or with
+  `phoenix-probe-admin alert-channels`. Probes without a list are unchanged, and
+  older probes need no upgrade.
 
 ### Changed
 

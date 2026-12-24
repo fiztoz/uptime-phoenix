@@ -76,6 +76,16 @@ export interface ProbeDetailView extends ProbeView {
     };
   };
 }
+/** One channel on a probe's own alert list. */
+export interface ProbeAlertChannel {
+  notification_id: number;
+  include_target: boolean;
+}
+/** The saved list. Empty means the probe uses each monitor's channels. */
+export interface ProbeAlertChannelsView {
+  revision: string;
+  channels: ProbeAlertChannel[];
+}
 export interface ProbeOperationView {
   remote_confirmed?: boolean;
   operation_id: string;
@@ -301,6 +311,20 @@ export const probesApi = {
     },
   ): Promise<ProbeDetailView> {
     return api.patch(probePath(id), input);
+  },
+  alertChannels(id: string): Promise<ProbeAlertChannelsView> {
+    return api.get(`${probePath(id)}/alert-channels`);
+  },
+  /** Replaces the whole list. A 200 means saved, not applied by the probe. */
+  replaceAlertChannels(
+    id: string,
+    expected_revision: string,
+    channels: ProbeAlertChannel[],
+  ): Promise<ProbeAlertChannelsView> {
+    return api.put(`${probePath(id)}/alert-channels`, {
+      expected_revision,
+      channels,
+    });
   },
   enroll(
     id: string,
