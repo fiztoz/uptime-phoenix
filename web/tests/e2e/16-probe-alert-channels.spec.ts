@@ -104,6 +104,7 @@ test("admin sets, keeps through a conflict, and clears a probe's own alert chann
   await expect(save).toBeDisabled();
 
   // Only disabled channels would silence the probe, so the page says so.
+  await expect(section).toContainText("Webhook · Disabled");
   await tick(mutedName).check();
   await expect(section).toContainText("Every ticked channel is disabled.");
   await tick(mutedName).uncheck();

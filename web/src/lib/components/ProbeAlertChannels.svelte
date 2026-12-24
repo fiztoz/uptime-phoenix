@@ -185,8 +185,7 @@
                   {#if row.channel}
                     <span class="text-xs text-muted-foreground"
                       >{notificationTypeConfig[row.channel.type]?.label ??
-                        row.channel.type}{#if !row.channel.active}
-                        · {m.notifications_disabled()}{/if}</span
+                        row.channel.type}{#if !row.channel.active}{` · ${m.notifications_disabled()}`}{/if}</span
                     >
                   {/if}
                 </span>
