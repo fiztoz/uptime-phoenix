@@ -113,7 +113,7 @@ test("admin sets, keeps through a conflict, and clears a probe's own alert chann
   await target(lineName).uncheck();
   await save.click();
   await expect(section.getByRole("status")).toContainText(
-    "Saved, but not in use yet.",
+    "Until the probe has this change, its alerts can still go to the previous channels.",
   );
   await expect(state).toContainText("A list is saved.");
   const first = await savedList(page, headers, probeId);
