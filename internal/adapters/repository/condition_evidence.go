@@ -172,9 +172,24 @@ func conditionEvidenceListDomain(models []conditionEvidenceModel) []domain.Condi
 	return out
 }
 
-// sameConditionEvidence compares stored evaluated rows with an incoming
-// same-sequence projection. Immutable identity must not change at equal source
-// sequence, so any difference is a conflict rather than a silent rewrite.
+// contradictsConditionEvidence reports whether both sides hold the same sample,
+// identified by its kind and time, with different content. Replay moves the
+// stored row to a newer check but can only keep the last evaluated conditions,
+// so another sample at the same source sequence is a snapshot catching up.
+func contradictsConditionEvidence(stored []conditionEvidenceModel, incoming []domain.ConditionEvidence) bool {
+	for i := range incoming {
+		candidate := conditionEvidenceModelFromDomain(incoming[i])
+		for j := range stored {
+			if stored[j].Kind == candidate.Kind && stored[j].ObservedAt.Equal(candidate.ObservedAt) && !conditionEvidenceModelEqual(stored[j], candidate) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// sameConditionEvidence reports whether an incoming projection repeats exactly
+// the stored evaluated rows, in any order.
 func sameConditionEvidence(stored []conditionEvidenceModel, incoming []domain.ConditionEvidence) bool {
 	if len(stored) != len(incoming) {
 		return false

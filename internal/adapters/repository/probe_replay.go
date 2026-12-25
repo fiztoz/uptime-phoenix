@@ -729,7 +729,7 @@ func nextCurrentProbeState(missing *probeMissingStateModel, existing *monitorPro
 		if existing.StreamID == state.StreamID && existing.Seq == state.Seq {
 			// Snapshot-only incident references may advance without a new check,
 			// but the immutable availability observation cannot change identity.
-			if !domain.SameTLSObservation(existing.TLSJSON.evidence(), state.TLS) || snapshot && !sameConditionEvidence(existing.ConditionsJSON, state.Conditions) || existing.Status != int(state.Status) || existing.DownCount != state.DownCount || existing.Ping != state.Ping || existing.Message != state.Message || !existing.ObservedAt.UTC().Truncate(time.Microsecond).Equal(state.ObservedAt.UTC().Truncate(time.Microsecond)) {
+			if !domain.SameTLSObservation(existing.TLSJSON.evidence(), state.TLS) || snapshot && contradictsConditionEvidence(existing.ConditionsJSON, state.Conditions) || existing.Status != int(state.Status) || existing.DownCount != state.DownCount || existing.Ping != state.Ping || existing.Message != state.Message || !existing.ObservedAt.UTC().Truncate(time.Microsecond).Equal(state.ObservedAt.UTC().Truncate(time.Microsecond)) {
 				return state, false, false, ports.ErrConflict
 			}
 		}

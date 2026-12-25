@@ -1,6 +1,7 @@
 package probe
 
 import (
+	"slices"
 	"time"
 
 	"github.com/fiztoz/uptime-phoenix/internal/core/domain"
@@ -133,23 +134,15 @@ func sameRawCondition(raw domain.ConditionObservation, wire ConditionObservation
 	return true
 }
 
-// conditionEvidenceMatchesPayload requires the exact same raw kind set with
-// identical measurements, in any order.
-func conditionEvidenceMatchesPayload(evaluated []domain.ConditionEvidence, raw []ConditionObservation) bool {
-	if len(evaluated) != len(raw) {
-		return false
-	}
-	matched := make([]bool, len(raw))
-	for i := range evaluated {
-		found := false
-		for j := range raw {
-			if matched[j] || !sameRawCondition(evaluated[i].ConditionObservation, raw[j]) {
-				continue
-			}
-			matched[j], found = true, true
-			break
-		}
-		if !found {
+// conditionEvidenceCoversPayload requires evaluated state with the identical
+// measurement for every raw condition, in any order. State without a raw
+// condition is allowed: a check that finds its database DOWN measures nothing,
+// and the last sample stays current until its own freshness limit.
+func conditionEvidenceCoversPayload(evaluated []domain.ConditionEvidence, raw []ConditionObservation) bool {
+	for i := range raw {
+		if !slices.ContainsFunc(evaluated, func(e domain.ConditionEvidence) bool {
+			return sameRawCondition(e.ConditionObservation, raw[i])
+		}) {
 			return false
 		}
 	}

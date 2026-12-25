@@ -176,7 +176,7 @@ func (s *EdgeDeliveryService) deliver(ctx context.Context, item domain.QueuedDel
 	// A later escalation rung keeps the incident firing and must not cancel the
 	// direct notification or an earlier rung that is still leased. Acknowledgement
 	// and recovery leave the firing status, which is what supersedes them.
-	if item.CheckStatus == domain.StatusDown && (evidence.Incident == nil || evidence.Incident.SourceAlertID != item.SourceAlertID || evidence.Incident.Status != domain.AlertStatusFiring) {
+	if followsOutage(item) && (evidence.Incident == nil || evidence.Incident.SourceAlertID != item.SourceAlertID || evidence.Incident.Status != domain.AlertStatusFiring) {
 		return finish(domain.DeliveryStatusSuperseded, "", time.Time{})
 	}
 	// Last, because it may have to read retained configurations.
@@ -258,22 +258,39 @@ func (s *EdgeDeliveryService) logOutcome(ctx context.Context, item domain.Queued
 	s.logger.LogAttrs(ctx, level, "regional alert delivery finished", attrs...)
 }
 
+// followsOutage reports whether an alert is only true while its monitor's outage
+// is open. A certificate or capacity alert can be raised by a check that also
+// reports the monitor DOWN, but it belongs to its own incident, which
+// AuthorizeEdgeDelivery verifies.
+func followsOutage(item domain.QueuedDelivery) bool {
+	switch item.EventKind {
+	case domain.DeliveryEventCertificateExpiry, domain.DeliveryEventCapacityCondition:
+		return false
+	default:
+		return item.CheckStatus == domain.StatusDown
+	}
+}
+
 // alertKindEnabled reports whether the monitor still asks for this kind of
 // alert. The incident cannot answer that: turning off certificate alerts leaves
 // a certificate incident open, and turning off a capacity check closes its
-// incident only at the next check.
+// incident only at the next check. Configuration-as-code keeps old settings when
+// it changes a monitor's type, so a setting only counts for the type that uses it.
 func alertKindEnabled(m *domain.Monitor, item domain.QueuedDelivery) bool {
 	switch item.EventKind {
 	case domain.DeliveryEventCertificateExpiry:
-		return m.CertExpiryNotify
+		return m.Type == "http" && m.CertExpiryNotify
 	case domain.DeliveryEventCapacityCondition:
 		// Work without its snapshot is not judged here, so it still fails loudly.
-		// Configuration-as-code keeps old settings when it changes a monitor's
-		// type, so the setting alone does not mean that the check still runs.
-		return item.Condition == nil || m.Type == "database" && ConditionKindEnabled(m.Config, item.Condition.Kind)
+		return item.Condition == nil || capacityCheckEnabled(m, item.Condition.Kind)
 	default:
 		return true
 	}
+}
+
+// capacityCheckEnabled reports whether the monitor runs this capacity check.
+func capacityCheckEnabled(m *domain.Monitor, kind string) bool {
+	return m.Type == "database" && ConditionKindEnabled(m.Config, kind)
 }
 
 func escalationStepAuthorized(config *domain.EdgeResolvedConfig, assignment *domain.EdgeResolvedAssignment, item domain.QueuedDelivery) bool {

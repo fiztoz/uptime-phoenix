@@ -2,6 +2,7 @@ package repository_test
 
 import (
 	"errors"
+	"slices"
 	"testing"
 	"time"
 
@@ -177,6 +178,75 @@ func TestProbeCapacityStateAcceptance(t *testing.T) {
 				if _, err := repo.Get(t.Context(), r.monitor, domain.MonitorConditionStorage); !errors.Is(err, ports.ErrNotFound) {
 					t.Fatal("omission left a stale capacity condition", err)
 				}
+			})
+
+			t.Run("SnapshotOfReplayedCheckIsAccepted", func(t *testing.T) {
+				// Replay usually delivers a check before the next complete snapshot
+				// describes it, so the stored row still holds the evaluation of an
+				// earlier check. Refusing that snapshot closes the probe's session.
+				r := newReplayFixture(t, engine)
+				activateReplayConfig(t, r)
+				const kind, ok = domain.MonitorConditionStorage, domain.ConditionStateOK
+				apply := func(seq int64, status domain.Status, conditions ...domain.ConditionEvidence) (*domain.ProbeStateReceipt, error) {
+					entry := currentEntry(r, seq, status)
+					entry.Conditions = conditions
+					return r.store.ApplyCurrentSnapshot(t.Context(), r.session, currentSnapshot(r, seq, entry), &services.AccessService{})
+				}
+				replayThenApply := func(seq int64, status domain.Status, measured []domain.ConditionObservation, evaluated ...domain.ConditionEvidence) {
+					t.Helper()
+					event, entry := capacityObservationEvent(r, seq, measured...), currentEntry(r, seq, status)
+					o := event.Observation
+					o.Status, o.RawStatus, o.DownCount, o.Ping, o.Message = status, status, entry.DownCount, entry.Ping, entry.Message
+					if got := r.ingest(t, r.batch(event)); got.AcceptedCount != 1 {
+						t.Fatalf("check %d was not replayed: %+v", seq, got)
+					}
+					if _, err := apply(seq, status, evaluated...); err != nil {
+						t.Fatalf("snapshot of replayed check %d refused: %v", seq, err)
+					}
+				}
+				for seq := int64(1); seq <= 2; seq++ {
+					percent, at := float64(10+seq), r.at.Add(time.Duration(seq)*time.Second)
+					replayThenApply(seq, domain.StatusUp, []domain.ConditionObservation{capacityEvidenceSample(kind, ok, percent, at)}, capacityEvidence(kind, ok, ok, percent, at, int(seq)+1))
+					assertCondition(t, r, ok, true, percent)
+				}
+
+				// A database that is DOWN is not measured; its last sample stays.
+				last := capacityEvidence(kind, ok, ok, 12, r.at.Add(2*time.Second), 3)
+				replayThenApply(3, domain.StatusDown, nil, last)
+				assertCondition(t, r, ok, true, 12)
+				if state, err := r.f.commits.GetState(t.Context(), r.monitor, r.session.ProbeID); err != nil || state.Status != domain.StatusDown || len(state.Conditions) != 1 {
+					t.Fatalf("outage lost its state or last sample: %+v %v", state, err)
+				}
+				if receipt, err := apply(3, domain.StatusDown, last); err != nil || len(receipt.MonitorIDs) != 0 {
+					t.Fatalf("repeated snapshot refused or reported as new: %+v %v", receipt, err)
+				}
+				// The same sample cannot change afterwards.
+				if _, err := apply(3, domain.StatusDown, capacityEvidence(kind, ok, ok, 99, r.at.Add(2*time.Second), 3)); !errors.Is(err, ports.ErrConflict) {
+					t.Fatalf("rewritten sample accepted: %v", err)
+				}
+				assertCondition(t, r, ok, true, 12)
+
+				// Changing which capacity checks are on applies with the next check.
+				const other = domain.MonitorConditionSessionPool
+				expectKinds := func(want ...string) {
+					t.Helper()
+					state, err := r.f.commits.GetState(t.Context(), r.monitor, r.session.ProbeID)
+					if err != nil {
+						t.Fatal(err)
+					}
+					got := make([]string, 0, len(state.Conditions))
+					for _, condition := range state.Conditions {
+						got = append(got, condition.Kind)
+					}
+					if !slices.Equal(got, want) {
+						t.Fatalf("conditions %q; want %q", got, want)
+					}
+				}
+				at := r.at.Add(4 * time.Second)
+				replayThenApply(4, domain.StatusUp, []domain.ConditionObservation{capacityEvidenceSample(other, ok, 20, at)}, capacityEvidence(other, ok, ok, 20, at, 2))
+				expectKinds(other)
+				replayThenApply(5, domain.StatusUp, nil)
+				expectKinds()
 			})
 
 			t.Run("OlderEvidenceCannotReplaceNewerState", func(t *testing.T) {

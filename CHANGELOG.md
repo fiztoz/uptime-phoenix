@@ -40,6 +40,21 @@ at the bottom.
 
 ### Fixed
 
+- A remote probe no longer misses the outage of an HTTPS monitor that has both
+  certificate alerts and retries on. When the site answered with an error, the probe
+  discarded every failed check, so it recorded no outage and sent no alert. Probes
+  need an upgrade to get this fix.
+- A database monitor with a session or storage check no longer disconnects its whole
+  remote probe from the hub. This happened again and again while the monitor was
+  active, also with a healthy database, and results reached the hub late. The hub and
+  its probes both need an upgrade to get this fix.
+- A remote probe records a database monitor again that has both the session and the
+  storage check on. It recorded no results at all while the database was reachable.
+  With one check on, it stopped recording when a capacity alert changed between
+  warning and error after a settings save. Probes need an upgrade to get this fix.
+- A remote probe now sends a certificate alert that comes up while the site is
+  already failing. It was dropped without being sent. Probes need an upgrade to get
+  this fix.
 - Saving a change on a remote probe no longer drops its alerts that are waiting to
   be sent or retried. They were dropped after any edit, even to another monitor. An
   alert is now dropped only if its own channel or template was edited, disabled or

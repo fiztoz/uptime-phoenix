@@ -21,7 +21,8 @@ cursor — because the durable outbox owns retries and outcomes.
 
 One capacity incident per monitor, assignment generation and condition kind is
 an identity, not a state: a warning/error change restates the open `firing`
-incident at a new transition version and a recovery is the single terminal
+incident at a new transition version, under the configuration revision of that
+check, and a recovery is the single terminal
 `resolved` advance. A partial unique index makes the single-open-incident rule a
 storage invariant. The promoted `condition.transition` names the open incident in
 its `source_alert_id`, and the hub correlation added with the capacity state
@@ -41,7 +42,9 @@ template fields of the local notification contract.
 Maintenance suppresses the entire paging lifecycle without advancing the cursor
 or quietly closing a factually open incident: the deferred page fires at the
 first check after the window, with its snapshot repeating the state on both
-sides exactly as the local service renders a delayed page. Disabling a capacity
+sides exactly as the local service renders a delayed page. A failed check with
+retries left defers paging in the same way. Only upside-down mode produces one
+that carries measurements. Disabling a capacity
 check closes its open incident administratively with no provider work and retires
 the row, so the current projection's omission clears the hub mirror.
 

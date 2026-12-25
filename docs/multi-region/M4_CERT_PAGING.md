@@ -45,6 +45,12 @@ retirement, so a window can neither consume a threshold the operator was never
 told about nor quietly close an incident that is still factually open. Absent or
 malformed certificate evidence is never treated as recovery.
 
+A site that answers with an error still presents its certificate. While the check
+has retries left, the evaluation changes nothing and the next decided check sees
+the same threshold. One check can then open an outage and a certificate incident
+together. The certificate alert belongs to its own incident, so neither the outage
+nor its recovery supersedes it.
+
 Each committed alert stores its rendered snapshot with the delivery intent:
 threshold, whole days remaining, bounded issuer, exact expiry and message. A
 retry after a restart therefore delivers the threshold it was raised for rather

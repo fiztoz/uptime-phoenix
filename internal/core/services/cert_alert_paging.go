@@ -34,6 +34,7 @@ type CertAlertPagingInput struct {
 //   - thresholds 30/14/7, firing the most urgent crossed threshold once
 //   - a renewed certificate resets the cursor and retires the stale incident
 //   - maintenance sends nothing, retires nothing and marks nothing as sent
+//   - a failed check with retries left changes nothing either
 //
 // A nil result means the observation requires no stored change, so a steady
 // state check never advances the cursor fence. When work is returned, callers
@@ -63,7 +64,14 @@ func EvaluateCertAlertPaging(in CertAlertPagingInput) (*domain.EdgeCertAlertWork
 		// window is MAINTENANCE, so this check must precede status validation.
 		return nil, nil
 	}
-	if in.Observation.Status != domain.StatusUp && in.Observation.Status != domain.StatusDown {
+	switch in.Observation.Status {
+	case domain.StatusUp, domain.StatusDown:
+	case domain.StatusPending:
+		// The check failed but still has retries left. An error here would discard
+		// the whole check, so the retries would never run out and the outage would
+		// never be recorded. The next decided check sees the same threshold.
+		return nil, nil
+	default:
 		return nil, fmt.Errorf("certificate paging observation status %d: %w", in.Observation.Status, domain.ErrValidation)
 	}
 	if in.Prior != nil && (in.Prior.MonitorID != in.Monitor.ID || in.Prior.AssignmentGeneration != in.Assignment.Generation) {

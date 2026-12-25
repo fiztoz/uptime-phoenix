@@ -25,7 +25,8 @@ unconfirmed until its second consecutive sample, a first successful sample with
 no confirmed state confirms immediately as the baseline, warning recovery must
 drop below `threshold - 5` for two consecutive samples, and a recovery candidate
 is discarded — not counted — when hysteresis re-latches the warning. A checker
-that fails to sample keeps its row (which ages to derived `stale`); a kind whose
+that fails to sample keeps its row (which ages to derived `stale`), and so does a
+check that finds the database DOWN or falls in a maintenance window; a kind whose
 check is disabled in the accepted configuration retires its row, and the
 current-state projection's omission clears the hub mirror. Raw checker state is
 preserved as evidence even when hysteresis holds the candidate at `warning`.
@@ -38,9 +39,11 @@ complete evaluated `conditions` list into `monitor_probe_state.conditions_json`
 and replaces the `monitor_conditions` mirror wholesale. All three writers share
 one `source_seq` fence on the mirror row: the highest source sequence wins, so
 older replay, retired assignment history and stale sessions cannot replace newer
-state, while an equal-sequence snapshot retry must reproduce identical evidence
-or conflict. Complete snapshot omission clears the assignment's condition rows
-and keeps historical samples.
+state. Replay moves the stored projection to a check without evaluating its
+conditions, so an equal-sequence snapshot may bring newer samples. It must not
+change a sample that an earlier snapshot stored; that is a conflict. Complete
+snapshot omission clears the assignment's condition rows and keeps historical
+samples.
 
 A `condition.transition` without preceding mirrored raw evidence is permanently
 rejected (`condition_evidence_not_found`) — raw evidence always precedes its

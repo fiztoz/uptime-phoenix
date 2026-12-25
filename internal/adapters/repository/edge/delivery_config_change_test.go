@@ -280,21 +280,29 @@ func TestEdgeWaitingAlertAcrossConfigChange(t *testing.T) {
 // TestEdgeWaitingAlertKindTurnedOff covers the two alert kinds with their own
 // switch on the monitor. Turning the switch off has to stop an alert that is
 // still waiting: certificate incidents stay open without it, and a capacity
-// incident is only closed by the next check.
+// incident is only closed by the next check. The same goes for a new monitor
+// type, which configuration-as-code can set without touching the switch.
 func TestEdgeWaitingAlertKindTurnedOff(t *testing.T) {
 	expiry := time.Now().UTC().Add(5 * 24 * time.Hour).Truncate(time.Second)
 	monitor := func(s *probe.ConfigSnapshot) *probe.ConfigMonitor { return &s.Assignments[0].Monitor }
 	storage := func(enabled bool) json.RawMessage {
 		return json.RawMessage(fmt.Sprintf(`{"engine":"postgres","connection_string":"postgres://db.example.test/app","check_storage":%t}`, enabled))
 	}
+	becomes := func(kind, config string, codes ...string) func(*probe.ConfigSnapshot) {
+		return func(s *probe.ConfigSnapshot) {
+			monitor(s).Type, monitor(s).Config, monitor(s).AcceptedStatusCodes = kind, json.RawMessage(config), append([]string{}, codes...)
+			s.Assignments[0].RequiredCapabilities = []string{"checker." + kind + ".v1"}
+		}
+	}
 	for _, kind := range []struct {
-		name    string
-		on, off func(*probe.ConfigSnapshot)
-		checks  []ports.CheckResult
+		name             string
+		on, off, retyped func(*probe.ConfigSnapshot)
+		checks           []ports.CheckResult
 	}{
 		{"certificate",
 			func(s *probe.ConfigSnapshot) { monitor(s).CertExpiryNotify = true },
 			func(s *probe.ConfigSnapshot) { monitor(s).CertExpiryNotify = false },
+			becomes("tcp", `{"hostname":"example.test","port":443}`),
 			[]ports.CheckResult{certResult(5, expiry)}},
 		{"capacity",
 			func(s *probe.ConfigSnapshot) {
@@ -302,6 +310,7 @@ func TestEdgeWaitingAlertKindTurnedOff(t *testing.T) {
 				s.Assignments[0].RequiredCapabilities = []string{"checker.database.v1"}
 			},
 			func(s *probe.ConfigSnapshot) { monitor(s).Config = storage(false) },
+			becomes("http", `{"url":"https://example.test/","check_storage":true}`, "200-299"),
 			[]ports.CheckResult{capacityResult(domain.ConditionStateWarning, 84), capacityResult(domain.ConditionStateWarning, 85)}},
 	} {
 		for _, tc := range []struct {
@@ -311,6 +320,7 @@ func TestEdgeWaitingAlertKindTurnedOff(t *testing.T) {
 		}{
 			{"unrelated edit", nil, true},
 			{"turned off", kind.off, false},
+			{"other monitor type", kind.retyped, false},
 		} {
 			t.Run(kind.name+" "+tc.name, func(t *testing.T) {
 				h := newQueuedAlertHarness(t)

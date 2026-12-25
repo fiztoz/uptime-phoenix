@@ -156,10 +156,11 @@ func (s *Store) applyEdgeConditionWork(ctx context.Context, tx bun.Tx, o domain.
 			if !exists {
 				continue
 			}
-			seq, err := s.applyEdgeConditionAlertWork(ctx, tx, o, kind, prior, work.Alert, seq)
+			next, err := s.applyEdgeConditionAlertWork(ctx, tx, o, kind, prior, work.Alert, seq)
 			if err != nil {
 				return seq, err
 			}
+			seq = next
 			if _, err := tx.NewDelete().Model((*edgeConditionRow)(nil)).Where("monitor_id = ? AND generation = ? AND kind = ?", o.MonitorID, o.AssignmentGeneration, kind).Exec(ctx); err != nil {
 				return seq, err
 			}
@@ -168,10 +169,13 @@ func (s *Store) applyEdgeConditionWork(ctx context.Context, tx bun.Tx, o domain.
 		if !domain.ValidConditionEvidence(&work.State) || !sameRecordedRawCondition(o.Conditions, work.State.ConditionObservation) {
 			return seq, domain.ErrValidation
 		}
-		seq, err := s.applyEdgeConditionAlertWork(ctx, tx, o, kind, prior, work.Alert, seq)
+		// Both conditions can change in one check. The second one must continue
+		// after the events of the first.
+		next, err := s.applyEdgeConditionAlertWork(ctx, tx, o, kind, prior, work.Alert, seq)
 		if err != nil {
 			return seq, err
 		}
+		seq = next
 		if work.Transition != nil {
 			transition := work.Transition
 			if !domain.ValidConditionTransition(transition) || transition.MonitorID != o.MonitorID || transition.AssignmentGeneration != o.AssignmentGeneration ||
