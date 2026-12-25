@@ -20,9 +20,11 @@ type CertAlertPagingInput struct {
 	Observation domain.RegionalObservation
 	Prior       *domain.EdgeCertAlertState
 	PriorCursor *domain.RegionalIncident
-	Maintenance bool
-	Now         time.Time
-	NewID       func() (string, error)
+	// DroppedChannels comes from the same read as the open incident.
+	DroppedChannels map[string][]int64
+	Maintenance     bool
+	Now             time.Time
+	NewID           func() (string, error)
 }
 
 // EvaluateCertAlertPaging decides the durable certificate paging work for one
@@ -32,6 +34,7 @@ type CertAlertPagingInput struct {
 //   - opt-in through monitor.CertExpiryNotify only
 //   - exact certificate NotAfter required; rounded days never identify a cert
 //   - thresholds 30/14/7, firing the most urgent crossed threshold once
+//   - an alert that was dropped before it was sent is raised again
 //   - a renewed certificate resets the cursor and retires the stale incident
 //   - maintenance sends nothing, retires nothing and marks nothing as sent
 //   - a failed check with retries left changes nothing either
@@ -40,7 +43,7 @@ type CertAlertPagingInput struct {
 // state check never advances the cursor fence. When work is returned, callers
 // must persist and emit Transitions in order: an administrative retirement
 // always precedes the new firing incident, and every intent references the
-// final transition.
+// final transition, or the open incident if there is none.
 func EvaluateCertAlertPaging(in CertAlertPagingInput) (*domain.EdgeCertAlertWork, error) {
 	if in.Config == nil || in.Monitor == nil || in.Monitor.ID <= 0 || in.Assignment.Generation <= 0 || in.Now.IsZero() || in.NewID == nil {
 		return nil, fmt.Errorf("certificate paging requires a config graph, monitor, assignment, clock and ID source: %w", domain.ErrValidation)
@@ -101,7 +104,8 @@ func EvaluateCertAlertPaging(in CertAlertPagingInput) (*domain.EdgeCertAlertWork
 		retire = !sameCertificate || !crossed || threshold < in.Prior.AlertThreshold || in.Prior.AlertThreshold == 0
 	}
 	fire := crossed && (delivered == 0 || threshold < delivered)
-	if !retire && !fire {
+	repeat := openIncident && !retire && !fire && len(in.DroppedChannels[in.Prior.SourceAlertID]) > 0
+	if !retire && !fire && !repeat {
 		return nil, nil
 	}
 	if openIncident && (in.PriorCursor == nil || in.PriorCursor.SubjectKind != domain.IncidentSubjectCertificate) {
@@ -118,6 +122,17 @@ func EvaluateCertAlertPaging(in CertAlertPagingInput) (*domain.EdgeCertAlertWork
 		work.Cursor.Version = in.Prior.Version + 1
 	} else {
 		work.Cursor.Version = 1
+	}
+	days := max(0, int(evidence.DaysRemaining))
+	if repeat {
+		// The threshold is unchanged, so the alert belongs to the open incident.
+		intents, err := alertIntents(in.Config, droppedLinks(in.Assignment.NotificationLinks, in.DroppedChannels[in.Prior.SourceAlertID]), in.PriorCursor, domain.DeliveryEventCertificateExpiry, now, in.NewID)
+		if err != nil || len(intents) == 0 {
+			return nil, err
+		}
+		work.Cursor.AlertThreshold, work.Cursor.AlertNotAfter, work.Cursor.SourceAlertID = in.Prior.AlertThreshold, &notAfter, in.Prior.SourceAlertID
+		work.Certificate, work.Intents = certAlertContent(in.Monitor.Name, in.Prior.AlertThreshold, days, evidence.Issuer, notAfter), intents
+		return work, nil
 	}
 	if retire {
 		prior := *in.PriorCursor
@@ -145,16 +160,12 @@ func EvaluateCertAlertPaging(in CertAlertPagingInput) (*domain.EdgeCertAlertWork
 	if err != nil {
 		return nil, err
 	}
-	days := int(evidence.DaysRemaining)
-	if days < 0 {
-		days = 0
-	}
-	message := formatCertExpiryMessage(in.Monitor.Name, threshold, days, evidence.Issuer, notAfter)
+	content := certAlertContent(in.Monitor.Name, threshold, days, evidence.Issuer, notAfter)
 	expiry := notAfter
 	firing := domain.RegionalIncident{
 		SourceAlertID: alertID, Scope: domain.IncidentScopeRegional, SubjectKind: domain.IncidentSubjectCertificate,
 		MonitorID: in.Monitor.ID, ProbeID: in.Observation.ProbeID, AssignmentGeneration: in.Assignment.Generation,
-		Status: domain.AlertStatusFiring, TransitionVersion: 1, StartedAt: now, Reason: message,
+		Status: domain.AlertStatusFiring, TransitionVersion: 1, StartedAt: now, Reason: content.Message,
 		ConfigRevision: in.Observation.ConfigRevision, CertificateThreshold: int64(threshold), CertificateNotAfter: &expiry,
 	}
 	if !domain.ValidCertificateIncident(&firing) {
@@ -162,29 +173,21 @@ func EvaluateCertAlertPaging(in CertAlertPagingInput) (*domain.EdgeCertAlertWork
 	}
 	work.Transitions = append(work.Transitions, firing)
 	work.Cursor.AlertThreshold, work.Cursor.AlertNotAfter, work.Cursor.SourceAlertID = threshold, &expiry, alertID
-	work.Certificate = &domain.EdgeCertAlertContent{Threshold: threshold, DaysRemaining: days, Issuer: evidence.Issuer, NotAfter: notAfter, Message: message}
+	work.Certificate = content
 
-	// One alert per crossed threshold, per attached active channel. A missing
-	// channel in the accepted graph is a defect, not a reason to skip silently.
-	for _, link := range in.Assignment.NotificationLinks {
-		channel, exists := in.Config.Channels[link.NotificationID]
-		if !exists || channel.Notification == nil {
-			return nil, fmt.Errorf("certificate alert channel %d is absent from the accepted graph: %w", link.NotificationID, domain.ErrValidation)
-		}
-		if !channel.Notification.Active {
-			continue
-		}
-		deliveryID, err := in.NewID()
-		if err != nil {
-			return nil, err
-		}
-		work.Intents = append(work.Intents, domain.DeliveryIntent{
-			DeliveryID: deliveryID, SourceAlertID: alertID, SourceTransitionVersion: 1,
-			ProbeID: in.Observation.ProbeID, NotificationID: link.NotificationID, NotificationVersion: channel.Version,
-			EventKind: domain.DeliveryEventCertificateExpiry, AvailableAt: now,
-		})
+	// One alert per crossed threshold, per attached active channel.
+	work.Intents, err = alertIntents(in.Config, in.Assignment.NotificationLinks, &firing, domain.DeliveryEventCertificateExpiry, now, in.NewID)
+	if err != nil {
+		return nil, err
 	}
 	return work, nil
+}
+
+func certAlertContent(monitor string, threshold, days int, issuer string, notAfter time.Time) *domain.EdgeCertAlertContent {
+	return &domain.EdgeCertAlertContent{
+		Threshold: threshold, DaysRemaining: days, Issuer: issuer, NotAfter: notAfter,
+		Message: formatCertExpiryMessage(monitor, threshold, days, issuer, notAfter),
+	}
 }
 
 // certificateRetirementReason records, in bounded redacted text, why an open

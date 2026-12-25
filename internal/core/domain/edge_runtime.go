@@ -183,6 +183,10 @@ type EdgeMonitorEvidence struct {
 	Certificate         *EdgeCertAlertState
 	CertificateIncident *RegionalIncident
 	Conditions          []EdgeConditionState
+	// DroppedChannels lists, by open incident, the channels whose alert was
+	// dropped before it was sent, for example by a maintenance window. Nobody was
+	// told there, so the alert is due again while the problem lasts.
+	DroppedChannels map[string][]int64
 }
 
 // EdgeConditionState is the durable, source-owned evaluated state of one
@@ -217,7 +221,8 @@ type EdgeConditionWork struct {
 // EdgeConditionAlertWork is the capacity paging lifecycle produced by one
 // evaluation: at most one incident transition (open, restate, or resolve), its
 // delivery intents with an immutable rendered snapshot, and the cursor to store
-// after applying them.
+// after applying them. Without a transition, the intents repeat a dropped alert
+// for the incident that is already open.
 type EdgeConditionAlertWork struct {
 	Incident       *RegionalIncident
 	Intents        []DeliveryIntent
@@ -267,8 +272,9 @@ func ValidEdgeConditionAlertContent(content *EdgeConditionAlertContent) bool {
 // EdgeCertAlertWork is the certificate paging lifecycle produced by one
 // evaluation. Transitions are stored and emitted in order, so an administrative
 // retirement of a superseded threshold always precedes the new firing incident,
-// and every intent references the final transition. Cursor is the durable state
-// to store after applying them.
+// and every intent references the final transition. Without transitions, the
+// intents repeat a dropped alert for the incident that is already open. Cursor is
+// the durable state to store after applying them.
 type EdgeCertAlertWork struct {
 	Transitions []RegionalIncident
 	Cursor      EdgeCertAlertState

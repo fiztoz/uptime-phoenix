@@ -71,7 +71,8 @@ func TestEdgeRecoverySummaryDelivery(t *testing.T) {
 				// Exercise actual metadata cleanup with an aged sent receipt while the
 				// incident remains open; exactly one per-channel receipt must survive,
 				// while redundant resend receipts remain eligible for cleanup.
-				if _, err := s.db.ExecContext(ctx, "UPDATE edge_delivery_outbox SET outcome_at = ? WHERE status = 'sent'", started.Add(-8*24*time.Hour).UnixMicro()); err != nil {
+				// The older receipt gets the higher ID, so the IDs do not show the order.
+				if _, err := s.db.ExecContext(ctx, "UPDATE edge_delivery_outbox SET outcome_at = ?, delivery_id = CASE WHEN source_seq = (SELECT MIN(source_seq) FROM edge_delivery_outbox) THEN 'f' ELSE '0' END || substr(delivery_id, 2) WHERE status = 'sent'", started.Add(-8*24*time.Hour).UnixMicro()); err != nil {
 					t.Fatal(err)
 				}
 				if err := s.SweepRetention(ctx, time.Now().UTC()); err != nil {

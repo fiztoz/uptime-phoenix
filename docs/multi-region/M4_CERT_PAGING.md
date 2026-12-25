@@ -43,7 +43,9 @@ administratively and clears the threshold, and creates no provider work.
 Maintenance suppresses the entire lifecycle, including the administrative
 retirement, so a window can neither consume a threshold the operator was never
 told about nor quietly close an incident that is still factually open. Absent or
-malformed certificate evidence is never treated as recovery.
+malformed certificate evidence is never treated as recovery. An alert that was queued
+before the window and dropped by it is queued again for the same incident by the next
+check after the window that still finds the threshold crossed.
 
 A site that answers with an error still presents its certificate. While the check
 has retries left, the evaluation changes nothing and the next decided check sees

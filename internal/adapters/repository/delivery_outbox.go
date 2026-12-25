@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"math"
+	"slices"
 	"time"
 
 	"github.com/google/uuid"
@@ -117,12 +118,11 @@ func commitLifecycleAndDeliveriesTx(ctx context.Context, tx bun.Tx, obs domain.R
 				commit.Incident.Status = open.Status
 				commit.Incident.AckedAt = open.AckedAt
 			}
-			if commit.Incident.ConfigRevision != obs.ConfigRevision {
-				commit.Incident.ConfigRevision = obs.ConfigRevision
-				commit.Incident.TransitionVersion = open.TransitionVersion + 1
-			}
+			// New settings alone do not change an open outage: a new version would
+			// block every alert that is still waiting to be sent.
 			if requested == domain.AlertStatusResolved {
 				commit.Incident.Status = requested
+				commit.Incident.ConfigRevision = obs.ConfigRevision
 				commit.Incident.TransitionVersion = open.TransitionVersion + 1
 				commit.Incident.ResolvedAt = &obs.ObservedAt
 			} else if open.Status == domain.AlertStatusAcked {
@@ -150,7 +150,10 @@ func commitLifecycleAndDeliveriesTx(ctx context.Context, tx bun.Tx, obs domain.R
 		}
 		if err == nil && throttle.LastAttemptAt != nil && (commit.Incident == nil || !throttle.LastAttemptAt.Truncate(time.Microsecond).Before(commit.Incident.StartedAt.Truncate(time.Microsecond))) {
 			if commit.ResendInterval <= 0 || obs.ObservedAt.Sub(*throttle.LastAttemptAt) < commit.ResendInterval {
-				return nil
+				commit.DeliveryIntents, err = droppedDeliveriesTx(ctx, tx, obs, commit.Incident, commit.DeliveryIntents)
+				if err != nil || len(commit.DeliveryIntents) == 0 {
+					return err
+				}
 			}
 		}
 	}
@@ -339,15 +342,6 @@ func commitLifecycleAndDeliveriesTx(ctx context.Context, tx bun.Tx, obs domain.R
 				if existingAlert.SourceAlertID != commit.Incident.SourceAlertID {
 					return ports.ErrConflict
 				}
-				if existingAlert.TransitionVersion < commit.Incident.TransitionVersion {
-					// A fresh applied config keeps the same outage identity while
-					// advancing both lifecycle snapshots together.
-					existingAlert.TransitionVersion = commit.Incident.TransitionVersion
-					existingAlert.UpdatedAt = obs.ReceivedAt
-					if _, err := tx.NewUpdate().Model(existingAlert).Column("transition_version", "updated_at").WherePK().Exec(ctx); err != nil {
-						return err
-					}
-				}
 				if commit.Alert != nil {
 					commit.Alert.ID = existingAlert.ID
 					commit.Alert.SourceAlertID = existingAlert.SourceAlertID
@@ -452,6 +446,29 @@ func commitLifecycleAndDeliveriesTx(ctx context.Context, tx bun.Tx, obs domain.R
 		}
 	}
 	return enqueueDeliveryIntentsTx(ctx, tx, obs, commit.Incident, commit.DeliveryIntents)
+}
+
+// droppedDeliveriesTx keeps the intents for channels where every alert of this
+// outage was dropped before it was sent, for example by a maintenance window.
+// Nobody was told there, so the alert is due again while the monitor still fails.
+func droppedDeliveriesTx(ctx context.Context, tx bun.Tx, obs domain.RegionalObservation, incident *domain.RegionalIncident, intents []domain.DeliveryIntent) ([]domain.DeliveryIntent, error) {
+	// After the clock was set back, an alert would seem older than its outage and
+	// every check would raise another one. Wait until the clock has caught up.
+	if incident == nil || len(intents) == 0 || obs.ObservedAt.Before(incident.StartedAt) {
+		return nil, nil
+	}
+	// No alert is available before its outage started. That bound lets SQLite,
+	// which has no index on source_alert_id, use the index for due work.
+	var channels []int64
+	if err := tx.NewSelect().TableExpr("probe_delivery_intents").Column("notification_id").
+		Where("probe_id = ? AND available_at >= ? AND source_alert_id = ?", obs.ProbeID, outboxTime(incident.StartedAt), incident.SourceAlertID).
+		Group("notification_id").Having("SUM(CASE WHEN status <> ? THEN 1 ELSE 0 END) = 0", domain.DeliveryStatusSuperseded).
+		Scan(ctx, &channels); err != nil {
+		return nil, fmt.Errorf("read dropped deliveries: %w", err)
+	}
+	return slices.DeleteFunc(slices.Clone(intents), func(intent domain.DeliveryIntent) bool {
+		return !slices.Contains(channels, intent.NotificationID)
+	}), nil
 }
 
 func commitIncidentAndDeliveriesTx(ctx context.Context, tx bun.Tx, obs domain.RegionalObservation, incident *domain.RegionalIncident, intents []domain.DeliveryIntent) error {
@@ -639,7 +656,7 @@ func enqueueDeliveryIntentsTx(ctx context.Context, tx bun.Tx, obs domain.Regiona
 		return nil
 	}
 	if len(intents) > 100 || incident == nil || incident.SubjectKind != domain.IncidentSubjectAvailability ||
-		incident.ConfigRevision != obs.ConfigRevision ||
+		incident.ConfigRevision > obs.ConfigRevision ||
 		(incident.Status != domain.AlertStatusFiring && incident.Status != domain.AlertStatusResolved) ||
 		(incident.Status == domain.AlertStatusFiring && obs.Status != domain.StatusDown) ||
 		(incident.Status == domain.AlertStatusResolved && obs.Status != domain.StatusUp) || len(obs.Message) > 65535 {

@@ -181,7 +181,9 @@ func (r *EscalationOutboxStore) CommitEscalationStep(ctx context.Context, plan d
 				NotificationID: id, NotificationVersion: applied.Revision,
 				EventKind: domain.DeliveryEventStatusChange, EscalationPolicyID: state.PolicyID, EscalationStep: state.NextStep,
 				MonitorID: state.MonitorID, AssignmentGeneration: alert.AssignmentGeneration,
-				StreamID: observation.StreamID, SourceSeq: observation.Seq, ConfigRevision: observation.ConfigRevision,
+				// The channel comes from the applied settings, which can be newer than
+				// the last check. The final send check accepts only one revision.
+				StreamID: observation.StreamID, SourceSeq: observation.Seq, ConfigRevision: applied.Revision,
 				CheckStatus: int(domain.StatusDown), CheckOutput: incident.Reason, ObservedAt: outboxTime(observation.ObservedAt),
 				IncidentStatus: domain.AlertStatusFiring, StartedAt: outboxTime(incident.StartedAt),
 				AvailableAt: outboxTime(plan.At), Status: domain.DeliveryStatusPending, CreatedAt: outboxTime(plan.At),

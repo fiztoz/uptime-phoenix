@@ -120,7 +120,8 @@ func (s *AccessService) AuthorizeEvent(_ context.Context, f domain.ProbeReplayAu
 			if !f.MonitorExists {
 				return reject("monitor_not_found")
 			}
-			if f.ConfigAssignment == nil || f.ConfigRevision != parent.ConfigRevision || !f.ConfigAssignment.Active || f.ConfigAssignment.MonitorID != parent.MonitorID || f.ConfigAssignment.Generation != parent.AssignmentGeneration {
+			// An alert can be queued under newer settings than its outage began with.
+			if f.ConfigAssignment == nil || f.ConfigRevision != max(parent.ConfigRevision, d.NotificationVersion) || !f.ConfigAssignment.Active || f.ConfigAssignment.MonitorID != parent.MonitorID || f.ConfigAssignment.Generation != parent.AssignmentGeneration {
 				return reject("config_revision_mismatch")
 			}
 		}
@@ -134,7 +135,9 @@ func (s *AccessService) AuthorizeEvent(_ context.Context, f domain.ProbeReplayAu
 		if !watchdog {
 			switch parent.SubjectKind {
 			case domain.IncidentSubjectAvailability:
-				if d.EventKind != domain.DeliveryEventStatusChange {
+				// A channel that never got the DOWN alert gets a summary on recovery.
+				summary := d.EventKind == domain.DeliveryEventIncidentSummary && parent.Status == domain.AlertStatusResolved
+				if d.EventKind != domain.DeliveryEventStatusChange && !summary {
 					return reject("event_invalid")
 				}
 			case domain.IncidentSubjectCapacity:

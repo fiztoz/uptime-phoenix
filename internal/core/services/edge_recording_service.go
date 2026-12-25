@@ -66,9 +66,10 @@ func EdgeMaintenanceActive(config *domain.EdgeResolvedConfig, assignment domain.
 
 // Record uses the exact graph captured before the check. Storage fences a config
 // replacement and retries only a concurrent source-state update, never authority.
+// A checker may answer PENDING: gRPC does when a service's health is unknown.
 func (s *EdgeRecordingService) Record(ctx context.Context, config *domain.EdgeResolvedConfig, assignment domain.EdgeResolvedAssignment, result ports.CheckResult, at time.Time) (domain.RegionalObservation, error) {
 	m := assignment.Monitor
-	if config == nil || m == nil || !m.Active || assignment.Generation <= 0 || at.IsZero() || result.Status != domain.StatusUp && result.Status != domain.StatusDown || result.LatencyMs < 0 || result.DurationMs < 0 {
+	if config == nil || m == nil || !m.Active || assignment.Generation <= 0 || at.IsZero() || result.Status != domain.StatusUp && result.Status != domain.StatusDown && result.Status != domain.StatusPending || result.LatencyMs < 0 || result.DurationMs < 0 {
 		return domain.RegionalObservation{}, domain.ErrValidation
 	}
 	i, err := s.identity.ReadIdentity(ctx)
@@ -118,19 +119,18 @@ func (s *EdgeRecordingService) Record(ctx context.Context, config *domain.EdgeRe
 			if prior != nil {
 				open = prior.Alert
 			}
-			// Upside-down mode turns a reachable database into a failed check that
-			// still carries measurements. An alert cannot be queued on a check with
-			// retries left; the next decided check compares the same cursor again.
-			var alert *domain.EdgeConditionAlertWork
-			if o.Status != domain.StatusPending {
-				alert, err = EvaluateCapacityPaging(CapacityPagingInput{
-					Config: config, Monitor: m, ProbeID: i.ProbeID, Assignment: assignment,
-					Evidence: evaluation.State, Previous: priors[raw.Kind], Prior: prior,
-					Incident: open, Maintenance: maintenance, Now: at, NewID: newUUIDv4,
-				})
-				if err != nil {
-					return domain.RegionalObservation{}, err
-				}
+			// No alert can be queued during maintenance or on a check with retries
+			// left. Upside-down mode turns a reachable database into such a failed
+			// check that still carries measurements. The next decided check compares
+			// the same cursor again.
+			alert, err := EvaluateCapacityPaging(CapacityPagingInput{
+				Config: config, Monitor: m, ProbeID: i.ProbeID, Assignment: assignment,
+				Evidence: evaluation.State, Previous: priors[raw.Kind], Prior: prior,
+				Incident: open, DroppedChannels: before.DroppedChannels,
+				Hold: maintenance || o.Status == domain.StatusPending, Now: at, NewID: newUUIDv4,
+			})
+			if err != nil {
+				return domain.RegionalObservation{}, err
 			}
 			work := domain.EdgeConditionWork{State: evaluation.State, ExpectedVersion: versions[raw.Kind], Alert: alert}
 			if evaluation.Transition != nil {
@@ -173,7 +173,7 @@ func (s *EdgeRecordingService) Record(ctx context.Context, config *domain.EdgeRe
 		if incident != nil {
 			record.ExpectedIncidentVersion = incident.TransitionVersion
 		}
-		enqueue := false
+		var links []domain.MonitorNotification // channels to alert about this check
 		if o.Status == domain.StatusDown {
 			if incident == nil || incident.Status == domain.AlertStatusResolved {
 				id, err := newUUIDv4()
@@ -189,10 +189,14 @@ func (s *EdgeRecordingService) Record(ctx context.Context, config *domain.EdgeRe
 					policy = config.Policies[*assignment.EscalationPolicyID]
 				}
 				domain.ArmAvailabilityEscalation(incident, policy, o.ConfigRevision, at)
-				record.Incident, enqueue = incident, true
+				record.Incident, links = incident, assignment.NotificationLinks
 			} else if incident.Status == domain.AlertStatusFiring {
 				initialPending := before.LastEnqueuedAt == nil || before.LastEnqueuedAt.Before(incident.StartedAt)
-				enqueue = initialPending || (m.ResendInterval > 0 && at.Sub(*before.LastEnqueuedAt) >= time.Duration(m.ResendInterval)*time.Minute)
+				if initialPending || (m.ResendInterval > 0 && at.Sub(*before.LastEnqueuedAt) >= time.Duration(m.ResendInterval)*time.Minute) {
+					links = assignment.NotificationLinks
+				} else {
+					links = droppedLinks(assignment.NotificationLinks, before.DroppedChannels[incident.SourceAlertID])
+				}
 			}
 		} else if o.Status == domain.StatusUp && incident != nil && (incident.Status == domain.AlertStatusFiring || incident.Status == domain.AlertStatusAcked) {
 			if incident.TransitionVersion == math.MaxInt64 {
@@ -203,23 +207,11 @@ func (s *EdgeRecordingService) Record(ctx context.Context, config *domain.EdgeRe
 			resolved.TransitionVersion++
 			resolved.ConfigRevision, resolved.Reason = o.ConfigRevision, o.Message
 			domain.SettleAvailabilityEscalation(&resolved)
-			incident, record.Incident, enqueue = &resolved, &resolved, true
+			incident, record.Incident, links = &resolved, &resolved, assignment.NotificationLinks
 		}
-		if enqueue {
-			for _, link := range assignment.NotificationLinks {
-				channel, exists := config.Channels[link.NotificationID]
-				if !exists || channel.Notification == nil {
-					return domain.RegionalObservation{}, domain.ErrValidation
-				}
-				if !channel.Notification.Active {
-					continue
-				}
-				id, err := newUUIDv4()
-				if err != nil {
-					return domain.RegionalObservation{}, err
-				}
-				record.DeliveryIntents = append(record.DeliveryIntents, domain.DeliveryIntent{DeliveryID: id, SourceAlertID: incident.SourceAlertID, SourceTransitionVersion: incident.TransitionVersion, ProbeID: i.ProbeID, NotificationID: link.NotificationID, NotificationVersion: channel.Version, EventKind: domain.DeliveryEventStatusChange, AvailableAt: at})
-			}
+		record.DeliveryIntents, err = alertIntents(config, links, incident, domain.DeliveryEventStatusChange, at, newUUIDv4)
+		if err != nil {
+			return domain.RegionalObservation{}, err
 		}
 		if before.Certificate != nil {
 			record.ExpectedCertificateVersion = before.Certificate.Version
@@ -228,7 +220,7 @@ func (s *EdgeRecordingService) Record(ctx context.Context, config *domain.EdgeRe
 		// monitor still has to page its expiring certificate, and a down monitor
 		// still has to retire a renewed one. Maintenance suppression is decided
 		// inside the evaluator from the same window set the check used.
-		certificate, err := EvaluateCertAlertPaging(CertAlertPagingInput{Config: config, Monitor: m, Assignment: assignment, Observation: o, Prior: before.Certificate, PriorCursor: before.CertificateIncident, Maintenance: maintenance, Now: at, NewID: newUUIDv4})
+		certificate, err := EvaluateCertAlertPaging(CertAlertPagingInput{Config: config, Monitor: m, Assignment: assignment, Observation: o, Prior: before.Certificate, PriorCursor: before.CertificateIncident, DroppedChannels: before.DroppedChannels, Maintenance: maintenance, Now: at, NewID: newUUIDv4})
 		if err != nil {
 			return domain.RegionalObservation{}, err
 		}

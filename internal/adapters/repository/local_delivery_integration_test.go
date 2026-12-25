@@ -188,6 +188,20 @@ func newReviewPipeline(t *testing.T, engine string, activate bool) reviewPipelin
 	return reviewPipeline{f, repos, monitor, heartbeats, consumer, outbox, sender, active}
 }
 
+// useProductionAuthority adds the key and the final check that production uses.
+// Without the key, every settings change looks like a changed channel.
+func (p reviewPipeline) useProductionAuthority(t *testing.T) {
+	t.Helper()
+	protector, err := auth.NewProbeConfigProtector(bytes.Repeat([]byte{37}, 32))
+	if err != nil {
+		t.Fatal(err)
+	}
+	encoder := probe.LocalConfigEncoder{}
+	p.consumer.SetActivationRepository(repository.NewProbeActivationStore(p.f.db, encoder, protector))
+	authority := repository.NewOperativeDeliveryStore(p.f.db, probe.DeliveryCutoverCodec{}, protector, nil, encoder, protector)
+	p.consumer.SetProviderAuthority(authority, authority)
+}
+
 func (p reviewPipeline) record(t *testing.T, status domain.Status) {
 	t.Helper()
 	if err := p.heartbeats.Record(context.Background(), p.monitor, ports.CheckResult{Status: status, Message: "review sample", AssignmentGeneration: 1, ConfigRevision: 1}); err != nil {
@@ -828,9 +842,12 @@ func testLocalDeliveryRestartReclaim(t *testing.T, engine string) {
 	}
 }
 
-func testLocalDeliveryCompleteEscalationBehavior(t *testing.T, engine string) {
+// saved says what happens first after settings are saved during the outage: the
+// escalation step falls due, or a check sends a reminder. Empty means no save.
+func testLocalDeliveryCompleteEscalationBehavior(t *testing.T, engine, saved string) {
 	ctx := context.Background()
 	p := newReviewPipeline(t, engine, true)
+	p.useProductionAuthority(t)
 
 	// Create Channel 2 for escalation.
 	nid2 := p.f.notification(t, p.f.user(t))
@@ -909,6 +926,20 @@ func testLocalDeliveryCompleteEscalationBehavior(t *testing.T, engine string) {
 		t.Fatalf("expected step 0 alert sent, got %d", len(p.sender.alerts))
 	}
 
+	save := func() {
+		t.Helper()
+		p.monitor.Description = "saved during the outage"
+		if err := p.repos.MonitorRepo.Update(ctx, p.monitor); err != nil {
+			t.Fatal(err)
+		}
+		if activeCfg, err = refreshSvc.Refresh(ctx); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if saved == "step" {
+		save()
+	}
+
 	// Run due escalation step 1.
 	sent, err := escalationSvc.RunDue(ctx)
 	if err != nil {
@@ -920,9 +951,22 @@ func testLocalDeliveryCompleteEscalationBehavior(t *testing.T, engine string) {
 	if len(p.sender.alerts) != 1 {
 		t.Fatal("escalation runner performed provider I/O before the outbox consumer")
 	}
+	want := 2 // step 0 + step 1
+	if saved == "reminder" {
+		// A reminder under newer settings must not block the waiting step.
+		want = 3
+		save()
+		if _, err := p.f.db.ExecContext(ctx, "UPDATE notification_throttles SET last_attempt_at = ?", time.Now().UTC().Add(-2*time.Minute)); err != nil {
+			t.Fatal(err)
+		}
+		if err := p.heartbeats.Record(ctx, p.monitor, ports.CheckResult{Status: domain.StatusDown, Message: "still down", AssignmentGeneration: 1, ConfigRevision: activeCfg.Revision}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	time.Sleep(20 * time.Millisecond) // the last check before sending uses the database clock
 	p.send(t)
-	if len(p.sender.alerts) != 2 {
-		t.Fatalf("expected total 2 alerts (step 0 + step 1), got %d", len(p.sender.alerts))
+	if len(p.sender.alerts) != want {
+		t.Fatalf("expected total %d alerts, got %d", want, len(p.sender.alerts))
 	}
 
 	// Record UP (recovery).
@@ -1228,7 +1272,9 @@ func TestLocalDeliveryContract(t *testing.T) {
 			t.Run("InheritedAndDisabledChannels", func(t *testing.T) { testLocalDeliveryInheritedAndDisabledChannels(t, engine) })
 			t.Run("MaintenanceParity", func(t *testing.T) { testLocalDeliveryMaintenanceParity(t, engine) })
 			t.Run("RestartReclaim", func(t *testing.T) { testLocalDeliveryRestartReclaim(t, engine) })
-			t.Run("CompleteEscalationBehavior", func(t *testing.T) { testLocalDeliveryCompleteEscalationBehavior(t, engine) })
+			t.Run("CompleteEscalationBehavior", func(t *testing.T) { testLocalDeliveryCompleteEscalationBehavior(t, engine, "") })
+			t.Run("EscalationSurvivesReminderAfterSave", func(t *testing.T) { testLocalDeliveryCompleteEscalationBehavior(t, engine, "reminder") })
+			t.Run("EscalationSurvivesSaveBeforeNextCheck", func(t *testing.T) { testLocalDeliveryCompleteEscalationBehavior(t, engine, "step") })
 			t.Run("SourceEditsThroughSupportedAppPath", func(t *testing.T) { testLocalDeliverySourceEditsThroughSupportedAppPath(t, engine) })
 			t.Run("BootstrapWiringMustCreateOutboxWork", func(t *testing.T) { testLocalDeliveryBootstrapWiringMustCreateOutboxWork(t, engine) })
 			t.Run("ChannelEditMustRefreshWithoutManualTrigger", func(t *testing.T) { testLocalDeliveryChannelEditMustRefreshWithoutManualTrigger(t, engine) })
