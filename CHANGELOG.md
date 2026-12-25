@@ -46,8 +46,8 @@ at the bottom.
   now happens when the alert was dropped because its channel was edited or disabled for
   a while, or its monitor was paused. Certificate and capacity alerts of remote probes
   follow the same rule. This affected monitors on the hub and on remote probes, so both
-  need an upgrade. After it, an outage that is still open can send an alert that was
-  dropped earlier.
+  need an upgrade. After it, an alert that was dropped earlier can be sent if its problem
+  is still there.
 - Deleting a monitor no longer stops the history of its remote probe. If one of the
   monitor's alerts was still being retried, the hub accepted nothing more from that
   probe, by default for up to seven days. The hub needs an upgrade to get this fix.

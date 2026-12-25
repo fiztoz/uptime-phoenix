@@ -21,7 +21,8 @@ page a warning with its healthy measurement. The cursor records the committed
 delivery intent — stronger than the local after-success cursor — because the durable
 outbox owns retries and outcomes. Without an active channel there is no intent, so the
 cursor stays and the page is due as soon as a channel is active. The incident still
-opens, follows its state and closes, and its recovery pages only if the problem did.
+opens, follows its state and closes, and its recovery pages only if a page for the
+problem was queued, even one that was dropped later.
 
 One capacity incident per monitor, assignment generation and condition kind is
 an identity, not a state: a warning/error change restates the open `firing`
