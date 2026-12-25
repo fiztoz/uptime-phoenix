@@ -268,6 +268,25 @@ and a restart; only the check result and provider are controlled. The repository
 need both engines, and `WaitingAlertAfterListChange` publishes each change of a probe's
 own channel list from the hub. None of them runs a released probe binary.
 
+A check can carry an outage, a certificate and capacity measurements at once. An error
+in one part discards the whole check, and an error in the current-state snapshot
+disconnects the probe, so these combinations have their own regressions:
+
+```sh
+go test -race -count=1 ./internal/core/services -run 'CertAlertPaging|CapacityPaging'
+go test -race -count=1 ./internal/adapters/probe -run '^Test(CurrentSnapshotWithoutNewCapacitySamples|ConditionWireRoundTrip)$'
+go test -race -count=1 ./internal/adapters/repository/edge -run '^TestEdge(FailingSiteWithExpiringCertificate|BothCapacityChecksChangeTogether|CapacityAlertChangesAfterSettingsSave|UpsideDownDatabaseWithCapacityWarning|TypeChangeRetiresCapacityState|WaitingAlertKindTurnedOff)$'
+
+# Destructive repository fixtures: use ONLY an owned disposable MariaDB database.
+: "${TEST_MARIADB_DSN:?Set an owned disposable MariaDB test database}"
+go test -race -count=1 -v ./internal/adapters/repository -run '^TestProbeCapacityStateAcceptance$'
+```
+
+The last one needs both engines, with no skips. When you change this path, also run a
+real hub and probe for at least 45 seconds with a database monitor that has a session or
+storage check. The probe sends a snapshot every 15 seconds and must stay online. Repeat it
+with the database stopped and in a maintenance window.
+
 ### API key last use
 
 ```sh

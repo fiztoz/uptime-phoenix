@@ -118,13 +118,19 @@ func (s *EdgeRecordingService) Record(ctx context.Context, config *domain.EdgeRe
 			if prior != nil {
 				open = prior.Alert
 			}
-			alert, err := EvaluateCapacityPaging(CapacityPagingInput{
-				Config: config, Monitor: m, ProbeID: i.ProbeID, Assignment: assignment,
-				Evidence: evaluation.State, Previous: priors[raw.Kind], Prior: prior,
-				Incident: open, Maintenance: maintenance, Now: at, NewID: newUUIDv4,
-			})
-			if err != nil {
-				return domain.RegionalObservation{}, err
+			// Upside-down mode turns a reachable database into a failed check that
+			// still carries measurements. An alert cannot be queued on a check with
+			// retries left; the next decided check compares the same cursor again.
+			var alert *domain.EdgeConditionAlertWork
+			if o.Status != domain.StatusPending {
+				alert, err = EvaluateCapacityPaging(CapacityPagingInput{
+					Config: config, Monitor: m, ProbeID: i.ProbeID, Assignment: assignment,
+					Evidence: evaluation.State, Previous: priors[raw.Kind], Prior: prior,
+					Incident: open, Maintenance: maintenance, Now: at, NewID: newUUIDv4,
+				})
+				if err != nil {
+					return domain.RegionalObservation{}, err
+				}
 			}
 			work := domain.EdgeConditionWork{State: evaluation.State, ExpectedVersion: versions[raw.Kind], Alert: alert}
 			if evaluation.Transition != nil {
@@ -147,7 +153,7 @@ func (s *EdgeRecordingService) Record(ctx context.Context, config *domain.EdgeRe
 			o.Conditions = append(o.Conditions, evaluation.State.ConditionObservation)
 		}
 		for _, stored := range before.Conditions {
-			if !ConditionKindEnabled(m.Config, stored.Kind) {
+			if !capacityCheckEnabled(m, stored.Kind) {
 				retired := domain.EdgeConditionState{ConditionEvidence: stored.ConditionEvidence, AlertSourceID: stored.AlertSourceID, DeliveredState: stored.DeliveredState, Alert: stored.Alert, Version: stored.Version}
 				conditionWorks = append(conditionWorks, domain.EdgeConditionWork{
 					State:           domain.ConditionEvidence{ConditionObservation: domain.ConditionObservation{Kind: stored.Kind}},

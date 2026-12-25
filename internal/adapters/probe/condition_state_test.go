@@ -114,6 +114,12 @@ func TestConditionWireRoundTrip(t *testing.T) {
 		if _, _, err := encodeCurrentSnapshot(source); err == nil {
 			t.Fatal("snapshot evidence must not disagree with the immutable payload")
 		}
+		measuredElsewhere, percent := evidence, 12.0
+		measuredElsewhere.Percent = &percent
+		source.States[0].Conditions = []domain.ConditionEvidence{measuredElsewhere}
+		if _, _, err := encodeCurrentSnapshot(source); err == nil {
+			t.Fatal("snapshot evidence must repeat the measurement of its own payload")
+		}
 		forged := evidence
 		forged.EffectiveState = nil
 		source.States[0].Conditions = []domain.ConditionEvidence{forged}

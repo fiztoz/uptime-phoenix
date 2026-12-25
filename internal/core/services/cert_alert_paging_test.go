@@ -107,7 +107,7 @@ func TestCertAlertPagingRequiresTrustedContext(t *testing.T) {
 		"other assignment": func(in *CertAlertPagingInput) {
 			in.Prior = &domain.EdgeCertAlertState{MonitorID: 1, AssignmentGeneration: 9, ConfigRevision: 3, UpdatedAt: now}
 		},
-		"pending status": func(in *CertAlertPagingInput) { in.Observation.Status = domain.StatusPending },
+		"maintenance status without a window": func(in *CertAlertPagingInput) { in.Observation.Status = domain.StatusMaintenance },
 		"unbounded issuer": func(in *CertAlertPagingInput) {
 			in.Observation.TLS = &domain.TLSObservation{NotAfter: notAfter, DaysRemaining: 5, Issuer: strings.Repeat("x", 257)}
 		},
@@ -136,6 +136,23 @@ func TestCertAlertPagingRequiresTrustedContext(t *testing.T) {
 				t.Fatalf("invalid context accepted: work=%+v err=%v", work, err)
 			}
 		})
+	}
+}
+
+// A failed check with retries left must neither page nor fail: an error discards
+// the check, and with it the retry count that leads to the outage alert.
+func TestCertAlertPagingWaitsForRetries(t *testing.T) {
+	now := time.Now().UTC().Truncate(time.Second)
+	c, a := certFixture()
+	ids := &certIDs{}
+	in := certCase{now: now, evidence: certEvidence(5, now.AddDate(0, 0, 5)), ids: ids}.input(c, a)
+	in.Observation.Status = domain.StatusPending
+	if work, err := EvaluateCertAlertPaging(in); err != nil || work != nil || ids.issued != 0 {
+		t.Fatalf("pending check paged or failed: %+v %v ids=%d", work, err, ids.issued)
+	}
+	in.Observation.Status = domain.StatusDown
+	if work, err := EvaluateCertAlertPaging(in); err != nil || work == nil || len(work.Intents) == 0 {
+		t.Fatalf("confirmed outage lost the certificate alert: %+v %v", work, err)
 	}
 }
 

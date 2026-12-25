@@ -26,9 +26,9 @@ func encodeCurrentSnapshot(source domain.EdgeCurrentSnapshot) (StateSnapshot, []
 		if !ok || event.Kind != "observation" || event.Seq != Decimal(state.Seq) || observation.MonitorID != state.MonitorID || observation.AssignmentGeneration != Decimal(state.AssignmentGeneration) {
 			return snapshot, nil, errors.New("unsupported or inconsistent current evidence")
 		}
-		// Evaluated condition state must describe exactly the raw evidence the
-		// immutable observation payload retains.
-		if !conditionEvidenceMatchesPayload(state.Conditions, observation.Conditions) {
+		// The evaluated condition state must agree with every measurement in the
+		// immutable observation payload.
+		if !conditionEvidenceCoversPayload(state.Conditions, observation.Conditions) {
 			return snapshot, nil, errors.New("inconsistent current condition evidence")
 		}
 		snapshot.States = append(snapshot.States, MonitorState{MonitorID: state.MonitorID, AssignmentGeneration: Decimal(state.AssignmentGeneration), LastObservationSeq: event.Seq, ObservedAt: event.ObservedAt, Status: observation.Status, DownCount: observation.DownCount, Ping: observation.Ping, Message: observation.Message, Conditions: wireConditionEvidenceList(state.Conditions), TLS: observation.TLS, ActiveSourceAlertID: state.ActiveSourceAlertID})

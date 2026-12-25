@@ -107,6 +107,7 @@ func EvaluateCapacityPaging(in CapacityPagingInput) (*domain.EdgeConditionAlertW
 		restated := *open
 		restated.TransitionVersion++
 		restated.Reason = content.Message
+		restated.ConfigRevision = in.Config.Metadata.Revision
 		work.Incident = &restated
 		work.OpenAlertID = open.SourceAlertID
 	case recovery:
