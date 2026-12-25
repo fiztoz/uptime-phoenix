@@ -65,6 +65,12 @@ export interface NotificationGroupAssignment {
   name: string;
 }
 
+/** One remote probe whose own alert list contains a notification. */
+export interface NotificationProbeAssignment {
+  id: string;
+  name: string;
+}
+
 /**
  * Reverse assignment list from GET /api/notifications/:id/assignments.
  * Direct attachments only — a folder link does not expand to the monitors inside it.
@@ -72,6 +78,8 @@ export interface NotificationGroupAssignment {
 export interface NotificationAssignments {
   monitors: NotificationMonitorAssignment[];
   groups: NotificationGroupAssignment[];
+  /** Admins only; empty for everyone else. */
+  probes: NotificationProbeAssignment[];
 }
 
 export const notificationsApi = {

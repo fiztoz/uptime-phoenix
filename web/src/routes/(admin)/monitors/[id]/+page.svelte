@@ -1693,6 +1693,11 @@
             </div>
           {/each}
         </div>
+        {#if hasRemoteRegions}
+          <p class="mt-3 text-xs text-muted-foreground">
+            {m.monitor_detail_probe_channels_note()}
+          </p>
+        {/if}
       {/if}
     </div>
   {/if}

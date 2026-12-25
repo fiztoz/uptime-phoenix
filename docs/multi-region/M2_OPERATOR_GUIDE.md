@@ -194,6 +194,15 @@ monitor alert from that probe somewhere else, for example to the team in that
 region. The list replaces the monitor's channels on that probe; it is not added
 to them.
 
+Admins set it in the web interface under **Probes**, on the probe's own page, in
+**Alert channels**. Tick the channels to use and save. Tick none and save to clear
+the list. If another admin saved the list in the meantime, the page keeps your
+choices, saves nothing and asks you to load the latest list. A paused probe has to
+be resumed first. The hub's own Local probe has no list. A channel's page names
+the probes that use it.
+
+The same setting from the command line:
+
 ```sh
 phoenix-probe-admin status --probe-id UUID   # read alert_channels.revision
 phoenix-probe-admin alert-channels --probe-id UUID --expected-revision 0 \
@@ -220,7 +229,7 @@ What the list does and does not cover:
 
 - It covers the first notification, reminders, recovery, certificate and
   capacity alerts for monitors on that probe, with the hub up or down.
-- A monitor with no channels of its own stays silent on the probe.
+- The list adds no alerts to a monitor with no channels of its own.
 - Escalation steps still use the channels in the escalation policy.
 - Checks that run on the hub, folder alerts, aggregate alerts and
   lost-connection alerts keep their own channels.
@@ -252,8 +261,8 @@ later alerts. So do not remove a channel during an incident if its alert may sti
 be waiting. This needs an upgraded probe: an older one drops all its waiting
 alerts when any of its settings change.
 
-The web interface, configuration-as-code and backup export do not carry this list
-yet. Record it before you restore a hub from an export.
+Configuration-as-code and backup export do not carry this list yet. Record it
+before you restore a hub from an export.
 
 ## Connection-watchdog settings
 

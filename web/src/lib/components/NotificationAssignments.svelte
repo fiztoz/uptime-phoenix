@@ -6,6 +6,8 @@
    *
    * A folder attachment alerts on the folder's own derived status. It is
    * not a shortcut for attaching every monitor inside the folder.
+   *
+   * Probes are listed read-only: their list is edited on the probe's page.
    */
   import {
     notificationsApi,
@@ -37,6 +39,7 @@
   let assignments = $state<NotificationAssignments>({
     monitors: [],
     groups: [],
+    probes: [],
   });
 
   let allMonitors = $state<Monitor[]>([]);
@@ -292,7 +295,7 @@
         </button>
       </div>
     {:else}
-      {#if assignments.monitors.length === 0 && assignments.groups.length === 0}
+      {#if assignments.monitors.length === 0 && assignments.groups.length === 0 && assignments.probes.length === 0}
         <p class="text-sm text-muted-foreground">
           {m.notification_assignments_empty()}
         </p>
@@ -389,6 +392,36 @@
                       {m.notification_assignments_unassign()}
                     </button>
                   {/if}
+                </li>
+              {/each}
+            </ul>
+          </div>
+        {/if}
+
+        {#if assignments.probes.length > 0}
+          <div>
+            <p
+              class="mb-1.5 text-[11px] font-medium uppercase tracking-wide text-muted-foreground"
+            >
+              {m.notification_assignments_probes()}
+            </p>
+            <p class="mb-2 text-xs text-muted-foreground">
+              {m.notification_assignments_probes_help()}
+            </p>
+            <ul class="overflow-hidden rounded-lg border border-border">
+              {#each assignments.probes as probe, i (probe.id)}
+                <li
+                  class="px-4 py-3 text-sm {i !== assignments.probes.length - 1
+                    ? 'border-b border-border'
+                    : ''}"
+                  data-testid="notification-assigned-probe"
+                >
+                  <a
+                    href="/probes/{probe.id}"
+                    class="block truncate font-medium text-foreground underline-offset-2 hover:underline"
+                  >
+                    {probe.name}
+                  </a>
                 </li>
               {/each}
             </ul>

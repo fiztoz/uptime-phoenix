@@ -2430,6 +2430,7 @@ npx playwright test --config=tests/e2e.config.ts --headed
 | `02-monitor-crud.spec.ts` | Create/edit/delete monitors |
 | `14-oauth-consent.spec.ts` | MCP app consent page: fixed sign-in continuation, not-enabled state on the real server, and (with only the two consent endpoints stubbed) one exact decision, no resend after an unclear answer, expiry and another tab's account change |
 | `15-connected-apps.spec.ts` | Settings "Connected apps": hidden while the backend is disabled (real server), exact-cursor paging, unavailable registrations, one confirmed DELETE per disconnect, no automatic resend |
+| `16-probe-alert-channels.spec.ts` | A probe's own alert channels on its page: no list, save, hide target, refused stale save, clear, probe paused before or during a save, refusal for a pause that is already over, Local probe, non-admin |
 
 ### 8.4 Writing New E2E Tests
 
@@ -2973,6 +2974,13 @@ no list. The others cover scope, channel deletion, concurrent CAS and restart,
 late rollback, bounds, and the migration round trip. The API contract runs the
 production router. `python3 -B scripts/m6_dual_engine_gate.py` requires every
 MariaDB leaf. These tests use the current edge code, not a released probe binary.
+
+For the page, run `cd web && bun test src/lib/probe-alert-channels.test.ts` and
+`bun run test:e2e e2e/16-probe-alert-channels.spec.ts`. The browser test uses a
+real hub and reads each save back through the API. It covers no list, saving,
+hiding the target, a refused stale save, clearing, a probe that is paused before or
+during a save, the Local probe and a user who is not an admin. Only the refusal for a
+pause that is already over is stubbed. It does not send an alert.
 
 ## M3 certificate source storage
 
