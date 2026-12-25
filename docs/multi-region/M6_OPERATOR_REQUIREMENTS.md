@@ -207,10 +207,11 @@ unrecoverable. All processes of one installation must use the same key.
    `prepare-reset`, `probe reset-stream --plan-file`, then `activate-reset`.
    Do not copy a live database onto a second VM and start it.
 3. Preserve and verify the reset archive. Reset retains the old SQLite history
-   in that archive, but clears the active telemetry queue, alerts, regional
-   state, delivery outbox, watchdog state and gaps and starts the new stream at
-   sequence zero. It does **not** replay archived observations automatically.
-   Restart produces fresh telemetry. Keep the hub's clear-history fences; a
+   in that archive, but clears the active telemetry queue, alerts, regional,
+   certificate and capacity state, delivery outbox, watchdog state and gaps and
+   starts the new stream at sequence zero. It does **not** replay archived
+   observations automatically. Restart produces fresh telemetry, and alerts for
+   problems that are still there are sent again. Keep the hub's clear-history fences; a
    reset is not permission to resurrect cleared history.
 4. If you skipped step 2, the probe stays Disconnected until its local check
    scheduler numbers `last_created_seq` past the hub's `committed_seq` (every

@@ -1,6 +1,7 @@
 package edge
 
 import (
+	"strings"
 	"testing"
 	"time"
 
@@ -154,5 +155,89 @@ func TestEdgeCapacityPagingLifecycle(t *testing.T) {
 	var transitions int
 	if err := reopened.db.NewRaw("SELECT COUNT(*) FROM edge_alerts WHERE subject_kind = 'capacity'").Scan(ctx, &transitions); err != nil || transitions != 2 {
 		t.Fatal("incident identities wrong", transitions, err)
+	}
+}
+
+// A confirmed capacity alert stays due while no channel is active and during a
+// maintenance window. The hub still learns about every change of an open problem.
+func TestEdgeCapacityAlertWaitsUntilItCanBeSent(t *testing.T) {
+	for _, off := range []struct {
+		name string
+		edit func(*probe.ConfigSnapshot)
+	}{
+		{"disabled", func(s *probe.ConfigSnapshot) { s.NotificationChannels[0].Active = false }},
+		{"unlinked", func(s *probe.ConfigSnapshot) {
+			s.Assignments[0].NotificationIDs, s.Assignments[0].NotificationLinks = []int64{}, []probe.ConfigNotificationLink{}
+		}},
+	} {
+		for _, tc := range []struct {
+			name, steps, sent string
+			events            int // incident changes reported to the hub
+		}{
+			{"turned on later", "off warning warning on warning warning", "warning", 1},
+			{"state changed first", "off warning error on error error", "error", 2},
+			{"recovered first", "off warning ok on ok", "", 2},
+			{"recovery after a late alert", "off warning on warning ok", "warning ok", 2},
+			{"turned off after an alert", "warning off error on error ok", "warning error ok", 3},
+			{"turned off and recovered", "warning off ok on ok warning", "warning warning", 3},
+			{"dropped before two changes", "fail warning off error warning on warning warning", "warning", 3},
+			{"only the second alert dropped", "warning fail error off on error error", "warning error", 2},
+			{"turned on during the recovery", "off warning ok1 on ok1", "", 2},
+			{"repaired before it was turned on", "off warning on ok1 ok1", "", 2},
+			{"dropped, then repaired", "fail warning off on ok1 ok1", "ok", 2},
+			{"back at the state it was told", "warning off error warning on warning", "warning", 3},
+			{"changed in a window without a channel", "off warning window error clear on error", "error", 2},
+			{"changed in a window", "warning window error clear error", "warning error", 2},
+			{"recovered in a window", "warning window ok clear ok", "warning ok", 2},
+		} {
+			t.Run(off.name+"/"+tc.name, func(t *testing.T) {
+				h := newQueuedAlertHarness(t)
+				config := h.apply(func(s *probe.ConfigSnapshot) { queuedDatabase(s) })
+				on := h.snapshot
+				at, checks := time.Now().UTC(), 0
+				percent := map[string]float64{"ok": 10, "warning": 84, "error": 97}
+				for _, step := range strings.Fields(tc.steps) {
+					switch step {
+					case "fail":
+						h.sender.failOnce = true
+					case "off":
+						config = h.apply(off.edit)
+					case "window", "clear":
+						config = h.window(step == "window")
+					case "on":
+						config = h.apply(func(s *probe.ConfigSnapshot) {
+							s.NotificationChannels[0].Active = true
+							s.Assignments[0].NotificationIDs, s.Assignments[0].NotificationLinks = on.Assignments[0].NotificationIDs, on.Assignments[0].NotificationLinks
+						})
+					default:
+						samples := 2 // a changed state counts from its second sample
+						state, single := strings.CutSuffix(step, "1")
+						if single {
+							samples = 1
+						}
+						for range samples {
+							h.recordResult(config, capacityResult(domain.ConditionState(state), percent[state]), at.Add(time.Duration(checks)*time.Second))
+							checks++
+						}
+					}
+					h.deliver(h.configs)
+				}
+				sent := make([]string, 0, len(h.sender.alerts))
+				for _, alert := range h.sender.alerts {
+					sent = append(sent, string(alert.ConditionState))
+				}
+				if got := strings.Join(sent, " "); got != tc.sent {
+					t.Errorf("sent %q; want %q", got, tc.sent)
+				}
+				if got := certCount(t, h.store, "SELECT COUNT(*) FROM edge_telemetry_outbox WHERE kind = 'alert.transition'"); got != tc.events {
+					t.Errorf("%d incident changes reported to the hub; want %d", got, tc.events)
+				}
+				// Nothing is queued only to be dropped: just a failed first call leaves an
+				// alert waiting here.
+				if got := certCount(t, h.store, "SELECT COUNT(*) FROM edge_delivery_outbox WHERE status = 'superseded'"); got != strings.Count(tc.steps, "fail") {
+					t.Errorf("%d alerts dropped; want %d", got, strings.Count(tc.steps, "fail"))
+				}
+			})
+		}
 	}
 }

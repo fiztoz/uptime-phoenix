@@ -8,6 +8,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -553,4 +554,112 @@ func TestEdgeStreamResetRetrySyncsPreviouslyPublishedArchiveBeforeCommit(t *test
 		t.Fatal("retry did not attempt archive directory sync")
 	}
 	assertResetSource(t, s, plan.PreviousStreamID, 2)
+}
+
+// reset moves the probe to a new stream, as the operator command does, and opens
+// its storage again.
+func (h *queuedAlertHarness) reset() {
+	h.t.Helper()
+	if err := h.store.Close(); err != nil {
+		h.t.Fatal(err)
+	}
+	protector, err := auth.NewProbeConfigProtector(bytes.Repeat([]byte{0x42}, 32))
+	if err != nil {
+		h.t.Fatal(err)
+	}
+	stopped, err := OpenForStreamReset(h.t.Context(), h.dir, testIdentity(), WithStreamResetProtection(protector))
+	if err != nil {
+		h.t.Fatal(err)
+	}
+	binding, _ := offer()
+	plan := domain.ProbeStreamResetPlan{ResetID: uuid.NewString(), HubID: testHubID, ProbeID: testIdentity().ProbeID, EnrollmentID: binding.EnrollmentID, PreviousStreamID: testIdentity().StreamID, StreamID: uuid.NewString(), Fingerprint: testIdentity().Fingerprint, CredentialVersion: 1, CertificateVersion: 1, HubCommittedSeq: 500, ConnectionGeneration: 10, PreparedAt: time.Now().UTC().Truncate(time.Microsecond)}
+	_, err = stopped.ResetStream(h.t.Context(), plan)
+	if closed := stopped.Close(); err != nil || closed != nil {
+		h.t.Fatal("reset: ", err, closed)
+	}
+	store, err := Open(h.t.Context(), h.dir, testIdentity(), WithStreamResetProtection(protector), WithTelemetryEncoder(probe.EdgeTelemetryEncoder{}))
+	if err != nil {
+		h.t.Fatal("start after the reset: ", err)
+	}
+	h.t.Cleanup(func() { _ = store.Close() })
+	h.use(store)
+}
+
+// A reset starts over with every monitor. A problem that is still there opens a
+// new incident under the new stream and is alerted again.
+func TestEdgeStreamResetWithOpenAlerts(t *testing.T) {
+	for _, kind := range droppedAlertKinds() {
+		t.Run(kind.name, func(t *testing.T) {
+			h := newQueuedAlertHarness(t)
+			config := h.apply(kind.edit)
+			at, checks := time.Now().UTC(), 0
+			check := func() {
+				t.Helper()
+				for _, result := range kind.checks {
+					h.recordResult(config, result, at.Add(time.Duration(checks)*time.Second))
+					checks++
+				}
+			}
+			check()
+			h.expectSent(kind.alert)
+			h.reset()
+			check()
+			h.expectSent(kind.alert, kind.alert)
+		})
+	}
+}
+
+// Every table is either cleared by a reset or kept on purpose. A new table has
+// to be added to one of the two lists.
+func TestEdgeStreamResetCoversEveryTable(t *testing.T) {
+	kept := []string{
+		"edge_applied_commands", "edge_assignments", "edge_certificate_rotations", "edge_certificate_state",
+		"edge_config", "edge_credential_rotations", "edge_credential_state", "edge_credentials",
+		"edge_delivery_cutover_gates", "edge_delivery_preparations", "edge_identity", "edge_metadata_budget",
+		"edge_migration_locks", "edge_migrations", "edge_provider_attempts", "edge_regional_delivery_applications",
+		"edge_stream_resets",
+	}
+	s, _ := testStore(t)
+	var tables []string
+	if err := s.db.NewRaw("SELECT name FROM sqlite_schema WHERE type = 'table' AND name LIKE 'edge_%' ORDER BY name").Scan(t.Context(), &tables); err != nil {
+		t.Fatal(err)
+	}
+	covered := slices.Concat(kept, streamResetTables)
+	slices.Sort(covered)
+	if !slices.Equal(tables, covered) {
+		t.Fatalf("tables %q; a reset covers %q", tables, covered)
+	}
+}
+
+// Older versions left the state of session and storage checks behind. The probe
+// then could not record those databases any more.
+func TestEdgeMigrationRemovesLeftoversOfOldReset(t *testing.T) {
+	healthy, full := capacityResult(domain.ConditionStateOK, 10), capacityResult(domain.ConditionStateWarning, 84)
+	for _, tc := range []struct {
+		name   string
+		result ports.CheckResult
+		down   bool // the first check after the reset has no measurements
+	}{{"healthy", healthy, false}, {"full", full, false}, {"healthy, then down", healthy, true}, {"full, then down", full, true}} {
+		t.Run(tc.name, func(t *testing.T) {
+			h := newQueuedAlertHarness(t)
+			config := h.apply(func(s *probe.ConfigSnapshot) { queuedDatabase(s) })
+			at := time.Now().UTC()
+			h.recordResult(config, tc.result, at)
+			h.recordResult(config, tc.result, at.Add(time.Second))
+			for _, table := range []string{"edge_watchdog_state", "edge_delivery_outbox", "edge_regional_state", "edge_alerts", "edge_telemetry_outbox", "edge_gaps"} {
+				if _, err := h.store.db.ExecContext(t.Context(), "DELETE FROM "+table); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if tc.down {
+				h.recordResult(config, ports.CheckResult{Status: domain.StatusDown, Message: "refused"}, at.Add(2*time.Second))
+			}
+			if err := execCutoverMigration(t, h.store, "018_reset_leftovers.tx.up.sql"); err != nil {
+				t.Fatal(err)
+			}
+			h.recordResult(config, tc.result, at.Add(3*time.Second))
+			h.recordResult(config, tc.result, at.Add(4*time.Second))
+			h.expectState(domain.StatusUp, 0)
+		})
+	}
 }

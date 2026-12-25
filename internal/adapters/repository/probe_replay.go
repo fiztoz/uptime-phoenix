@@ -508,8 +508,9 @@ func (s *ProbeReplayStore) replayFacts(ctx context.Context, tx bun.Tx, session d
 				// The subject decides which delivery kinds may follow, so it is read back
 				// from the accepted mirror instead of being assumed. Subject kind is
 				// immutable for an incident ID, so the stored row is authoritative.
+				// Deleting a monitor deletes that row: then only this event is refused.
 				var subjectKind string
-				if err := tx.NewRaw("SELECT subject_kind FROM probe_incidents WHERE source_alert_id = ?", d.SourceAlertID).Scan(ctx, &subjectKind); err != nil {
+				if err := tx.NewRaw("SELECT subject_kind FROM probe_incidents WHERE source_alert_id = ?", d.SourceAlertID).Scan(ctx, &subjectKind); err != nil && !errors.Is(err, sql.ErrNoRows) {
 					return f, err
 				}
 				f.ParentTransition.SubjectKind = subjectKind
@@ -517,7 +518,7 @@ func (s *ProbeReplayStore) replayFacts(ctx context.Context, tx bun.Tx, session d
 				return f, domain.ErrInternal
 			}
 			f.ConfigRevision = *parent.ConfigRevision
-			if d.EventKind == domain.DeliveryEventProbeConnection {
+			if d.EventKind == domain.DeliveryEventProbeConnection || d.NotificationVersion > f.ConfigRevision {
 				// V1 dependency versions equal their enclosing snapshot revision.
 				// A resend can use a newer graph without another outage transition.
 				f.ConfigRevision = d.NotificationVersion

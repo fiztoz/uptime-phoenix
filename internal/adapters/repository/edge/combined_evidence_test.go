@@ -223,3 +223,19 @@ func TestEdgeTypeChangeRetiresCapacityState(t *testing.T) {
 	}
 	h.expectSent("capacity_condition UP")
 }
+
+// A gRPC server may answer that it does not know the health of a service. That
+// is a result, but neither an outage nor a recovery.
+func TestEdgeUnknownHealthIsRecorded(t *testing.T) {
+	h := newQueuedAlertHarness(t)
+	config := h.apply(nil)
+	h.record(config, domain.StatusPending)
+	h.expectState(domain.StatusPending, 0)
+	h.expectSent()
+	h.record(config, domain.StatusDown)
+	h.record(config, domain.StatusPending)
+	h.expectState(domain.StatusPending, 0)
+	h.expectSent("status_change DOWN")
+	h.record(config, domain.StatusUp)
+	h.expectSent("status_change DOWN", "status_change UP")
+}

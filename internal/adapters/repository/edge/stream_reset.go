@@ -312,6 +312,10 @@ func (s *Store) validateResetMaterial(ctx context.Context, tx bun.Tx, i domain.E
 	return nil
 }
 
+// streamResetTables hold the evidence of one stream. A table comes before the
+// tables it refers to.
+var streamResetTables = []string{"edge_watchdog_state", "edge_delivery_outbox", "edge_regional_state", "edge_cert_alert_state", "edge_condition_state", "edge_alerts", "edge_telemetry_outbox", "edge_gaps"}
+
 func (s *Store) commitStreamReset(ctx context.Context, archived domain.EdgeStreamResetRecord) (domain.EdgeStreamResetRecord, error) {
 	result := archived
 	result.State, result.AppliedAt = "applied", s.commandNow().UTC().Truncate(time.Microsecond)
@@ -351,7 +355,7 @@ func (s *Store) commitStreamReset(ctx context.Context, archived domain.EdgeStrea
 		}
 		// History survives in the authenticated archive under its original epoch.
 		// Retain immutable command hashes and rotation high-water in the active DB.
-		for _, table := range []string{"edge_watchdog_state", "edge_delivery_outbox", "edge_regional_state", "edge_alerts", "edge_telemetry_outbox", "edge_gaps"} {
+		for _, table := range streamResetTables {
 			if _, err := tx.ExecContext(ctx, "DELETE FROM "+table); err != nil {
 				return err
 			}

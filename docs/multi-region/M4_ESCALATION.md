@@ -31,7 +31,8 @@ while the incident is still firing. Acknowledgement and recovery leave that
 status, which is what supersedes unsent availability work. If a maintenance
 window is active at send time, the existing edge delivery worker supersedes
 the queued send, the same way it treats a direct notification. The ladder step
-is still consumed.
+is still consumed. Unlike a direct notification, it is not queued again after the
+window.
 
 Public `include_ack_url` stays off on remote channels. Remote acknowledgement
 is the existing authenticated hub command.

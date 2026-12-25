@@ -40,6 +40,36 @@ at the bottom.
 
 ### Fixed
 
+- An outage alert that a maintenance window dropped before it was sent is no longer
+  lost. If the monitor is still down after the window, the alert is raised again, once
+  any retries have failed. Before, nobody was told unless reminders were on. The same
+  now happens when the alert was dropped because its channel was edited or disabled for
+  a while, or its monitor was paused. Certificate and capacity alerts of remote probes
+  follow the same rule. This affected monitors on the hub and on remote probes, so both
+  need an upgrade. After it, an alert that was dropped earlier can be sent if its problem
+  is still there.
+- Deleting a monitor no longer stops the history of its remote probe. If one of the
+  monitor's alerts was still being retried, the hub accepted nothing more from that
+  probe, by default for up to seven days. The hub needs an upgrade to get this fix.
+- `probe reset-stream` works while a certificate alert is open. It failed, and the
+  probe could not start again. After a successful reset, a database monitor with a
+  session or storage check could stop recording; the upgrade repairs such a probe when
+  it starts. To finish a reset that failed, run the same command with the same plan
+  file. Alerts for problems that are still there are sent again after a reset. Probes
+  need an upgrade to get this fix.
+- A remote probe records gRPC checks whose service answers that its health is unknown.
+  It discarded them. They now show as pending, as they do for monitors on the hub.
+  Probes need an upgrade to get this fix.
+- A capacity alert of a remote probe that comes up while no alert channel is active is
+  sent once a channel is active, if the problem is still there. It was never sent.
+  Probes need an upgrade to get this fix.
+- An escalation alert of the hub is no longer lost when other settings are saved during
+  the outage. It was never sent if its step fell due before the monitor's next check, or
+  if a reminder went out while it was still waiting. The hub needs an upgrade to get
+  this fix.
+- The delivery history shows two kinds of messages from remote probes that were sent
+  but missing there: reminders after a settings save, and the summary for a channel
+  that never got the outage alert. The hub needs an upgrade to get this fix.
 - A remote probe no longer misses the outage of an HTTPS monitor that has both
   certificate alerts and retries on. When the site answered with an error, the probe
   discarded every failed check, so it recorded no outage and sent no alert. Probes

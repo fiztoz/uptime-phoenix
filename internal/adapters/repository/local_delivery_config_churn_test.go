@@ -6,9 +6,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/fiztoz/uptime-phoenix/internal/adapters/auth"
-	"github.com/fiztoz/uptime-phoenix/internal/adapters/probe"
-	"github.com/fiztoz/uptime-phoenix/internal/adapters/repository"
 	"github.com/fiztoz/uptime-phoenix/internal/core/domain"
 	"github.com/fiztoz/uptime-phoenix/internal/core/ports"
 )
@@ -19,14 +16,7 @@ func TestLocalDeliverySurvivesConfigChurn(t *testing.T) {
 			for _, scenario := range []string{"description", "other monitor", "before refresh", "recovery", "rotated", "rotated restored", "disabled restored", "unlinked", "paused", "corrupt origin"} {
 				t.Run(scenario, func(t *testing.T) {
 					p := newReviewPipeline(t, engine, true)
-					protector, err := auth.NewProbeConfigProtector(bytes.Repeat([]byte{37}, 32))
-					if err != nil {
-						t.Fatal(err)
-					}
-					encoder := probe.LocalConfigEncoder{}
-					p.consumer.SetActivationRepository(repository.NewProbeActivationStore(p.f.db, encoder, protector))
-					authority := repository.NewOperativeDeliveryStore(p.f.db, probe.DeliveryCutoverCodec{}, protector, nil, encoder, protector)
-					p.consumer.SetProviderAuthority(authority, authority)
+					p.useProductionAuthority(t)
 					p.record(t, domain.StatusDown)
 					if scenario == "recovery" {
 						p.send(t)

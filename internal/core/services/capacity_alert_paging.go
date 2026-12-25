@@ -2,6 +2,7 @@ package services
 
 import (
 	"fmt"
+	"math"
 	"time"
 
 	"github.com/fiztoz/uptime-phoenix/internal/core/domain"
@@ -10,36 +11,42 @@ import (
 // CapacityPagingInput is one trusted assignment's capacity paging context. The
 // evaluation runs only at the source that owns the assignment.
 type CapacityPagingInput struct {
-	Config      *domain.EdgeResolvedConfig
-	Monitor     *domain.Monitor
-	ProbeID     string
-	Assignment  domain.EdgeResolvedAssignment
-	Evidence    domain.ConditionEvidence
-	Previous    *domain.MonitorCondition
-	Prior       *domain.EdgeConditionState
-	Incident    *domain.RegionalIncident
-	Maintenance bool
-	Now         time.Time
-	NewID       func() (string, error)
+	Config     *domain.EdgeResolvedConfig
+	Monitor    *domain.Monitor
+	ProbeID    string
+	Assignment domain.EdgeResolvedAssignment
+	Evidence   domain.ConditionEvidence
+	Previous   *domain.MonitorCondition
+	Prior      *domain.EdgeConditionState
+	Incident   *domain.RegionalIncident
+	// DroppedChannels comes from the same read as the open incident.
+	DroppedChannels map[string][]int64
+	// Hold means that no page may be queued on this check.
+	Hold  bool
+	Now   time.Time
+	NewID func() (string, error)
 }
 
 // EvaluateCapacityPaging decides the durable capacity paging work for one
 // evaluated condition. Paging is level-triggered against the delivered cursor,
 // exactly like the local MonitorConditionService: a confirmed warning or error
-// the operator has not been told about pages (a maintenance window defers the
-// page instead of consuming it), a changed warning/error re-pages under the same
-// incident identity, and a confirmed recovery pages once and resolves the open
-// incident. Maintenance suppresses the entire lifecycle without advancing the
-// cursor or quietly closing an incident that is still factually open. No
-// provider I/O happens here.
+// the operator has not been told about pages, a changed warning/error re-pages
+// under the same incident identity, and a confirmed recovery pages once and
+// resolves the open incident. A page that was dropped before it was sent is
+// raised again for the same incident. No provider I/O happens here.
+//
+// The cursor stays while a page cannot go out: on hold, or without an active
+// channel. The page is then due at a later check. An open incident follows a
+// changed state all the same, but on hold no incident opens or closes.
 func EvaluateCapacityPaging(in CapacityPagingInput) (*domain.EdgeConditionAlertWork, error) {
-	e := in.Evidence
+	e, open := in.Evidence, in.Incident
 	if in.Config == nil || in.Monitor == nil || in.NewID == nil {
 		return nil, domain.ErrValidation
 	}
-	// Unconfirmed candidates never page; the local contract pages only after
-	// two-sample confirmation.
-	if e.EffectiveState == nil {
+	// Candidates never page: the local contract pages only after two-sample
+	// confirmation. A state that is still due waits too while a check contradicts
+	// it, because its page would carry the healthy measurement of that check.
+	if e.EffectiveState == nil || e.ConsecutiveState != *e.EffectiveState {
 		return nil, nil
 	}
 	want := *e.EffectiveState
@@ -47,30 +54,37 @@ func EvaluateCapacityPaging(in CapacityPagingInput) (*domain.EdgeConditionAlertW
 	if in.Prior != nil {
 		delivered = in.Prior.DeliveredState
 	}
-	var open *domain.RegionalIncident
-	if in.Incident != nil {
-		open = in.Incident
+	previousState := domain.ConditionStateOK
+	if in.Previous != nil && in.Previous.State != "" {
+		previousState = in.Previous.State
 	}
-	pending := (want == domain.ConditionStateWarning || want == domain.ConditionStateError) && delivered != want
-	recovery := want == domain.ConditionStateOK && (delivered == domain.ConditionStateWarning || delivered == domain.ConditionStateError)
-	if (!pending && !recovery) || in.Maintenance {
+	problem := want != domain.ConditionStateOK
+	told := delivered == domain.ConditionStateWarning || delivered == domain.ConditionStateError
+	pending := problem && delivered != want
+	recovery := !problem && (told || open != nil)
+	restate := problem && open != nil && previousState != want
+	repeat := problem && open != nil && len(in.DroppedChannels[open.SourceAlertID]) > 0
+	if !pending && !recovery && !restate && !repeat || in.Hold && !restate {
 		return nil, nil
+	}
+	if open == nil && recovery || open != nil && (open.Status != domain.AlertStatusFiring ||
+		open.TransitionVersion == 0 || open.TransitionVersion == math.MaxInt64 || open.ConditionKind != e.Kind ||
+		open.MonitorID != in.Monitor.ID || open.AssignmentGeneration != in.Assignment.Generation) {
+		// A recovery page without its factually open incident is an inconsistent
+		// cursor. Fail loudly instead of manufacturing a recovery identity.
+		return nil, domain.ErrConflict
 	}
 
 	// The rendered snapshot reports the state plus the prior state the operator
 	// knows, matching the local condition alert copy. A delayed page repeats its
 	// own state on both sides, exactly as the local service renders it.
-	previousState := domain.ConditionStateOK
-	if in.Previous != nil && in.Previous.State != "" {
-		previousState = in.Previous.State
-	}
 	content := &domain.EdgeConditionAlertContent{
 		Kind: e.Kind, State: want, PreviousState: previousState,
 		Used: e.Used, Limit: e.Limit, Percent: e.Percent, Threshold: e.Threshold,
 		Unit: e.Unit, Resource: e.Resource, Scope: e.Scope, Source: e.Source,
 		Message: e.Message, ObservedAt: e.ObservedAt.UTC(),
 	}
-	if want == domain.ConditionStateOK {
+	if recovery {
 		content.Message = fmt.Sprintf("%s recovered to normal", conditionLabel(e.Resource, e.Kind))
 		if e.Percent != nil {
 			content.Message = fmt.Sprintf("%s recovered to %.1f%%", conditionLabel(e.Resource, e.Kind), *e.Percent)
@@ -82,75 +96,57 @@ func EvaluateCapacityPaging(in CapacityPagingInput) (*domain.EdgeConditionAlertW
 
 	now := in.Now.UTC()
 	work := &domain.EdgeConditionAlertWork{Content: content, DeliveredState: want}
+	incident := open
 	switch {
-	case pending && open == nil:
+	case open == nil:
 		id, err := in.NewID()
 		if err != nil {
 			return nil, err
 		}
-		work.Incident = &domain.RegionalIncident{
+		incident = &domain.RegionalIncident{
 			SourceAlertID: id, Scope: domain.IncidentScopeRegional, SubjectKind: domain.IncidentSubjectCapacity,
 			ConditionKind: e.Kind, ProbeID: in.ProbeID, MonitorID: in.Monitor.ID,
 			AssignmentGeneration: in.Assignment.Generation, Status: domain.AlertStatusFiring,
 			TransitionVersion: 1, StartedAt: now, Reason: content.Message, ConfigRevision: in.Config.Metadata.Revision,
 		}
-		work.OpenAlertID = id
-	case pending && open != nil:
+		work.Incident = incident
+	case restate || recovery:
 		// A warning/error change keeps the incident identity and restates it.
-		if open.Status != domain.AlertStatusFiring || open.TransitionVersion == 0 ||
-			open.ConditionKind != e.Kind || open.MonitorID != in.Monitor.ID || open.AssignmentGeneration != in.Assignment.Generation {
-			return nil, domain.ErrConflict
+		next := *open
+		next.TransitionVersion++
+		next.Reason, next.ConfigRevision = content.Message, in.Config.Metadata.Revision
+		if recovery {
+			next.Status, next.ResolvedAt = domain.AlertStatusResolved, &now
 		}
-		if open.TransitionVersion == int64(^uint64(0)>>1) {
-			return nil, domain.ErrConflict
-		}
-		restated := *open
-		restated.TransitionVersion++
-		restated.Reason = content.Message
-		restated.ConfigRevision = in.Config.Metadata.Revision
-		work.Incident = &restated
-		work.OpenAlertID = open.SourceAlertID
-	case recovery:
-		if open == nil || open.Status != domain.AlertStatusFiring || open.TransitionVersion == 0 ||
-			open.ConditionKind != e.Kind || open.MonitorID != in.Monitor.ID || open.AssignmentGeneration != in.Assignment.Generation {
-			// A recovery page without its factually open incident is an inconsistent
-			// cursor. Fail loudly instead of manufacturing a recovery identity.
-			return nil, domain.ErrConflict
-		}
-		if open.TransitionVersion == int64(^uint64(0)>>1) {
-			return nil, domain.ErrConflict
-		}
-		resolved := *open
-		resolved.Status = domain.AlertStatusResolved
-		resolved.ResolvedAt = &now
-		resolved.TransitionVersion++
-		resolved.Reason = content.Message
-		resolved.ConfigRevision = in.Config.Metadata.Revision
-		work.Incident = &resolved
-		work.OpenAlertID = ""
+		incident = &next
+		work.Incident = incident
+	}
+	if work.Incident != nil && !domain.ValidCapacityIncident(work.Incident) {
+		return nil, domain.ErrValidation
+	}
+	if !recovery {
+		work.OpenAlertID = incident.SourceAlertID
 	}
 
-	for _, link := range in.Assignment.NotificationLinks {
-		channel, exists := in.Config.Channels[link.NotificationID]
-		if !exists || channel.Notification == nil {
-			return nil, domain.ErrValidation
-		}
-		if !channel.Notification.Active {
-			continue
-		}
-		id, err := in.NewID()
-		if err != nil {
-			return nil, err
-		}
-		work.Intents = append(work.Intents, domain.DeliveryIntent{
-			DeliveryID: id, SourceAlertID: work.Incident.SourceAlertID,
-			SourceTransitionVersion: work.Incident.TransitionVersion, ProbeID: in.ProbeID,
-			NotificationID: link.NotificationID, NotificationVersion: channel.Version,
-			EventKind: domain.DeliveryEventCapacityCondition, AvailableAt: now,
-		})
+	links := in.Assignment.NotificationLinks
+	switch {
+	case in.Hold, recovery && !told: // a recovery is only news where the problem was
+		links = nil
+	case !pending && !recovery:
+		links = droppedLinks(links, in.DroppedChannels[incident.SourceAlertID])
 	}
-	if !domain.ValidCapacityIncident(work.Incident) {
-		return nil, domain.ErrValidation
+	var err error
+	work.Intents, err = alertIntents(in.Config, links, incident, domain.DeliveryEventCapacityCondition, now, in.NewID)
+	if err != nil {
+		return nil, err
+	}
+	if len(work.Intents) == 0 {
+		if work.Incident == nil {
+			return nil, nil
+		}
+		if pending {
+			work.DeliveredState = delivered
+		}
 	}
 	return work, nil
 }

@@ -217,13 +217,20 @@ func (s *Store) applyEdgeConditionWork(ctx context.Context, tx bun.Tx, o domain.
 // applyEdgeConditionAlertWork applies one capacity paging lifecycle: the
 // ordered incident transition, its durable delivery intents with an immutable
 // rendered snapshot, and the next free sequence number. Removal may carry an
-// administrative resolution without any provider work.
+// administrative resolution without any provider work. Work without a transition
+// repeats a dropped page for the incident that is already open.
 func (s *Store) applyEdgeConditionAlertWork(ctx context.Context, tx bun.Tx, o domain.RegionalObservation, kind string, prior domain.EdgeConditionState, work *domain.EdgeConditionAlertWork, seq int64) (int64, error) {
 	if work == nil {
 		return seq, nil
 	}
 	incident := work.Incident
-	if incident == nil || !domain.ValidCapacityIncident(incident) || incident.MonitorID != o.MonitorID ||
+	if incident == nil {
+		if prior.Alert == nil || work.OpenAlertID != prior.Alert.SourceAlertID || len(work.Intents) == 0 {
+			return seq, domain.ErrValidation
+		}
+		return seq, insertEdgeCapacityIntents(ctx, tx, o, *prior.Alert, work)
+	}
+	if !domain.ValidCapacityIncident(incident) || incident.MonitorID != o.MonitorID ||
 		incident.AssignmentGeneration != o.AssignmentGeneration || incident.ConfigRevision != o.ConfigRevision ||
 		incident.ProbeID != o.ProbeID || incident.ConditionKind != kind || incident.StartedAt.IsZero() ||
 		(work.Content != nil && work.Content.Kind != kind) {
@@ -246,17 +253,16 @@ func (s *Store) applyEdgeConditionAlertWork(ctx context.Context, tx bun.Tx, o do
 		return seq, err
 	}
 	seq++
-	if len(work.Intents) > 0 {
-		if work.Content == nil {
-			return seq, domain.ErrValidation
-		}
-		for _, intent := range work.Intents {
-			if err := insertEdgeCapacityIntent(ctx, tx, o, *incident, intent, work.Content); err != nil {
-				return seq, err
-			}
+	return seq, insertEdgeCapacityIntents(ctx, tx, o, *incident, work)
+}
+
+func insertEdgeCapacityIntents(ctx context.Context, tx bun.Tx, o domain.RegionalObservation, incident domain.RegionalIncident, work *domain.EdgeConditionAlertWork) error {
+	for _, intent := range work.Intents {
+		if err := insertEdgeCapacityIntent(ctx, tx, o, incident, intent, work.Content); err != nil {
+			return err
 		}
 	}
-	return seq, nil
+	return nil
 }
 
 // saveEdgeCapacityIncident writes one capacity incident version. A firing row is

@@ -121,7 +121,35 @@ func readEdgeEvidence(ctx context.Context, db bun.IDB, i domain.EdgeIdentity, mo
 		return domain.EdgeMonitorEvidence{}, err
 	}
 	evidence.Conditions = conditions
+	open := []*domain.RegionalIncident{evidence.Incident, evidence.CertificateIncident}
+	for _, condition := range conditions {
+		open = append(open, condition.Alert)
+	}
+	evidence.DroppedChannels = make(map[string][]int64)
+	for _, incident := range open {
+		if incident == nil || incident.Status != domain.AlertStatusFiring {
+			continue
+		}
+		channels, err := readDroppedChannels(ctx, db, *incident)
+		if err != nil {
+			return domain.EdgeMonitorEvidence{}, err
+		}
+		evidence.DroppedChannels[incident.SourceAlertID] = channels
+	}
 	return evidence, nil
+}
+
+// readDroppedChannels returns the channels where every alert of an open incident
+// was dropped before it was sent. A changed capacity state is a new alert of the
+// same incident, so there only the newest one of each channel counts.
+func readDroppedChannels(ctx context.Context, db bun.IDB, incident domain.RegionalIncident) ([]int64, error) {
+	var channels []int64
+	// Every check runs this. The inner query must not depend on the outer row: an
+	// incident can have thousands of alerts.
+	err := db.NewRaw(`SELECT notification_id FROM edge_delivery_outbox WHERE source_alert_id = ? AND (? <> 'capacity' OR (notification_id,source_transition_version) IN (
+ SELECT notification_id,MAX(source_transition_version) FROM edge_delivery_outbox WHERE source_alert_id = ? GROUP BY notification_id))
+ GROUP BY notification_id HAVING SUM(status <> 'superseded') = 0`, incident.SourceAlertID, incident.SubjectKind, incident.SourceAlertID).Scan(ctx, &channels)
+	return channels, err
 }
 
 // ReadEdgeEvidence returns a coherent state/incident/throttle view for evaluation.
@@ -148,7 +176,7 @@ func (s *Store) ReadEdgeEvidence(ctx context.Context, monitorID, generation int6
 // Provider I/O is impossible here; only the injected pure encoder is invoked.
 func (s *Store) CommitEdgeCheck(ctx context.Context, record domain.EdgeCheckRecord) (domain.RegionalObservation, error) {
 	o := record.Observation
-	if s.telemetry == nil || !domain.ValidTLSObservation(o.TLS) || record.ExpectedStateSeq < 0 || record.ExpectedIncidentVersion < 0 || record.ExpectedCertificateVersion < 0 || o.MonitorID <= 0 || o.AssignmentGeneration <= 0 || o.ConfigRevision <= 0 || o.Seq != 0 || o.ObservedAt.IsZero() || o.ReceivedAt.IsZero() || o.Status < domain.StatusDown || o.Status > domain.StatusMaintenance || o.RawStatus != domain.StatusUp && o.RawStatus != domain.StatusDown && o.RawStatus != domain.StatusMaintenance || len(record.DeliveryIntents) > 1000 || len(record.Conditions) > 2 {
+	if s.telemetry == nil || !domain.ValidTLSObservation(o.TLS) || record.ExpectedStateSeq < 0 || record.ExpectedIncidentVersion < 0 || record.ExpectedCertificateVersion < 0 || o.MonitorID <= 0 || o.AssignmentGeneration <= 0 || o.ConfigRevision <= 0 || o.Seq != 0 || o.ObservedAt.IsZero() || o.ReceivedAt.IsZero() || o.Status < domain.StatusDown || o.Status > domain.StatusMaintenance || o.RawStatus < domain.StatusDown || o.RawStatus > domain.StatusMaintenance || len(record.DeliveryIntents) > 1000 || len(record.Conditions) > 2 {
 		return domain.RegionalObservation{}, domain.ErrValidation
 	}
 	for _, work := range record.Conditions {
@@ -201,7 +229,7 @@ func (s *Store) CommitEdgeCheck(ctx context.Context, record domain.EdgeCheckReco
 		if record.Certificate != nil {
 			// One evaluation can retire at most one superseded threshold incident and
 			// open at most one replacement. Anything larger is a caller defect.
-			if len(record.Certificate.Transitions) == 0 || len(record.Certificate.Transitions) > 2 {
+			if len(record.Certificate.Transitions) > 2 {
 				return domain.ErrValidation
 			}
 			eventCount += int64(len(record.Certificate.Transitions))

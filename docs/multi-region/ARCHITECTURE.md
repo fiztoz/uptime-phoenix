@@ -233,6 +233,26 @@ of being retired. The probe keeps every later snapshot while an older alert is
 unfinished. The outcome still carries the original channel version, so the wire format
 and hub replay checks do not change.
 
+A superseded alert is never sent later, because it may be wrong by then. For its channel
+it counts as never raised: the next check that confirms the problem, after any retries,
+queues a new alert for the same incident. A channel qualifies while the incident is open
+and all of its alerts for that incident were superseded. A capacity incident changes
+between warning and error, so there only the alerts of the channel's newest incident
+version count. The rule covers regional alerts: outages on the hub and on a probe, and a
+probe's certificate and capacity incidents. An aggregate incident does not need it: a
+settings change closes the incident, and a monitor that is still down opens a new one.
+The usual conditions still apply: nothing is queued in a maintenance window, after an
+acknowledgement or a recovery, or for a channel that is no longer linked or active. A
+recovery alert or an escalation step that was superseded stays superseded. For an outage,
+the new alert also restarts the monitor's reminder interval. Metadata cleanup on the
+probe keeps the newest sent or superseded alert of each channel while its incident is
+open, because it is the only record of whether the alert is due.
+
+On the hub, new settings do not change an open outage. Its version moves only when the
+outage is acknowledged or ends, because final authorization accepts an alert only for
+the current version. A new version for every settings save would block all alerts of the
+outage that are still waiting.
+
 V1 availability beats and notification intents are separate queues. Provider unavailability cannot block recording checks or telemetry replication. After a process crash following provider acceptance but before local acknowledgement, a duplicate external notification is possible unless that provider supports a usable idempotency key. Do not claim exactly-once external delivery.
 
 When an old DOWN notification remains queued after its incident has resolved, replace unsent obsolete availability/resend intents with one delayed incident summary containing outage and recovery times. Never send an old DOWN followed by a misleading current recovery storm. Certificate and capacity notifications similarly re-evaluate whether the condition still warrants delivery.

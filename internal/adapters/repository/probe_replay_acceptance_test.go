@@ -105,7 +105,7 @@ func replayCount(t *testing.T, f probeRegistryFixture, table string) int {
 func TestProbeReplayAcceptance(t *testing.T) {
 	for _, engine := range []string{"sqlite", "mariadb"} {
 		t.Run(engine, func(t *testing.T) {
-			for name, test := range map[string]func(*testing.T, replayFixture){"MixedDurableOutcomes": testReplayMixed, "LateRollback": testReplayRollback, "LeaseAndStreamFences": testReplayFences, "HistoricalAuthority": testReplayHistory, "ExactConfigAndParent": testReplayAuthority, "TimestampPrecision": testReplayPrecision, "ConcurrentDuplicate": testReplayConcurrent, "ConfigDecodedOncePerSnapshot": testReplayConfigDecodedOnce, "LeaseExpiresDuringBatch": testReplayExpiry} {
+			for name, test := range map[string]func(*testing.T, replayFixture){"MixedDurableOutcomes": testReplayMixed, "LateRollback": testReplayRollback, "LeaseAndStreamFences": testReplayFences, "HistoricalAuthority": testReplayHistory, "ExactConfigAndParent": testReplayAuthority, "TimestampPrecision": testReplayPrecision, "ConcurrentDuplicate": testReplayConcurrent, "ConfigDecodedOncePerSnapshot": testReplayConfigDecodedOnce, "LeaseExpiresDuringBatch": testReplayExpiry, "DeletedMonitor": testReplayDeletedMonitor, "AlertsAfterSave": testReplayAlertsAfterSave} {
 				t.Run(name, func(t *testing.T) { test(t, newReplayFixture(t, engine)) })
 			}
 		})
@@ -294,7 +294,7 @@ func testReplayAuthority(t *testing.T, r replayFixture) {
 	wrongVersion := r.delivery(3, 1, 1, domain.DeliveryStatusSent)
 	wrongVersion.Delivery.NotificationVersion = 2
 	result := r.ingest(t, r.batch(noParent, r.incident(2, 1), wrongVersion))
-	if result.AcceptedCount != 1 || len(result.Rejected) != 2 || result.Rejected[0].Code != "delivery_parent_not_found" || result.Rejected[1].Code != "channel_unauthorized" {
+	if result.AcceptedCount != 1 || len(result.Rejected) != 2 || result.Rejected[0].Code != "delivery_parent_not_found" || result.Rejected[1].Code != "config_revision_mismatch" {
 		t.Fatalf("parent/channel authorization: %+v", result)
 	}
 	wrongIdentity := r.incident(4, 2)
@@ -305,6 +305,43 @@ func testReplayAuthority(t *testing.T, r replayFixture) {
 	// Missing seq5 is framing failure, never a permanently skipped sequence.
 	if _, err := r.store.IngestReplayBatch(t.Context(), r.session, r.batch(r.observation(6)), &services.AccessService{}); !errors.Is(err, ports.ErrConflict) {
 		t.Fatal("gap silently skipped", err)
+	}
+}
+
+// Deleting a monitor deletes its outage. The probe may still report on an alert
+// of that outage; only this report is refused, and the history moves on.
+func testReplayDeletedMonitor(t *testing.T, r replayFixture) {
+	r.ingest(t, r.batch(r.incident(1, 1), r.delivery(2, 1, 1, domain.DeliveryStatusRetrying)))
+	if _, err := r.f.db.ExecContext(t.Context(), "DELETE FROM monitors WHERE id = ?", r.monitor); err != nil {
+		t.Fatal(err)
+	}
+	result := r.ingest(t, r.batch(r.delivery(3, 1, 2, domain.DeliveryStatusSent), r.observation(4)))
+	if result.CommittedSeq != 4 || len(result.Rejected) != 2 || result.Rejected[0].Code != "monitor_not_found" || result.Rejected[1].Code != "monitor_not_found" {
+		t.Fatalf("late report of a deleted monitor: %+v", result)
+	}
+}
+
+// Reminders and repeated alerts are queued under the settings of their day, which
+// can be newer than those the outage began with. A channel that never got the
+// DOWN alert gets a summary on recovery. All of them belong in the history.
+func testReplayAlertsAfterSave(t *testing.T, r replayFixture) {
+	r.ingest(t, r.batch(r.incident(1, 1)))
+	if _, err := r.f.db.ExecContext(t.Context(), "UPDATE monitors SET description = 'saved during the outage' WHERE id = ?", r.monitor); err != nil {
+		t.Fatal(err)
+	}
+	if active, err := r.syncer.RefreshRemote(t.Context(), syncTarget(), time.Now().UTC()); err != nil || active.Revision != 2 {
+		t.Fatalf("save settings: %+v %v", active, err)
+	}
+	reminder, unknown, summary := r.delivery(2, 1, 1, domain.DeliveryStatusSent), r.delivery(3, 1, 1, domain.DeliveryStatusSent), r.delivery(5, 2, 1, domain.DeliveryStatusSent)
+	reminder.Delivery.NotificationVersion = 2
+	unknown.Delivery.DeliveryID, unknown.Delivery.NotificationVersion = "99999999-9999-4999-8999-999999999999", 3 // no such settings
+	summary.Delivery.EventKind, summary.Delivery.NotificationVersion = domain.DeliveryEventIncidentSummary, 2
+	result := r.ingest(t, r.batch(reminder, unknown, r.incident(4, 2), summary))
+	if result.CommittedSeq != 5 || len(result.Rejected) != 1 || result.Rejected[0].Seq != 3 || result.Rejected[0].Code != "config_revision_mismatch" {
+		t.Fatalf("alerts after a save: %+v", result)
+	}
+	if got := replayCount(t, r.f, "probe_delivery_events"); got != 2 {
+		t.Fatalf("alerts in the history=%d; want 2", got)
 	}
 }
 

@@ -15,16 +15,21 @@ Paging is level-triggered against a durable delivered-state cursor on the
 condition row, exactly like the local `MonitorConditionService` compares against
 its `LastNotifiedState`: a confirmed warning/error the operator has not been told
 about pages, a changed warning/error re-pages, and a confirmed recovery pages
-once. Unconfirmed candidates and the first baseline `ok` never page. The cursor
-records the committed delivery intent — stronger than the local after-success
-cursor — because the durable outbox owns retries and outcomes.
+once. Unconfirmed candidates and the first baseline `ok` never page. A state that is
+still due pages only on a sample that agrees with it, so a repaired database does not
+page a warning with its healthy measurement. The cursor records the committed
+delivery intent — stronger than the local after-success cursor — because the durable
+outbox owns retries and outcomes. Without an active channel there is no intent, so the
+cursor stays and the page is due as soon as a channel is active. The incident still
+opens, follows its state and closes, and its recovery pages only if a page for the
+problem was queued, even one that was dropped later.
 
 One capacity incident per monitor, assignment generation and condition kind is
 an identity, not a state: a warning/error change restates the open `firing`
 incident at a new transition version, under the configuration revision of that
-check, and a recovery is the single terminal
-`resolved` advance. A partial unique index makes the single-open-incident rule a
-storage invariant. The promoted `condition.transition` names the open incident in
+check, and a recovery is the single terminal `resolved` advance. A page that only
+waited belongs to the version that is already open. A partial unique index makes the
+single-open-incident rule a storage invariant. The promoted `condition.transition` names the open incident in
 its `source_alert_id`, and the hub correlation added with the capacity state
 slice binds it to the same monitor/generation/condition.
 
@@ -39,14 +44,16 @@ own subjects). Rendering pins the status pair to `UP`/`UP` so no provider can
 produce a false outage or recovery headline, and carries the eleven `condition.*`
 template fields of the local notification contract.
 
-Maintenance suppresses the entire paging lifecycle without advancing the cursor
-or quietly closing a factually open incident: the deferred page fires at the
-first check after the window, with its snapshot repeating the state on both
-sides exactly as the local service renders a delayed page. A failed check with
-retries left defers paging in the same way. Only upside-down mode produces one
-that carries measurements. Disabling a capacity
-check closes its open incident administratively with no provider work and retires
-the row, so the current projection's omission clears the hub mirror.
+Maintenance suppresses paging without advancing the cursor or quietly closing a
+factually open incident: the deferred page fires at the first check after the window,
+with its snapshot repeating the state on both sides exactly as the local service
+renders a delayed page. So does a page that was queued before the window and dropped by
+it. A failed check with retries left defers paging in the same way. Such a check
+carries measurements only in upside-down mode, and one in a window only if it was
+already running when the window started. On both, no incident opens or closes, but an
+open one still follows a changed state. Disabling a capacity check closes its open
+incident administratively with no provider work and retires the row, so the current
+projection's omission clears the hub mirror.
 
 ## Operator limits and upgrade order
 
@@ -76,8 +83,10 @@ silently drop newer columns.
 page and its rendered snapshot, unconfirmed/baseline silence, restate keeping the
 incident identity under a new version, steady-state silence, recovery resolving
 once and failing loudly without its incident, maintenance deferral without
-consumption, administrative close on removal, and channel-less deployments still
-advancing the cursor.
+consumption, administrative close on removal, a page that stays due without an
+active channel, silence on a sample that contradicts the state still due, an open
+incident that follows its state without a page, and a dropped page repeated for the
+open incident.
 
 `TestEdgeCapacityPagingLifecycle` drives the production recorder and real edge
 SQLite end to end: unconfirmed silence, ordered `observation → alert.transition

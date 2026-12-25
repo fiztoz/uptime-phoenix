@@ -83,14 +83,12 @@ func readEdgeCertState(ctx context.Context, db bun.IDB, monitorID, generation in
 
 // applyEdgeCertAlertWork stores the evaluated certificate lifecycle, emits one
 // ordered alert.transition event per transition, records the firing alert's
-// delivery work and advances the fenced cursor. It returns the next free
+// delivery work and advances the fenced cursor. Work without a transition repeats
+// a dropped alert for the incident that is already open. It returns the next free
 // sequence number. Provider I/O is impossible here: only the pure encoder runs.
 func (s *Store) applyEdgeCertAlertWork(ctx context.Context, tx bun.Tx, o domain.RegionalObservation, before domain.EdgeMonitorEvidence, work *domain.EdgeCertAlertWork, seq int64) (int64, error) {
 	if work == nil {
 		return seq, nil
-	}
-	if len(work.Transitions) == 0 {
-		return seq, domain.ErrValidation
 	}
 	var expected int64
 	if before.Certificate != nil {
@@ -102,6 +100,12 @@ func (s *Store) applyEdgeCertAlertWork(ctx context.Context, tx bun.Tx, o domain.
 	}
 	prior := before.CertificateIncident
 	var fired *domain.RegionalIncident
+	if len(work.Transitions) == 0 {
+		if prior == nil || work.Cursor.SourceAlertID != prior.SourceAlertID || len(work.Intents) == 0 {
+			return seq, domain.ErrValidation
+		}
+		fired = prior
+	}
 	for _, transition := range work.Transitions {
 		subject := transition
 		if err := saveEdgeCertificateIncident(ctx, tx, o, prior, subject); err != nil {
