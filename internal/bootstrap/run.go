@@ -436,7 +436,8 @@ func Run(cfg Config) error {
 		}
 		log.Info("probe configuration activated", "revision", activeCfg.Revision)
 
-		heartbeatSvc.SetActivationRepo(repos.probeActivation)
+		appliedSettings := repo.NewProbeActivationStore(db, encoder, protector)
+		heartbeatSvc.SetCheckSettings(appliedSettings)
 		heartbeatSvc.SetMonitorNotificationRepo(repos.monitorNotif)
 		// The recorder owns availability lifecycle and durable work. Only the
 		// consumer performs availability provider I/O in this mode.
@@ -456,7 +457,7 @@ func Run(cfg Config) error {
 			consumerCfg,
 		)
 		deliveryConsumer.SetAssignmentRepository(repos.probeAssignments)
-		deliveryConsumer.SetActivationRepository(repo.NewProbeActivationStore(db, encoder, protector))
+		deliveryConsumer.SetActivationRepository(appliedSettings)
 		deliveryConsumer.SetIncidentRepository(repos.probeIncident)
 		deliveryConsumer.SetMonitorNotificationRepository(repos.monitorNotif)
 		deliveryConsumer.SetMonitorRepository(repos.monitor)
@@ -720,6 +721,7 @@ func Run(cfg Config) error {
 			go func() {
 				deliveryConsumerLoop(schedCtx, deliveryConsumer, time.Second, log)
 			}()
+			go deliveryCleanupLoop(schedCtx, repo.NewRegionalCommitStore(db).DeleteFinishedDeliveries, log)
 		}
 	}
 
@@ -760,9 +762,6 @@ func Run(cfg Config) error {
 	statsHandlers := handlers.NewStatsHandlers(monitorStatsSvc, accessSvc)
 	pushHandler := handlers.NewPushHandler(monitorSvc, heartbeatSvc)
 	pushHandler.SetAssignmentRepo(repos.probeAssignments)
-	if cfg.ProbeSecretKeyFile != "" {
-		pushHandler.SetActivationRepo(repos.probeActivation)
-	}
 	badgeHandlers := handlers.NewBadgeHandlers(repos.monitor, repos.heartbeat, aggregateSvc)
 	badgeHandlers.SetAggregateStatus(healthSvc)
 	backupHandlers := handlers.NewBackupHandlers(backupSvc)
@@ -1565,6 +1564,32 @@ func deliveryConsumerLoop(ctx context.Context, consumer *services.DeliveryOutbox
 			if processed > 0 {
 				log.Info("deliveries processed", "count", processed)
 			}
+		}
+	}
+}
+
+// finishedDeliveryAge is how long a sent, failed or dropped alert stays in the queue.
+const finishedDeliveryAge = 7 * 24 * time.Hour
+
+// deliveryCleanupLoop deletes old finished alerts from the queue: soon after the start and
+// then every hour. Every replica may run it. It blocks until ctx is canceled.
+func deliveryCleanupLoop(ctx context.Context, deleteFinished func(ctx context.Context, before time.Time) (int, error), log *logger.SlogLogger) {
+	for wait := time.Minute; ; wait = time.Hour {
+		select {
+		case <-ctx.Done():
+			return
+		case <-time.After(wait):
+		}
+		cleanupCtx, cancel := context.WithTimeout(ctx, 10*time.Minute)
+		deleted, err := deleteFinished(cleanupCtx, time.Now().UTC().Add(-finishedDeliveryAge))
+		cancel()
+		if ctx.Err() != nil {
+			return
+		}
+		if err != nil {
+			log.Error("delivery queue cleanup failed", "deleted", deleted, "error", err)
+		} else if deleted > 0 {
+			log.Info("delivery queue cleanup", "deleted", deleted)
 		}
 	}
 }

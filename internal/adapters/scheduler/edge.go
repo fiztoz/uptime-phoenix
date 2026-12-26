@@ -33,13 +33,19 @@ func NewEdgeScheduler(configs ports.EdgeConfigReader, recorder *services.EdgeRec
 func (s *EdgeScheduler) Diagnostics() (bool, int64) { return s.healthy.Load(), s.revision.Load() }
 
 type edgeRunningCheck struct {
-	revision, generation int64
-	cancel               context.CancelFunc
+	assignment domain.EdgeResolvedAssignment
+	cancel     context.CancelFunc
 }
 type edgeCompletedCheck struct {
-	id, revision, generation int64
-	next                     time.Time
-	err                      error
+	id, revision int64 // The newest revision that the check knows.
+	next         time.Time
+	err          error
+}
+
+// edgeNextCheck is when a monitor is due according to the settings of one revision.
+type edgeNextCheck struct {
+	at       time.Time
+	revision int64
 }
 
 // Run polls the durable accepted graph and waits for all canceled checks before
@@ -59,7 +65,7 @@ func (s *EdgeScheduler) RunUntilQuiesced(ctx context.Context, quiesce <-chan str
 	defer func() { cancel(); workers.Wait(); s.healthy.Store(false) }()
 	completed := make(chan edgeCompletedCheck, 32)
 	inFlight := make(map[int64]edgeRunningCheck)
-	nextRun := make(map[int64]time.Time)
+	nextRun := make(map[int64]edgeNextCheck)
 	failed := make(map[int64]bool)
 	var config *domain.EdgeResolvedConfig
 	var nextLoad time.Time
@@ -93,9 +99,17 @@ func (s *EdgeScheduler) RunUntilQuiesced(ctx context.Context, quiesce <-chan str
 			} else {
 				if config == nil || config.Metadata.Revision != loaded.Metadata.Revision {
 					for _, check := range inFlight {
-						check.cancel()
+						if _, same := sameEdgeCheck(loaded, check.assignment); !same {
+							check.cancel()
+						}
 					}
-					nextRun = make(map[int64]time.Time)
+					// New settings make all monitors due. But a result that is already stored
+					// under them counts, so its monitor waits as usual, for example for a retry.
+					for id, next := range nextRun {
+						if config == nil || next.revision != loaded.Metadata.Revision {
+							delete(nextRun, id)
+						}
+					}
 					failed = make(map[int64]bool)
 				}
 				config = loaded
@@ -120,11 +134,11 @@ func (s *EdgeScheduler) RunUntilQuiesced(ctx context.Context, quiesce <-chan str
 				if m == nil || !m.Active || m.Interval <= 0 {
 					continue
 				}
-				if _, busy := inFlight[m.ID]; busy || now.Before(nextRun[m.ID]) {
+				if _, busy := inFlight[m.ID]; busy || now.Before(nextRun[m.ID].at) {
 					continue
 				}
 				checkCtx, checkCancel := context.WithCancel(runCtx)
-				inFlight[m.ID] = edgeRunningCheck{revision: config.Metadata.Revision, generation: a.Generation, cancel: checkCancel}
+				inFlight[m.ID] = edgeRunningCheck{assignment: a, cancel: checkCancel}
 				workers.Add(1)
 				go func(cfg *domain.EdgeResolvedConfig, assignment domain.EdgeResolvedAssignment) {
 					defer workers.Done()
@@ -146,8 +160,13 @@ func (s *EdgeScheduler) RunUntilQuiesced(ctx context.Context, quiesce <-chan str
 			return ctx.Err()
 		case done := <-completed:
 			delete(inFlight, done.id)
-			if config != nil && done.revision == config.Metadata.Revision {
-				nextRun[done.id] = done.next
+			if config != nil && done.revision >= config.Metadata.Revision {
+				if done.revision > config.Metadata.Revision {
+					nextLoad = time.Time{} // No check starts before the scheduler has these settings.
+				}
+				if !errors.Is(done.err, ports.ErrSettingsChanged) {
+					nextRun[done.id] = edgeNextCheck{at: done.next, revision: done.revision}
+				}
 				if done.err == nil {
 					delete(failed, done.id)
 				} else if !errors.Is(done.err, context.Canceled) && !errors.Is(done.err, ports.ErrConflict) {
@@ -165,12 +184,54 @@ func (s *EdgeScheduler) RunUntilQuiesced(ctx context.Context, quiesce <-chan str
 	}
 }
 
+// sameEdgeCheck finds the assignment of a running check in newer settings. It returns false
+// if the monitor is not checked anymore, for example because it is paused, or is checked in
+// another way.
+func sameEdgeCheck(config *domain.EdgeResolvedConfig, check domain.EdgeResolvedAssignment) (domain.EdgeResolvedAssignment, bool) {
+	for _, a := range config.Assignments {
+		if a.Monitor == nil || a.Monitor.ID != check.Monitor.ID {
+			continue
+		}
+		if a.Generation != check.Generation {
+			break
+		}
+		started, startedErr := domain.CheckDigest(check.Monitor, check.Proxy)
+		current, currentErr := domain.CheckDigest(a.Monitor, a.Proxy)
+		return a, startedErr == nil && currentErr == nil && started == current
+	}
+	return domain.EdgeResolvedAssignment{}, false
+}
+
+// record stores the result of a check that started with config. Newer settings can be
+// applied during a check. Its result is valid as long as the monitor is still checked in
+// the same way, and it is stored under the settings that are active then. Otherwise record
+// returns ErrSettingsChanged, and the monitor is due at once.
+func (s *EdgeScheduler) record(ctx context.Context, config *domain.EdgeResolvedConfig, assignment domain.EdgeResolvedAssignment, result ports.CheckResult, at time.Time) (domain.RegionalObservation, *domain.Monitor, int64, error) {
+	for attempts := 1; ; attempts++ {
+		observation, err := s.recorder.Record(ctx, config, assignment, result, at)
+		revision := config.Metadata.Revision
+		if attempts == 3 || !errors.Is(err, ports.ErrConflict) {
+			return observation, assignment.Monitor, revision, err
+		}
+		current, loadErr := s.configs.Load(ctx)
+		if loadErr != nil || current == nil || current.Metadata.Revision == revision {
+			return observation, assignment.Monitor, revision, err
+		}
+		next, same := sameEdgeCheck(current, assignment)
+		if !same {
+			return observation, assignment.Monitor, current.Metadata.Revision, ports.ErrSettingsChanged
+		}
+		config, assignment = current, next
+	}
+}
+
 func (s *EdgeScheduler) execute(ctx context.Context, config *domain.EdgeResolvedConfig, assignment domain.EdgeResolvedAssignment) edgeCompletedCheck {
 	m := assignment.Monitor
-	done := edgeCompletedCheck{id: m.ID, revision: config.Metadata.Revision, generation: assignment.Generation}
+	done := edgeCompletedCheck{id: m.ID, revision: config.Metadata.Revision}
 	interval := time.Duration(m.Interval) * time.Second
-	maintenance, err := services.EdgeMaintenanceActive(config, assignment, s.cron, time.Now().UTC())
-	result := ports.CheckResult{Status: domain.StatusUp}
+	at := time.Now().UTC()
+	maintenance, err := services.EdgeMaintenanceActive(config, assignment, s.cron, at)
+	result := ports.CheckResult{Status: domain.StatusMaintenance}
 	reason := ""
 	if err == nil && !maintenance {
 		provider, exists := s.checker(m.Type)
@@ -211,6 +272,7 @@ func (s *EdgeScheduler) execute(ctx context.Context, config *domain.EdgeResolved
 					result.Status = domain.StatusDown
 				}
 			}
+			at = time.Now().UTC()
 		}
 	}
 	if err == nil && ctx.Err() == nil {
@@ -223,7 +285,7 @@ func (s *EdgeScheduler) execute(ctx context.Context, config *domain.EdgeResolved
 		}
 		recordCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
 		var observation domain.RegionalObservation
-		observation, err = s.recorder.Record(recordCtx, config, assignment, result, time.Now().UTC())
+		observation, m, done.revision, err = s.record(recordCtx, config, assignment, result, at)
 		cancel()
 		if err == nil {
 			interval = services.NextCheckDelay(m, observation.Status, result.RateLimit)

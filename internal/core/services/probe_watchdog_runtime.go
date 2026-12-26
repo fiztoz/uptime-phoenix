@@ -43,7 +43,8 @@ type ProbeWatchdogRuntime struct {
 
 var _ ports.ProbeHealthAdmission = (*ProbeWatchdogRuntime)(nil)
 
-// NewProbeWatchdogRuntime requires an applied graph reader and source authority.
+// NewProbeWatchdogRuntime requires a graph reader and source authority. A probe uses the
+// graph it has applied, the hub the newest one that it prepared for the probe.
 // Authority is resolved afresh for each operation; it never comes from wire IDs.
 func NewProbeWatchdogRuntime(repo ports.ProbeWatchdogRepository, configs ports.EdgeConfigReader, authority func(context.Context) (domain.ProbeWatchdogAuthority, error), peer string) (*ProbeWatchdogRuntime, error) {
 	source, err := NewProbeWatchdogSource(repo, peer)

@@ -44,11 +44,12 @@ type ProbeActivationStore struct {
 	encoder   ports.LocalProbeConfigEncoder
 	protector ports.ProbeConfigProtector
 	channels  localChannelVersions
+	checks    localRevisions[domain.LocalCheckSettings]
 }
 
 // NewProbeActivationStore constructs a store instance for MariaDB or SQLite.
-// The optional protector enables authenticated queued-channel comparisons across
-// revisions. Without it, older revisions remain ineligible (fail closed).
+// The optional protector enables authenticated comparisons across revisions, for queued
+// alerts and for check results. Without it, older revisions remain ineligible (fail closed).
 func NewProbeActivationStore(db *bun.DB, encoder ports.LocalProbeConfigEncoder, protector ...ports.ProbeConfigProtector) *ProbeActivationStore {
 	r := &ProbeActivationStore{db: db, encoder: encoder}
 	if len(protector) == 1 {
@@ -400,16 +401,17 @@ func runConfigAuthorityTx(ctx context.Context, db *bun.DB, fn func(context.Conte
 func runAuthorityTx(ctx context.Context, db *bun.DB, options *sql.TxOptions, fn func(context.Context, bun.Tx) error) error {
 	for attempt := 0; ; attempt++ {
 		err := db.RunInTx(ctx, options, fn)
-		if attempt >= 3 || ctx.Err() != nil || !lostToWriter(err) {
+		if attempt >= 3 || ctx.Err() != nil || !LostToWriter(err) {
 			return err
 		}
 	}
 }
 
-// lostToWriter reports whether MariaDB rolled a transaction back because of another one.
-// A SERIALIZABLE transaction takes its snapshot before it waits for a lock. So whenever
-// it waits for somebody who is changing settings, their change is newer and ends it.
-func lostToWriter(err error) bool {
+// LostToWriter reports whether MariaDB ended a transaction because of another one. Often
+// the other one changed a row after this one took its snapshot. A SERIALIZABLE transaction
+// takes it before it waits for a lock. So whenever it waits for somebody who is changing
+// settings, their change is newer and ends it.
+func LostToWriter(err error) bool {
 	var conflict *mysql.MySQLError
 	return errors.As(err, &conflict) && (conflict.Number == 1020 || conflict.Number == 1213)
 }

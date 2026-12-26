@@ -2,7 +2,9 @@ package scheduler
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"time"
 
 	"github.com/fiztoz/uptime-phoenix/internal/core/domain"
 	"github.com/fiztoz/uptime-phoenix/internal/core/ports"
@@ -43,6 +45,23 @@ func filterLocalRunnable(ctx context.Context, assignments ports.MonitorProbeAssi
 	return out, nil
 }
 
+// readAppliedSettings waits a moment for settings that are saved but not applied. Without
+// that, saves in the rhythm of the ticks could keep checks from starting. It gives up
+// before the next tick. The pauses grow, because every try locks all settings.
+func readAppliedSettings(ctx context.Context, reader ports.LocalAppliedConfigReader) (*domain.LocalProbeConfigDefinition, error) {
+	for pause := 25 * time.Millisecond; ; pause *= 2 {
+		applied, err := reader.ReadAppliedLocal(ctx)
+		if !errors.Is(err, ports.ErrSettingsNotApplied) || pause > 400*time.Millisecond {
+			return applied, err
+		}
+		select {
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		case <-time.After(pause):
+		}
+	}
+}
+
 func captureScheduledChecks(ctx context.Context, runnable []runnableMonitor, activation ports.ProbeConfigActivationRepository, proxies *proxyResolver, trust services.OutboundTrustResolver) ([]scheduledCheck, error) {
 	var applied *domain.LocalProbeConfigDefinition
 	if activation != nil {
@@ -51,7 +70,7 @@ func captureScheduledChecks(ctx context.Context, runnable []runnableMonitor, act
 			return nil, fmt.Errorf("applied execution reader unavailable: %w", domain.ErrValidation)
 		}
 		var err error
-		applied, err = reader.ReadAppliedLocal(ctx)
+		applied, err = readAppliedSettings(ctx, reader)
 		if err != nil {
 			return nil, err
 		}

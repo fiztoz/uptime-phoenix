@@ -66,6 +66,9 @@ func (r *RegionalCommitStore) CommitLocalHeartbeat(ctx context.Context, commit d
 		if err := sequence.Scan(ctx, &hb.SourceSeq); err != nil {
 			return err
 		}
+		if err := lockLocalRegistration(ctx, tx); err != nil {
+			return err
+		}
 
 		// A lease fence must still authorize this result where its writes land:
 		// the stored owner, lease instance, and expiry are validated under the
@@ -112,7 +115,7 @@ func (r *RegionalCommitStore) CommitLocalHeartbeat(ctx context.Context, commit d
 			return probeRegistryError(err)
 		}
 		if activeGeneration != hb.AssignmentGeneration {
-			return ports.ErrConflict
+			return ports.ErrSettingsChanged
 		}
 		var activeConfig probeActiveConfigModel
 		var activeConfigErr error
@@ -128,7 +131,7 @@ func (r *RegionalCommitStore) CommitLocalHeartbeat(ctx context.Context, commit d
 		if err := activeConfigErr; err == nil {
 			if !commit.LegacyConfig && activeConfig.Revision > 0 {
 				if hb.ConfigRevision != activeConfig.Revision {
-					return ports.ErrConflict
+					return ports.ErrSettingsNotApplied // The caller read them before the last change.
 				}
 				if err := requireLocalRegionalApplicationTx(ctx, tx, activeConfig, hb.MonitorID, hb.AssignmentGeneration, revision, hb.StreamID); err != nil {
 					return err

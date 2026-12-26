@@ -144,8 +144,40 @@ func readHubWatchdog(ctx context.Context, tx bun.Tx, probeID string) (domain.Pro
 		}
 		value := incidentFromModel(&inc)
 		out.Incident = &value
+		if value.Status == domain.AlertStatusFiring {
+			if err := tx.NewSelect().Table("probe_delivery_intents").Column("notification_id").Where("probe_id=? AND source_alert_id=?", probeID, value.SourceAlertID).
+				Group("notification_id").Having("SUM(CASE WHEN status <> ? THEN 1 ELSE 0 END) = 0", domain.DeliveryStatusSuperseded).Scan(ctx, &out.DroppedChannels); err != nil {
+				return domain.ProbeWatchdogState{}, err
+			}
+			if len(out.DroppedChannels) > 0 {
+				told, err := tx.NewSelect().Table("probe_delivery_intents").Where("probe_id=? AND source_alert_id=? AND status<>?", probeID, value.SourceAlertID, domain.DeliveryStatusSuperseded).Exists(ctx)
+				if err != nil {
+					return domain.ProbeWatchdogState{}, err
+				}
+				out.NobodyTold = !told
+			}
+		}
 	}
 	return out, nil
+}
+
+// newestConfigTx returns the settings of the hub's own connection alert: the newest that
+// were prepared for the probe. A lost probe cannot confirm any, so waiting for that would
+// ignore every change until it is back. Only a probe that has applied settings before is
+// watched. The columns limit what is read; a payload is large.
+func (s *ProbeWatchdogStore) newestConfigTx(ctx context.Context, tx bun.Tx, a domain.ProbeWatchdogAuthority, columns ...string) (*probeConfigModel, error) {
+	var applied probeActiveConfigModel
+	if err := tx.NewSelect().Model(&applied).Where("probe_id=?", a.ProbeID).Scan(ctx); err != nil {
+		return nil, err
+	}
+	newest := new(probeConfigModel)
+	if err := tx.NewSelect().Model(newest).Column(columns...).Where("probe_id=?", a.ProbeID).OrderExpr("revision DESC").Limit(1).Scan(ctx); err != nil {
+		return nil, err
+	}
+	if applied.HubID != a.HubID || newest.HubID != a.HubID {
+		return nil, ports.ErrConflict
+	}
+	return newest, nil
 }
 
 // ReadWatchdog returns a coherent source snapshot only to its current runtime.
@@ -181,11 +213,11 @@ func (s *ProbeWatchdogStore) CommitWatchdog(ctx context.Context, a domain.ProbeW
 		if err != nil {
 			return err
 		}
-		var active probeActiveConfigModel
-		if err := tx.NewSelect().Model(&active).Where("probe_id=?", a.ProbeID).Scan(ctx); err != nil {
+		config, err := s.newestConfigTx(ctx, tx, a, "hub_id", "revision")
+		if err != nil {
 			return err
 		}
-		if active.HubID != a.HubID || active.Revision != r.ConfigRevision {
+		if config.Revision != r.ConfigRevision {
 			return ports.ErrConflict
 		}
 		before, err := readHubWatchdog(ctx, tx, a.ProbeID)

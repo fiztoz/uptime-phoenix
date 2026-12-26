@@ -1,6 +1,7 @@
 package repository_test
 
 import (
+	"context"
 	"crypto/rand"
 	"crypto/sha256"
 	"encoding/hex"
@@ -21,13 +22,17 @@ func TestAutomationJournalContract(t *testing.T) {
 	for _, engine := range []string{"sqlite", "mariadb"} {
 		t.Run(engine, func(t *testing.T) {
 			f := newTOTPReplayFixture(t, engine)
-			for _, name := range []string{
+			names := []string{
 				"EnrollmentInvariants", "PrepareAndReplay", "PrepareNeedsLiveEnrollment",
 				"PrivilegeChangeEndsAutomation", "CancelExpireAndPrune", "ConcurrentPrepare",
 				"RevokeEnrollment", "ChallengeLifecycle", "ChallengeBindings", "ConcurrentConsume",
 				"ApplyCreate", "ApplyRefusals", "ApplyRollsBackWithoutAudit", "ConcurrentApply", "ConcurrentCancelAndApply",
 				"EnrolledKeyLifecycle", "EnrolledKeyRefusals", "PlanLimits", "JournalMigration",
-			} {
+			}
+			if engine == "mariadb" { // SQLite has one writer at a time.
+				names = append(names, "ApplyAfterDeadlock")
+			}
+			for _, name := range names {
 				t.Run(name, func(t *testing.T) { verifyAutomationJournal(t, f, name) })
 			}
 		})
@@ -783,6 +788,17 @@ func verifyAutomationJournal(t *testing.T, f totpReplayFixture, scenario string)
 		must(t, err)
 		if monitorsNamed(t, op) != 1 {
 			t.Fatal("retry after the failure did not apply exactly once")
+		}
+
+	case "ApplyAfterDeadlock":
+		u, _, op, c := createPlan(t)
+		peer := f.open(t)
+		must(t, loseDeadlock(t, f.db, peer, "UPDATE probes SET revision = revision", "SELECT * FROM users FOR UPDATE", func(ctx context.Context) error {
+			_, _, err := repository.NewAutomationStore(peer).ApplyAutomationCreate(ctx, pilot, c, u.ID)
+			return err
+		}))
+		if monitorsNamed(t, op) != 1 || state(t, op.OperationID) != string(domain.OperationApplied) {
+			t.Fatal("the approved change was not applied exactly once")
 		}
 
 	case "ConcurrentApply":

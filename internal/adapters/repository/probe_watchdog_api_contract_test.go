@@ -240,26 +240,28 @@ func TestProbeWatchdogSettingsAPIContract(t *testing.T) {
 			unchanged(saved, "stale revision")
 
 			// ConfigPipeline: the saved setting prepares a new probe config
-			// revision; the probe's applied config stays the old one until its
-			// own receipt, so saving fabricates no receipt.
+			// revision. The hub's own alert uses it at once. The probe's applied
+			// config stays the old one until its own receipt, so saving fabricates
+			// no receipt.
 			target := domain.ProbeConfigTarget{HubID: h.authority.HubID, ProbeID: h.authority.ProbeID}
 			next, err := h.syncer.RefreshRemote(ctx, target, h.at)
 			if err != nil || next.Revision <= saved.prepared {
 				t.Fatalf("saved settings did not prepare a new revision: %+v %v (was %d)", next, err, saved.prepared)
 			}
-			reader := repository.NewProbeWatchdogConfigReader(h.store, h.authority, probe.NewEdgeConfigDecoder(checker.Get, notifier.Get))
-			loaded, err := reader.Load(ctx)
-			if err != nil || loaded.Metadata.Revision != saved.applied || loaded.Watchdog.LostAfterSeconds != 90 || loaded.Watchdog.Enabled {
-				t.Fatalf("saved settings reported as applied before a receipt: %+v %v", loaded.Watchdog, err)
+			if got := observe(); got.applied != saved.applied {
+				t.Fatalf("saved settings reported as applied before a receipt: revision %d, was %d", got.applied, saved.applied)
+			}
+			loaded, err := repository.NewProbeWatchdogConfigReader(h.store, h.authority, probe.NewEdgeConfigDecoder(checker.Get, notifier.Get)).Load(ctx)
+			if err != nil || loaded.Metadata.Revision != next.Revision || !loaded.Watchdog.Enabled || loaded.Watchdog.LostAfterSeconds != 120 ||
+				loaded.Watchdog.RecoverAfterSeconds != 45 || loaded.Watchdog.ResendInterval != 15 || !slices.Equal(loaded.Watchdog.NotificationIDs, []int64{h.channel}) {
+				t.Fatalf("settings of the hub's alert: %+v %v", loaded.Watchdog, err)
 			}
 			lease := domain.ProbeConnectorLease{ProbeID: h.authority.ProbeID, OwnerID: h.authority.RuntimeOwner.OwnerID, Generation: h.authority.HealthGeneration}
 			if err := h.syncer.RecordRemoteApplied(ctx, lease, domain.ProbeActiveConfig{ProbeConfigTarget: next.ProbeConfigTarget, Revision: next.Revision, SHA256: next.SHA256, AppliedAt: h.at, AssignmentCount: 1}); err != nil {
 				t.Fatal(err)
 			}
-			loaded, err = reader.Load(ctx)
-			if err != nil || loaded.Metadata.Revision != next.Revision || !loaded.Watchdog.Enabled || loaded.Watchdog.LostAfterSeconds != 120 ||
-				loaded.Watchdog.RecoverAfterSeconds != 45 || loaded.Watchdog.ResendInterval != 15 || !slices.Equal(loaded.Watchdog.NotificationIDs, []int64{h.channel}) {
-				t.Fatalf("applied graph after receipt: %+v %v", loaded.Watchdog, err)
+			if got := observe(); got.applied != next.Revision {
+				t.Fatalf("applied revision after the receipt: %d, want %d", got.applied, next.Revision)
 			}
 
 			// OmittedTimings: timing fields may be left out; they take the

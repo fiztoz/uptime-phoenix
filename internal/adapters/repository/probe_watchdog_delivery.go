@@ -14,7 +14,7 @@ import (
 var _ ports.ProbeWatchdogDeliveryRepository = (*ProbeWatchdogStore)(nil)
 
 // AuthorizeWatchdogDelivery fences a hub source send under the current runtime,
-// applied graph, incident and delivery attempt. No lock spans provider I/O.
+// newest settings, incident and delivery attempt. No lock spans provider I/O.
 func (s *ProbeWatchdogStore) AuthorizeWatchdogDelivery(ctx context.Context, a domain.ProbeWatchdogAuthority, claim domain.DeliveryClaim, config domain.ProbeConfigMetadata, budget time.Duration) (*domain.QueuedDelivery, error) {
 	if s == nil || s.db == nil || s.protector == nil || !validHubWatchdogAuthority(a) || a.HealthGeneration != 0 || claim.ProbeID != a.ProbeID || !domain.ValidHubID(claim.DeliveryID) || claim.Attempt < 1 || claim.LeaseToken == "" || !domain.ValidProbeConfigMetadata(config) || config.HubID != a.HubID || config.ProbeID != a.ProbeID || budget <= 0 || budget > 30*time.Second {
 		return nil, domain.ErrValidation
@@ -32,11 +32,11 @@ func (s *ProbeWatchdogStore) AuthorizeWatchdogDelivery(ctx context.Context, a do
 		if err != nil {
 			return err
 		}
-		var active probeActiveConfigModel
-		if err := tx.NewSelect().Model(&active).Where("probe_id=?", a.ProbeID).Scan(ctx); err != nil {
+		newest, err := s.newestConfigTx(ctx, tx, a, "hub_id", "revision", "sha256")
+		if err != nil {
 			return err
 		}
-		if active.HubID != config.HubID || active.Revision != config.Revision || active.SHA256 != config.SHA256 {
+		if newest.Revision != config.Revision || newest.SHA256 != config.SHA256 {
 			return ports.ErrStaleLocalState
 		}
 		incident, err := lockDeliveryIncident(ctx, tx, sourceID)

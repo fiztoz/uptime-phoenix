@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"reflect"
+	"slices"
 	"sync"
 	"testing"
 	"time"
@@ -269,5 +270,127 @@ func TestProbeWatchdogSourceRestartRetainsMeasuredLoss(t *testing.T) {
 	}
 	if v := watchdogStep(t, s, a, c, 30, nil); v.Incident == nil || len(r.deliveries) != 1 {
 		t.Fatal("measured checkpoint lost on restart")
+	}
+}
+
+// An alert that reached nobody stays due. That happens without an active channel, and when
+// a waiting alert is dropped because somebody changed its channel.
+func TestProbeWatchdogSourceTellsWhoWasNotTold(t *testing.T) {
+	good := true
+	told := func(r *watchdogSourceRepo) (channels []int64) {
+		for _, d := range r.deliveries {
+			channels = append(channels, d.NotificationID)
+		}
+		r.deliveries = nil
+		return channels
+	}
+	for _, tc := range []struct {
+		name string
+		run  func(t *testing.T, r *watchdogSourceRepo, step func(seconds int, health *bool), turn func(channel int64, on bool))
+	}{
+		{"channel turned on during the outage", func(t *testing.T, r *watchdogSourceRepo, step func(int, *bool), turn func(int64, bool)) {
+			turn(1, false)
+			turn(2, false)
+			step(90, nil)
+			step(95, nil)
+			if got := told(r); got != nil {
+				t.Fatalf("told %v without an active channel", got)
+			}
+			turn(2, true)
+			step(100, nil)
+			step(105, nil)
+			turn(1, true)
+			step(110, nil)
+			if got := told(r); !slices.Equal(got, []int64{2}) {
+				t.Fatalf("told %v; want channel 2 once", got)
+			}
+		}},
+		{"second outage", func(t *testing.T, r *watchdogSourceRepo, step func(int, *bool), turn func(int64, bool)) {
+			step(90, nil)
+			for _, seconds := range []int{100, 115, 130} {
+				step(seconds, &good)
+			}
+			turn(1, false)
+			turn(2, false)
+			told(r)
+			step(300, nil)
+			if r.state.Incident.Status != domain.AlertStatusFiring || told(r) != nil {
+				t.Fatalf("second outage: %+v", r.state.Incident)
+			}
+			turn(1, true)
+			step(305, nil)
+			step(310, nil)
+			if got := told(r); !slices.Equal(got, []int64{1}) {
+				t.Fatalf("told %v; want channel 1 once", got)
+			}
+		}},
+		{"dropped for one channel", func(t *testing.T, r *watchdogSourceRepo, step func(int, *bool), turn func(int64, bool)) {
+			step(90, nil)
+			if got := told(r); !slices.Equal(got, []int64{1, 2}) {
+				t.Fatalf("told %v; want both channels", got)
+			}
+			turn(2, false)
+			r.state.DroppedChannels = []int64{2}
+			step(95, nil)
+			if got := told(r); got != nil {
+				t.Fatalf("told %v while channel 2 is off", got)
+			}
+			turn(2, true)
+			step(100, nil)
+			r.state.DroppedChannels = nil // Its new alert waits now.
+			step(105, nil)
+			if got := told(r); !slices.Equal(got, []int64{2}) {
+				t.Fatalf("told %v; want channel 2 once", got)
+			}
+		}},
+		{"acknowledged", func(t *testing.T, r *watchdogSourceRepo, step func(int, *bool), turn func(int64, bool)) {
+			turn(1, false)
+			turn(2, false)
+			step(90, nil)
+			watchdogAck(t, r)
+			turn(1, true)
+			step(95, nil)
+			if got := told(r); got != nil {
+				t.Fatalf("told %v after somebody took over", got)
+			}
+		}},
+		{"probe comes back", func(t *testing.T, r *watchdogSourceRepo, step func(int, *bool), turn func(int64, bool)) {
+			turn(1, false)
+			turn(2, false)
+			step(90, nil)
+			step(95, &good)
+			turn(1, true)
+			step(100, &good)
+			if got := told(r); got != nil {
+				t.Fatalf("told %v about an outage that ends", got)
+			}
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s, r, a, c := watchdogSourceFixture(t)
+			c.Channels[2] = domain.EdgeResolvedChannel{Notification: &domain.Notification{ID: 2, Active: true}, Version: 1}
+			c.Watchdog.NotificationIDs, c.Watchdog.ResendInterval = []int64{1, 2}, 0
+			step := func(seconds int, health *bool) { watchdogStep(t, s, a, c, seconds, health) }
+			step(0, nil)
+			tc.run(t, r, step, func(channel int64, on bool) { c.Channels[channel].Notification.Active = on })
+		})
+	}
+}
+
+// The only channel can be replaced before the alert was sent. Then the new one gets it. But
+// a new channel gets nothing if somebody else was told.
+func TestProbeWatchdogSourceTellsAnotherChannel(t *testing.T) {
+	for _, nobody := range []bool{true, false} {
+		s, r, a, c := watchdogSourceFixture(t)
+		c.Channels[2] = domain.EdgeResolvedChannel{Notification: &domain.Notification{ID: 2, Active: true}, Version: 1}
+		c.Watchdog.NotificationIDs, c.Watchdog.ResendInterval = []int64{1}, 0
+		watchdogStep(t, s, a, c, 0, nil)
+		watchdogStep(t, s, a, c, 90, nil)
+		c.Watchdog.NotificationIDs = []int64{2}
+		r.deliveries, r.state.DroppedChannels, r.state.NobodyTold = nil, []int64{1}, nobody
+		watchdogStep(t, s, a, c, 95, nil)
+		if len(r.deliveries) == 1 != nobody || nobody && r.deliveries[0].NotificationID != 2 {
+			t.Fatalf("nobody told: %v, alerts: %+v", nobody, r.deliveries)
+		}
 	}
 }

@@ -9,8 +9,8 @@ import (
 	"github.com/fiztoz/uptime-phoenix/internal/core/ports"
 )
 
-// ProbeWatchdogConfigReader reads the exact remotely applied graph for one
-// fenced hub runtime. It never substitutes the latest prepared or mutable source.
+// ProbeWatchdogConfigReader reads the newest prepared graph for one fenced hub runtime. It
+// never substitutes the mutable source.
 type ProbeWatchdogConfigReader struct {
 	store     *ProbeWatchdogStore
 	authority domain.ProbeWatchdogAuthority
@@ -28,8 +28,8 @@ func NewProbeWatchdogConfigReader(store *ProbeWatchdogStore, authority domain.Pr
 	return &ProbeWatchdogConfigReader{store: store, authority: authority, decoder: decoder}
 }
 
-// Load authenticates the applied pointer and retained exact snapshot. Later source
-// commits must still atomically recheck config revision and ownership themselves.
+// Load authenticates the newest snapshot. Later source commits must still atomically
+// recheck config revision and ownership themselves.
 func (r *ProbeWatchdogConfigReader) Load(ctx context.Context) (*domain.EdgeResolvedConfig, error) {
 	if !r.valid() {
 		return nil, domain.ErrValidation
@@ -39,19 +39,9 @@ func (r *ProbeWatchdogConfigReader) Load(ctx context.Context) (*domain.EdgeResol
 		if _, err := r.store.lockAuthority(ctx, tx, r.authority); err != nil {
 			return err
 		}
-		var active probeActiveConfigModel
-		if err := tx.NewSelect().Model(&active).Where("probe_id=?", r.authority.ProbeID).Scan(ctx); err != nil {
+		row, err := r.store.newestConfigTx(ctx, tx, r.authority)
+		if err != nil {
 			return err
-		}
-		if active.HubID != r.authority.HubID {
-			return ports.ErrConflict
-		}
-		var row probeConfigModel
-		if err := tx.NewSelect().Model(&row).Where("probe_id=? AND revision=?", active.ProbeID, active.Revision).Scan(ctx); err != nil {
-			return err
-		}
-		if row.HubID != active.HubID || row.SHA256 != active.SHA256 {
-			return ports.ErrConflict
 		}
 		snapshot = row.domain()
 		return nil
@@ -62,9 +52,9 @@ func (r *ProbeWatchdogConfigReader) Load(ctx context.Context) (*domain.EdgeResol
 	return r.open(ctx, snapshot)
 }
 
-// LoadFrom authenticates the oldest configuration at or after revision that the
-// probe confirmed applying. Prepared documents the probe never applied are not
-// part of its history. The result never authorizes a send.
+// LoadFrom authenticates the oldest configuration at or after revision. The hub queues
+// connection alerts under prepared configurations, so its history also has the ones that
+// the probe never applied. The result never authorizes a send.
 func (r *ProbeWatchdogConfigReader) LoadFrom(ctx context.Context, revision int64) (*domain.EdgeResolvedConfig, error) {
 	if !r.valid() || revision < 1 {
 		return nil, domain.ErrValidation
@@ -74,15 +64,11 @@ func (r *ProbeWatchdogConfigReader) LoadFrom(ctx context.Context, revision int64
 		if _, err := r.store.lockAuthority(ctx, tx, r.authority); err != nil {
 			return err
 		}
-		var receipt probeConfigAppliedReceiptModel
-		if err := tx.NewSelect().Model(&receipt).Where("probe_id=? AND revision>=?", r.authority.ProbeID, revision).OrderExpr("revision ASC").Limit(1).Scan(ctx); err != nil {
-			return err
-		}
 		var row probeConfigModel
-		if err := tx.NewSelect().Model(&row).Where("probe_id=? AND revision=?", receipt.ProbeID, receipt.Revision).Scan(ctx); err != nil {
+		if err := tx.NewSelect().Model(&row).Where("probe_id=? AND revision>=?", r.authority.ProbeID, revision).OrderExpr("revision ASC").Limit(1).Scan(ctx); err != nil {
 			return err
 		}
-		if receipt.HubID != r.authority.HubID || row.HubID != receipt.HubID || row.SHA256 != receipt.SHA256 {
+		if row.HubID != r.authority.HubID {
 			return domain.ErrValidation
 		}
 		snapshot = row.domain()

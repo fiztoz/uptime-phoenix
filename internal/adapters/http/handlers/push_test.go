@@ -5,6 +5,8 @@ import (
 	"crypto/hmac"
 	"crypto/sha256"
 	"encoding/hex"
+	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -26,8 +28,12 @@ type pushMockAssignments struct {
 func (m *pushMockAssignments) InitializeLocal(_ context.Context, _ int64) (*domain.MonitorProbeAssignments, error) {
 	return nil, nil
 }
-func (m *pushMockAssignments) GetByMonitorID(_ context.Context, _ int64) (*domain.MonitorProbeAssignments, error) {
-	return nil, nil
+func (m *pushMockAssignments) GetByMonitorID(_ context.Context, id int64) (*domain.MonitorProbeAssignments, error) {
+	set := &domain.MonitorProbeAssignments{MonitorID: id}
+	if generation, ok := m.generations[id]; ok {
+		set.Assignments = []domain.ProbeAssignment{{MonitorID: id, ProbeID: domain.LocalProbeID, Generation: generation}}
+	}
+	return set, nil
 }
 func (m *pushMockAssignments) Replace(_ context.Context, _ int64, _ int64, _ []string, _ domain.HealthPolicy) (*domain.MonitorProbeAssignments, error) {
 	return nil, nil
@@ -48,29 +54,32 @@ func (m *pushMockAssignments) ListHistory(_ context.Context, _ int64, _, _ time.
 	return nil, nil
 }
 
-type pushMockActivation struct {
-	active  *domain.ProbeActiveConfig
-	monitor *domain.Monitor
+// pushSettings answers like a hub that applies its settings after some requests.
+type pushSettings struct {
+	pending int
+	err     error
 }
 
-func (m *pushMockActivation) ReadAppliedLocal(context.Context) (*domain.LocalProbeConfigDefinition, error) {
-	if m.active == nil {
-		return nil, ports.ErrNotFound
+func (s *pushSettings) ReadLocalCheck(_ context.Context, _, generation, revision int64) (*domain.LocalCheckSettings, error) {
+	if s.pending > 0 {
+		s.pending--
+		return nil, ports.ErrSettingsNotApplied
 	}
-	return &domain.LocalProbeConfigDefinition{Revision: m.active.Revision, Assignments: []domain.ProbeConfigAssignment{{Generation: 3, Monitor: m.monitor}}}, nil
+	if s.err != nil || revision != 0 {
+		return nil, errors.Join(s.err, fmt.Errorf("a push was received under revision %d", revision))
+	}
+	return &domain.LocalCheckSettings{Revision: 8, Generation: generation}, nil
 }
 
-func (m *pushMockActivation) GetActive(_ context.Context, _ string) (*domain.ProbeActiveConfig, error) {
-	if m.active == nil {
-		return nil, ports.ErrNotFound
-	}
-	return m.active, nil
-}
-func (m *pushMockActivation) GetReceipt(_ context.Context, _ string, _ int64) (*domain.ProbeActiveConfig, error) {
+type pushRecorder struct{ stored []domain.Heartbeat }
+
+func (*pushRecorder) GetState(context.Context, int64, string) (*domain.RegionalState, error) {
 	return nil, ports.ErrNotFound
 }
-func (m *pushMockActivation) ActivateLocal(_ context.Context, _ ports.LocalActivationParams) (*domain.ProbeActiveConfig, error) {
-	return nil, nil
+
+func (r *pushRecorder) CommitLocalHeartbeat(_ context.Context, commit domain.LocalHeartbeatCommit) (*domain.Heartbeat, error) {
+	r.stored = append(r.stored, commit.Heartbeat)
+	return &commit.Heartbeat, nil
 }
 
 type recordingHeartbeatRepo struct {
@@ -95,64 +104,59 @@ func (s *pushTestBus) Publish(_ context.Context, _ ports.Event) error { return n
 func (s *pushTestBus) Subscribe(_ string) <-chan ports.Event          { return nil }
 func (s *pushTestBus) Close()                                         {}
 
-func TestPushHandler_CapturesAppliedRevisionAndGeneration(t *testing.T) {
-	ctx := context.Background()
-	monitorRepo := newFakeMonitorRepo()
-	token := "valid-push-token-123"
-	mon := &domain.Monitor{
-		ID:        42,
-		Name:      "push-mon",
-		Type:      "push",
-		Active:    true,
-		PushToken: token,
-		Interval:  60,
-	}
-	if err := monitorRepo.Create(ctx, mon); err != nil {
-		t.Fatal(err)
-	}
+func TestPushHandler_StoresUnderTheAppliedSettings(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		settings pushSettings
+		remote   bool // Only a remote probe has the monitor.
+		want     int
+	}{
+		{name: "applied", want: http.StatusOK},
+		{name: "a moment before a save is applied", settings: pushSettings{pending: 3}, want: http.StatusOK},
+		{name: "changed at the same moment", settings: pushSettings{err: ports.ErrSettingsChanged}, want: http.StatusServiceUnavailable},
+		{name: "only on a remote probe", remote: true, want: http.StatusNotFound},
+		{name: "database error", settings: pushSettings{err: errors.New("disk I/O error")}, want: http.StatusInternalServerError},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			captureSlog(t)
+			monitors := newFakeMonitorRepo()
+			mon := pushMonitor(t, monitors)
+			assignments := &pushMockAssignments{generations: map[int64]int64{mon.ID: 3}}
+			if tc.remote {
+				assignments.generations = nil
+			}
+			recorder := &pushRecorder{}
+			heartbeats := services.NewHeartbeatService(&recordingHeartbeatRepo{}, &pushTestBus{})
+			heartbeats.SetRegionalRecorder(assignments, recorder)
+			heartbeats.SetCheckSettings(&tc.settings)
+			handler := handlers.NewPushHandler(services.NewMonitorService(monitors, &pushTestBus{}), heartbeats)
+			handler.SetAssignmentRepo(assignments)
 
-	hbRepo := &recordingHeartbeatRepo{}
-	bus := &pushTestBus{}
-	hbSvc := services.NewHeartbeatService(hbRepo, bus)
-	monSvc := services.NewMonitorService(monitorRepo, bus)
-
-	handler := handlers.NewPushHandler(monSvc, hbSvc)
-	handler.SetActivationRepo(&pushMockActivation{monitor: mon,
-		active: &domain.ProbeActiveConfig{
-			ProbeConfigTarget: domain.ProbeConfigTarget{ProbeID: domain.LocalProbeID},
-			Revision:          8,
-		},
-	})
-	handler.SetAssignmentRepo(&pushMockAssignments{
-		generations: map[int64]int64{mon.ID: 3},
-	})
-
-	e := echo.New()
-	req := httptest.NewRequest(http.MethodPost, "/api/push/"+token, strings.NewReader(`{"status":"up","msg":"all good","ping":45}`))
-	req.Header.Set(echo.HeaderContentType, echo.MIMEApplicationJSON)
-	rec := httptest.NewRecorder()
-	c := e.NewContext(req, rec)
-	c.SetParamNames("token")
-	c.SetParamValues(token)
-
-	if err := handler.Receive(c); err != nil {
-		t.Fatalf("Receive failed: %v", err)
-	}
-	if rec.Code != http.StatusOK {
-		t.Fatalf("expected status 200, got %d", rec.Code)
-	}
-
-	if hbRepo.lastRecorded == nil {
-		t.Fatal("expected heartbeat to be recorded")
-	}
-	if hbRepo.lastRecorded.ConfigRevision != 8 {
-		t.Fatalf("expected ConfigRevision 8, got %d", hbRepo.lastRecorded.ConfigRevision)
-	}
-	if hbRepo.lastRecorded.AssignmentGeneration != 3 {
-		t.Fatalf("expected AssignmentGeneration 3, got %d", hbRepo.lastRecorded.AssignmentGeneration)
-	}
-	if hbRepo.lastRecorded.Ping != 45 {
-		t.Fatalf("expected Ping 45, got %d", hbRepo.lastRecorded.Ping)
+			req := httptest.NewRequest(http.MethodPost, "/api/push/"+mon.PushToken, strings.NewReader(`{"status":"up","msg":"all good","ping":45}`))
+			req.Header.Set(echo.HeaderContentType, echo.MIMEApplicationJSON)
+			rec := httptest.NewRecorder()
+			c := echo.New().NewContext(req, rec)
+			c.SetParamNames("token")
+			c.SetParamValues(mon.PushToken)
+			if err := handler.Receive(c); err != nil {
+				t.Fatal(err)
+			}
+			if rec.Code != tc.want {
+				t.Fatalf("status = %d, want %d (%s)", rec.Code, tc.want, rec.Body.String())
+			}
+			if tc.want != http.StatusOK {
+				if len(recorder.stored) != 0 {
+					t.Fatalf("a refused push was stored: %+v", recorder.stored)
+				}
+				return
+			}
+			if len(recorder.stored) != 1 {
+				t.Fatalf("%d results were stored; want 1", len(recorder.stored))
+			}
+			if hb := recorder.stored[0]; hb.ConfigRevision != 8 || hb.AssignmentGeneration != 3 || hb.Status != domain.StatusUp || hb.Ping != 45 || hb.Msg != "all good" {
+				t.Fatalf("stored = %+v", hb)
+			}
+		})
 	}
 }
 

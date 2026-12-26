@@ -1,6 +1,7 @@
 package scheduler
 
 import (
+	"errors"
 	"sync"
 	"time"
 
@@ -34,6 +35,16 @@ func (c *checkCadence) recorded(monitorID int64, status domain.Status, limit *po
 		return
 	}
 	c.outcomes.Store(monitorID, checkOutcome{at: at, status: status, limit: limit})
+}
+
+// settingsChanged reports whether a result was not stored because its monitor is checked
+// with other settings by now. The monitor is then due at once.
+func (c *checkCadence) settingsChanged(monitorID int64, lastCheck *sync.Map, err error) bool {
+	if !errors.Is(err, ports.ErrSettingsChanged) {
+		return false
+	}
+	lastCheck.Delete(monitorID)
+	return true
 }
 
 // due reports whether m should be checked at now. A retry or a backoff counts

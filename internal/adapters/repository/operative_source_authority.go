@@ -290,7 +290,7 @@ func (r *OperativeDeliveryStore) AuthorizeLocalDelivery(ctx context.Context, cla
 		if errors.Is(err, sql.ErrNoRows) {
 			return nil, ports.ErrNotFound
 		}
-		if lostToWriter(err) {
+		if LostToWriter(err) {
 			return nil, ports.ErrSettingsNotApplied // Nothing was granted.
 		}
 		return nil, err // Typed conflicts keep their bounded context; callers use errors.Is.

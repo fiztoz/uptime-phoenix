@@ -40,6 +40,29 @@ at the bottom.
 
 ### Fixed
 
+- The result of a check is no longer thrown away because somebody saved settings during the
+  check. This happened on hubs with remote probes set up, for every save, also one for another
+  monitor. With slow checks and frequent saves, nothing was recorded and nobody was alerted.
+  The result is now stored unless the monitor itself is checked in another way since the save.
+  Then it is checked again at once. Remote probes had the same problem when new settings
+  arrived during a check. The hub and the probes need an upgrade to get this fix. If a script
+  saves without any pause on a hub with hundreds of monitors, new checks and alerts still wait
+  until a few seconds after its last save.
+- Saving no longer fails with an internal error on MariaDB because the hub stores a check
+  result, sends an alert or applies other settings at the same moment. This could happen on
+  hubs with remote probes set up, when somebody added or changed a monitor or deleted a
+  channel, an escalation policy, a tag or a folder. The hub needs an upgrade to get this fix.
+- If the connection to a remote probe is lost while the channels for that alert are turned
+  off, the alert is sent once one of them is on, if the probe is still away. Before, nobody
+  was told. The hub now also uses other changes to this alert while the probe is away, such
+  as another channel or text. It waited until the probe had confirmed them, which a lost probe
+  cannot do. The hub needs an upgrade to get this fix.
+- The hub deletes sent, failed and dropped alerts from its queue after seven days. It kept
+  them all and went through them every second. This happened on hubs with remote probes set
+  up and took longer the more alerts there were: about 0.3 seconds each time with 300,000,
+  and several seconds if MariaDB has little memory. The first cleanup runs a minute after the
+  upgrade. An outage that goes on keeps the last alert of each channel, and the delivery
+  history is kept.
 - The hub no longer holds back outage alerts for five minutes. This happened on hubs with
   remote probes set up. If the database ran on another machine whose clock was slightly
   behind, a new alert could wait. So could one that was due just when somebody saved

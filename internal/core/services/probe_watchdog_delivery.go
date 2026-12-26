@@ -39,7 +39,7 @@ func NewProbeWatchdogDeliveryService(outbox ports.DeliveryOutboxRepository, conf
 	return &ProbeWatchdogDeliveryService{outbox: outbox, configs: configs, authorizer: authorizer, authority: authority, sender: sender, now: time.Now}, nil
 }
 
-// Process rechecks the exact applied graph and DB authority before a bounded send.
+// Process rechecks the exact graph and DB authority before a bounded send.
 // The immutable delivery returned by storage, not the caller's snapshot, renders it.
 func (s *ProbeWatchdogDeliveryService) Process(ctx context.Context, item domain.QueuedDelivery) error {
 	return retryMovedDeliveryConfig(func() error { return s.deliver(ctx, item) })

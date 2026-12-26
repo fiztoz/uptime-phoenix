@@ -58,6 +58,18 @@ func readEdgeWatchdog(ctx context.Context, db bun.IDB, probeID string) (domain.P
 			return domain.ProbeWatchdogState{}, ErrStorage
 		}
 		out.Incident = incident.incident(probeID)
+		if out.Incident.Status == domain.AlertStatusFiring {
+			if out.DroppedChannels, err = readDroppedChannels(ctx, db, *out.Incident); err != nil {
+				return domain.ProbeWatchdogState{}, err
+			}
+			if len(out.DroppedChannels) > 0 {
+				told, err := db.NewSelect().Table("edge_delivery_outbox").Where("source_alert_id = ? AND status <> ?", out.Incident.SourceAlertID, domain.DeliveryStatusSuperseded).Exists(ctx)
+				if err != nil {
+					return domain.ProbeWatchdogState{}, err
+				}
+				out.NobodyTold = !told
+			}
+		}
 	}
 	return out, nil
 }

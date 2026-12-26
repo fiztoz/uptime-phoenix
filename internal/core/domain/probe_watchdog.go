@@ -76,6 +76,11 @@ type ProbeWatchdogState struct {
 	Incident       *RegionalIncident
 	IncidentSeq    int64
 	LastEnqueuedAt *time.Time
+	// DroppedChannels are the channels where every alert of the firing incident was
+	// dropped before it was sent, for example because somebody edited the channel.
+	DroppedChannels []int64
+	// NobodyTold reports that no channel has another alert of the firing incident.
+	NobodyTold bool
 }
 
 // ProbeWatchdogRecord commits a timer checkpoint and optional incident/send work

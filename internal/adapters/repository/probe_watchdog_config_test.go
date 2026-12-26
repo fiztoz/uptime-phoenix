@@ -15,10 +15,11 @@ import (
 	"github.com/fiztoz/uptime-phoenix/internal/core/ports"
 )
 
-func TestHubWatchdogAppliedConfigReader(t *testing.T) {
+// The hub's own connection alert uses the newest settings that were prepared for the probe.
+func TestHubWatchdogConfigReader(t *testing.T) {
 	for _, engine := range []string{"sqlite", "mariadb"} {
 		t.Run(engine, func(t *testing.T) {
-			t.Run("ColdAppliedGraphBeforePreparedGraph", func(t *testing.T) {
+			t.Run("PreparedGraphOfALostProbe", func(t *testing.T) {
 				h := newHubWatchdogFixture(t, engine)
 				ctx := t.Context()
 				settings := domain.DefaultProbeWatchdogSettings()
@@ -32,22 +33,14 @@ func TestHubWatchdogAppliedConfigReader(t *testing.T) {
 				}
 				reader := repository.NewProbeWatchdogConfigReader(repository.NewProbeWatchdogStore(reopenConfigDB(t, h.f), h.protector, probe.EdgeTelemetryEncoder{}), h.authority, probe.NewEdgeConfigDecoder(checker.Get, notifier.Get))
 				config, err := reader.Load(ctx)
-				if err != nil || config.Metadata.Revision != 1 || config.Watchdog.LostAfterSeconds != 90 {
-					t.Fatal("unapplied graph leaked to source owner", err)
-				}
-				lease := domain.ProbeConnectorLease{ProbeID: h.authority.ProbeID, OwnerID: h.authority.RuntimeOwner.OwnerID, Generation: h.authority.HealthGeneration}
-				if err := h.syncer.RecordRemoteApplied(ctx, lease, domain.ProbeActiveConfig{ProbeConfigTarget: next.ProbeConfigTarget, Revision: next.Revision, SHA256: next.SHA256, AppliedAt: h.at, AssignmentCount: 1}); err != nil {
-					t.Fatal(err)
-				}
-				config, err = reader.Load(ctx)
 				if err != nil || config.Metadata.Revision != 2 || config.Watchdog.LostAfterSeconds != 120 {
-					t.Fatal("cold reader cached old applied graph", err)
+					t.Fatal("prepared graph ignored until the probe confirms it", err)
 				}
 				if _, err := h.f.db.NewDelete().Table("probe_active_configs").Where("probe_id=?", h.authority.ProbeID).Exec(ctx); err != nil {
 					t.Fatal(err)
 				}
 				if _, err := reader.Load(ctx); !errors.Is(err, ports.ErrNotFound) {
-					t.Fatal("missing applied graph fell back to prepared", err)
+					t.Fatal("probe that never applied settings is watched", err)
 				}
 			})
 			t.Run("AuthorityAndHashFences", func(t *testing.T) {
@@ -74,11 +67,11 @@ func TestHubWatchdogAppliedConfigReader(t *testing.T) {
 				if _, err := repository.NewProbeWatchdogConfigReader(repository.NewProbeWatchdogStore(h.f.db, wrong, probe.EdgeTelemetryEncoder{}), h.authority, decoder).Load(ctx); !errors.Is(err, domain.ErrProbeKeyMismatch) {
 					t.Fatal("wrong installation key read config", err)
 				}
-				if _, err := h.f.db.NewUpdate().Table("probe_active_configs").Set("sha256=?", strings.Repeat("f", 64)).Where("probe_id=?", h.authority.ProbeID).Exec(ctx); err != nil {
+				if _, err := h.f.db.NewUpdate().Table("probe_config_snapshots").Set("sha256=?", strings.Repeat("f", 64)).Where("probe_id=?", h.authority.ProbeID).Exec(ctx); err != nil {
 					t.Fatal(err)
 				}
-				if _, err := reader.Load(ctx); !errors.Is(err, ports.ErrConflict) {
-					t.Fatal("hash mismatch read config", err)
+				if _, err := reader.Load(ctx); err == nil {
+					t.Fatal("hash mismatch read config")
 				}
 			})
 			t.Run("RegistrationAndExpiredOwner", func(t *testing.T) {

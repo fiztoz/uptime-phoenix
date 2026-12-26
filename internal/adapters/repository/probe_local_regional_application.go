@@ -97,9 +97,12 @@ func requireLocalRegionalApplicationTx(ctx context.Context, tx bun.Tx, active pr
 	}
 	fact := row.application()
 	if !domain.ValidProbeDeliveryModeApplication(fact) || fact.HubID != active.HubID || fact.SHA256 != active.SHA256 ||
-		fact.Generation != generation || fact.AssignmentRevision != assignmentRevision ||
+		fact.Generation != generation || fact.AssignmentRevision > assignmentRevision ||
 		fact.StreamID != domain.LocalStreamID || fact.StreamID != streamID || fact.AlertDelivery != domain.AlertDeliveryRegional {
 		return ports.ErrConflict
+	}
+	if fact.AssignmentRevision < assignmentRevision {
+		return ports.ErrSettingsNotApplied // Another probe was added or removed.
 	}
 	return nil
 }

@@ -147,3 +147,15 @@ listeners and temporary identity stores were removed after each run.
 This exercises the standalone probe and HTTP provider crash boundary on
 loopback. The documented external duplicate window applies to regional
 at-least-once delivery. [Operator requirements](M6_OPERATOR_REQUIREMENTS.md)
+
+## T14 result after a settings change, 26 December 2026
+
+A hub used to throw away a result if any settings were saved during its check.
+`TestRecordRejectsInFlightCheckOnActiveRevisionMismatch` required that, so T14
+now selects `TestRecordRefusesAResultOfOtherSettings` instead: a result is only
+refused if the monitor itself is checked in another way since then. The two
+other T14 tests still require that a result is refused after a changed
+generation or a removed assignment; for the generation, the error is now
+`ErrSettingsChanged`. `TestResultAfterASettingsChange` checks the rule in the
+storing transaction on SQLite and MariaDB. It isn't part of this map, but the
+MariaDB gate requires it.

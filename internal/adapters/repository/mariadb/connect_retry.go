@@ -59,7 +59,7 @@ func NewDBWithRetry(ctx context.Context, dsn string, pool PoolSettings, retry Co
 		return nil, fmt.Errorf("open mariadb: %w", err)
 	}
 	applyPool(sqldb, pool)
-	db := bun.NewDB(sqldb, mysqldialect.New())
+	db := bun.NewDB(sqldb, mysqldialect.New(), bun.WithConnResolver(statements{sqldb}))
 	if err := pingWithRetry(ctx, db.PingContext, retry, realClock{}); err != nil {
 		_ = sqldb.Close()
 		return nil, fmt.Errorf("ping mariadb: %w", err)
