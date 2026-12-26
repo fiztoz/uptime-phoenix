@@ -706,11 +706,12 @@ type HeartbeatRepo struct{ db *bun.DB }
 // N+1 path when HeartbeatBatchReader is absent, so losing this method would be a
 // silent performance regression rather than a build error without this.
 var (
-	_ ports.HeartbeatRepository   = (*HeartbeatRepo)(nil)
-	_ ports.HeartbeatBatchReader  = (*HeartbeatRepo)(nil)
-	_ ports.HeartbeatRecentReader = (*HeartbeatRepo)(nil)
-	_ ports.ReliabilityReader     = (*HeartbeatRepo)(nil)
-	_ ports.AggregateBatchReader  = (*HeartbeatRepo)(nil)
+	_ ports.HeartbeatRepository      = (*HeartbeatRepo)(nil)
+	_ ports.HeartbeatBatchReader     = (*HeartbeatRepo)(nil)
+	_ ports.HeartbeatRecentReader    = (*HeartbeatRepo)(nil)
+	_ ports.HeartbeatConfirmedReader = (*HeartbeatRepo)(nil)
+	_ ports.ReliabilityReader        = (*HeartbeatRepo)(nil)
+	_ ports.AggregateBatchReader     = (*HeartbeatRepo)(nil)
 )
 
 // ListImportantForMonitors returns effective status transitions for all requested
@@ -862,6 +863,12 @@ func (r *HeartbeatRepo) ListRecentByMonitor(ctx context.Context, monitorID int64
 		out[i] = m.ToDomain()
 	}
 	return out, nil
+}
+
+// GetLastConfirmed implements ports.HeartbeatConfirmedReader.
+func (r *HeartbeatRepo) GetLastConfirmed(ctx context.Context, monitorID, beforeID int64, notAfter time.Time) (*domain.Heartbeat, error) {
+	hb, err := repository.LastConfirmedHeartbeat(ctx, r.db, monitorID, beforeID, notAfter)
+	return hb, translateError(err)
 }
 
 // ListRecentBefore returns rows strictly older than the (time, id) cursor.

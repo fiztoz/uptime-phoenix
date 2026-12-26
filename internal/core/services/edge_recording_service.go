@@ -131,7 +131,7 @@ func (s *EdgeRecordingService) Record(ctx context.Context, config *domain.EdgeRe
 			alert, err := EvaluateCapacityPaging(CapacityPagingInput{
 				Config: config, Monitor: m, ProbeID: i.ProbeID, Assignment: assignment,
 				Evidence: evaluation.State, Previous: priors[raw.Kind], Prior: prior,
-				Incident: open, DroppedChannels: before.DroppedChannels,
+				Incident: open, DroppedChannels: before.DroppedChannels, NobodyTold: before.NobodyTold,
 				Hold: maintenance || o.Status == domain.StatusPending, Now: at, NewID: newUUIDv4,
 			})
 			if err != nil {
@@ -200,7 +200,7 @@ func (s *EdgeRecordingService) Record(ctx context.Context, config *domain.EdgeRe
 				if initialPending || (m.ResendInterval > 0 && at.Sub(*before.LastEnqueuedAt) >= time.Duration(m.ResendInterval)*time.Minute) {
 					links = assignment.NotificationLinks
 				} else {
-					links = droppedLinks(assignment.NotificationLinks, before.DroppedChannels[incident.SourceAlertID])
+					links = droppedLinks(assignment.NotificationLinks, before.DroppedChannels[incident.SourceAlertID], before.NobodyTold[incident.SourceAlertID])
 				}
 			}
 		} else if o.Status == domain.StatusUp && incident != nil && (incident.Status == domain.AlertStatusFiring || incident.Status == domain.AlertStatusAcked) {
@@ -225,7 +225,7 @@ func (s *EdgeRecordingService) Record(ctx context.Context, config *domain.EdgeRe
 		// monitor still has to page its expiring certificate, and a down monitor
 		// still has to retire a renewed one. Maintenance suppression is decided
 		// inside the evaluator from the same window set the check used.
-		certificate, err := EvaluateCertAlertPaging(CertAlertPagingInput{Config: config, Monitor: m, Assignment: assignment, Observation: o, Prior: before.Certificate, PriorCursor: before.CertificateIncident, DroppedChannels: before.DroppedChannels, Maintenance: maintenance, Now: at, NewID: newUUIDv4})
+		certificate, err := EvaluateCertAlertPaging(CertAlertPagingInput{Config: config, Monitor: m, Assignment: assignment, Observation: o, Prior: before.Certificate, PriorCursor: before.CertificateIncident, DroppedChannels: before.DroppedChannels, NobodyTold: before.NobodyTold, Maintenance: maintenance, Now: at, NewID: newUUIDv4})
 		if err != nil {
 			return domain.RegionalObservation{}, err
 		}

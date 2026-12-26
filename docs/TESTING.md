@@ -363,7 +363,7 @@ somebody knows about an open outage:
 ```sh
 go test -race -count=1 ./internal/core/services -run 'ProbeWatchdog'
 go test -race -count=1 ./internal/adapters/repository/edge -run 'EdgeWatchdog'
-go test -race -count=1 ./internal/bootstrap -run '^TestDeliveryCleanupLoop$'
+go test -race -count=1 ./internal/bootstrap -run '^TestProbeCleanupLoop$'
 
 # Destructive repository fixtures: use ONLY an owned disposable MariaDB database.
 : "${TEST_MARIADB_DSN:?Set an owned disposable MariaDB test database}"
@@ -373,6 +373,24 @@ go test -race -count=1 -v ./internal/adapters/repository -run '^(TestHubWatchdog
 The repository tests need both engines, with no skips. When you change this path, also stop
 a real probe while the channel for its connection alerts is off, and turn the channel on
 again. The alert has to arrive within a minute, although the probe is still away.
+
+### Maintenance windows, slow channels and old settings copies
+
+A repair during a maintenance window has to end the outage. A channel that hangs or fails must
+not delay or repeat other alerts. The cleanup must keep every settings copy that an alert or a
+probe still needs:
+
+```sh
+go test -race -count=1 ./internal/core/services -run 'OutageThroughMaintenance|RepairInMaintenance|TestEscalation|Condition|OldRecovery|CapacityPaging'
+go test -race -count=1 ./internal/adapters/repository/edge -run '^TestEdge(ReplacedChannel|OldRecovery)'
+
+# Destructive repository fixtures: use ONLY an owned disposable MariaDB database.
+: "${TEST_MARIADB_DSN:?Set an owned disposable MariaDB test database}"
+go test -race -count=1 -v ./internal/adapters/repository -run '^Test(EscalationContract_.*|LastConfirmedHeartbeat|Hub(OutageThroughMaintenance|ReplacedChannel.*|OldRecovery.*|OutageWithoutActiveChannel.*)|UnusedConfigurations.*|ManyUnusedConfigurations.*|WaitingAlertAfterTheConfigCleanup|ConfigurationsOfARemoteProbe|ConfigCleanupAfterADeadlock)$'
+```
+
+The repository tests need both engines. `web/tests/e2e/07-outage-alerts.spec.ts` plays the same
+outages on a real hub, with and without remote probes, and looks at what a channel receives.
 
 ### API key last use
 

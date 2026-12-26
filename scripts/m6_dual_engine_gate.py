@@ -365,6 +365,22 @@ REQUIRED |= {
     "TestCleanupDuringALongOutage/mariadb/told=false",
 }
 
+# Steps are claimed one by one, and the last confirmed result tells whether an outage goes
+# on. Unused settings copies must go, but none that an alert or a probe still needs.
+REQUIRED |= {
+    "TestEscalationContract_MariaDB/ClaimStepTakesOneListedStepOnce",
+    "TestLastConfirmedHeartbeat/mariadb",
+    "TestHubOldRecoveryIsNotSentDuringTheNextOutage/mariadb",
+    "TestUnusedConfigurationsAreDeleted/mariadb/replaced_long_ago",
+    "TestUnusedConfigurationsAreDeleted/mariadb/an_alert_waits_since_revision_2",
+    "TestUnusedConfigurationsAreDeleted/mariadb/an_outage_began_under_revision_2",
+    "TestUnusedConfigurationsAreDeleted/mariadb/with_prepared_alerts",
+    "TestWaitingAlertAfterTheConfigCleanup/mariadb",
+    "TestConfigurationsOfARemoteProbe/mariadb/reports",
+    "TestConfigurationsOfARemoteProbe/mariadb/lost_for_30_days",
+    "TestConfigCleanupAfterADeadlock",
+}
+
 # The probe watchdog settings API (#120) must hold its auth, validation,
 # revision and no-receipt contract on real MariaDB through the production router.
 REQUIRED |= {"TestProbeWatchdogSettingsAPIContract/mariadb"}

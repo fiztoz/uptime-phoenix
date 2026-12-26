@@ -40,6 +40,37 @@ at the bottom.
 
 ### Fixed
 
+- If a site is repaired during a maintenance window, the recovery message is sent after the
+  window and the alert is closed. On hubs without remote probes the alert stayed open, its
+  escalation steps still went out although the site was up, and if somebody had acknowledged
+  it, nobody heard about the next outage. An acknowledged outage that is still there after the
+  window is no longer alerted again. Incidents on status pages that resolve on their own now
+  do so after such a repair as well, for all monitors that the hub checks. Alerts that were left
+  open this way before the upgrade are closed without a message. The hub needs an upgrade to
+  get this fix.
+- An escalation step no longer waits for another channel. On hubs without remote probes, a
+  channel that did not answer delayed the steps of all monitors by minutes, or they were never
+  sent. A step now also waits while its monitor is in a maintenance window. The hub needs an
+  upgrade to get this fix.
+- A capacity alert of a database monitor on the hub is no longer sent again at every check
+  when the channel answers with an error. The hub tries again after waits that grow to 30
+  minutes. The recovery message now follows also if every try failed, because the alert may
+  have arrived anyway. The hub needs an upgrade to get this fix.
+- If the channel of a monitor is replaced while the first alert about an outage still waits to
+  be sent or tried again, the new channel gets the alert. It heard nothing until the outage was
+  over, unless reminders were on. An alert that failed for good, for example because the
+  channel refused it, still only gets reminders. This happened on hubs with remote probes set up and on remote probes, there also with
+  certificate and capacity alerts. Both need an upgrade to get this fix.
+- A late "is UP" message no longer arrives while the monitor is down again. This happened when
+  its first try failed, on hubs with remote probes set up and on remote probes. Both need an
+  upgrade to get this fix. The optional aggregate alerts (`PROBES_AGGREGATE_PAGING_ENABLED`)
+  don't have it yet.
+- The hub deletes old copies of its settings from the table `probe_config_snapshots`. On hubs
+  with remote probes set up, every applied settings change stored a full copy, about 0.27 MB
+  with 510 monitors, and nothing deleted them. A copy now goes about a week after it was
+  replaced, unless an alert, an open problem or a probe still needs it. The first cleanup runs
+  a minute after the upgrade. The database reuses the space, but its files do not get smaller
+  on their own. The hub needs an upgrade to get this fix.
 - The result of a check is no longer thrown away because somebody saved settings during the
   check. This happened on hubs with remote probes set up, also if the save was about another
   monitor. With slow checks and frequent saves, nothing was recorded and nobody was alerted.

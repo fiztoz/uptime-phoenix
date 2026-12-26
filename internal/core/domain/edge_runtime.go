@@ -190,6 +190,9 @@ type EdgeMonitorEvidence struct {
 	// dropped before it was sent, for example by a maintenance window. Nobody was
 	// told there, so the alert is due again while the problem lasts.
 	DroppedChannels map[string][]int64
+	// NobodyTold lists the open incidents where that is true of every channel. Then the
+	// alert is due for all channels, because the dropped ones may have been replaced.
+	NobodyTold map[string]bool
 }
 
 // EdgeConditionState is the durable, source-owned evaluated state of one

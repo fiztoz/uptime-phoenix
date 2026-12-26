@@ -32,6 +32,15 @@ type MonitorConditionService struct {
 	now         func() time.Time
 	mu          sync.Mutex
 	locks       map[string]*sync.Mutex
+	unsent      map[string]*unsentCondition // by the key of locks
+}
+
+// unsentCondition is an alert that failed on every channel. It is only in memory: after a
+// restart the next check tries again.
+type unsentCondition struct {
+	state    domain.ConditionState
+	failures int64
+	after    time.Time // when the next try is due
 }
 
 // NewMonitorConditionService creates the capacity-condition lifecycle service.
@@ -48,6 +57,7 @@ func NewMonitorConditionService(
 		bus:         bus,
 		now:         time.Now,
 		locks:       map[string]*sync.Mutex{},
+		unsent:      map[string]*unsentCondition{},
 	}
 }
 
@@ -109,7 +119,8 @@ func (s *MonitorConditionService) record(ctx context.Context, repo ports.Monitor
 	}
 
 	now := s.now().UTC()
-	unlock := s.lockKind(monitor.ID, fmt.Sprintf("%s/%d/%s", probeID, generation, observation.Kind))
+	key := fmt.Sprintf("%d/%s/%d/%s", monitor.ID, probeID, generation, observation.Kind)
+	unlock := s.lockKind(key)
 	defer unlock()
 
 	previous, err := repo.Get(ctx, monitor.ID, observation.Kind)
@@ -133,7 +144,14 @@ func (s *MonitorConditionService) record(ctx context.Context, repo ports.Monitor
 		s.publish(ctx, condition)
 	}
 
-	if condition.ConsecutiveCount < conditionTransitionSamples || !shouldNotifyCondition(condition) {
+	if condition.ConsecutiveCount < conditionTransitionSamples {
+		return nil
+	}
+	if !shouldNotifyCondition(condition) {
+		s.tried(key, condition.State, false)
+		return nil
+	}
+	if s.waiting(key, condition.State) {
 		return nil
 	}
 	if s.maintenance != nil {
@@ -151,8 +169,17 @@ func (s *MonitorConditionService) record(ctx context.Context, repo ports.Monitor
 
 	alert := conditionAlert(monitor, previous, condition, now)
 	delivered, dispatchErr := s.notifier.DispatchTracked(ctx, monitor, alert)
+	s.tried(key, condition.State, !delivered && dispatchErr != nil)
 	if dispatchErr != nil {
 		if !delivered {
+			// A channel can deliver a message and still answer with an error. Remember
+			// the try, so that a warning is followed by its recovery message.
+			if condition.LastNotifiedState != domain.ConditionStateWarning && condition.LastNotifiedState != domain.ConditionStateError {
+				condition.LastNotifiedState, condition.LastNotifiedAt = "", &now
+				if err := repo.Upsert(ctx, condition); err != nil {
+					return fmt.Errorf("persist notification try: %w", errors.Join(err, dispatchErr))
+				}
+			}
 			return fmt.Errorf("dispatch: %w", dispatchErr)
 		}
 		slog.Warn("monitor condition: some notification channels failed",
@@ -240,6 +267,36 @@ func applyConditionHysteresis(stable domain.ConditionState, observation *domain.
 	}
 }
 
+// waiting reports whether a failed alert has to wait before it is tried again.
+func (s *MonitorConditionService) waiting(key string, state domain.ConditionState) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	alert := s.unsent[key]
+	return alert != nil && alert.state == state && s.now().Before(alert.after)
+}
+
+// tried stores the outcome of a try. Like a certificate alert, a failed one is tried again
+// by the next check, then after growing waits.
+func (s *MonitorConditionService) tried(key string, state domain.ConditionState, failed bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if !failed {
+		delete(s.unsent, key)
+		return
+	}
+	alert := s.unsent[key]
+	if alert == nil || alert.state != state {
+		alert = &unsentCondition{state: state}
+		s.unsent[key] = alert
+	}
+	alert.after = s.now()
+	if alert.failures++; alert.failures > 1 {
+		alert.after = alert.after.Add(CalculateBackoff(alert.failures - 1))
+	}
+}
+
+// shouldNotifyCondition compares the state with the one that the channels were told last. A
+// time without a state means that a warning or error was tried, but no channel confirmed it.
 func shouldNotifyCondition(current *domain.MonitorCondition) bool {
 	if current == nil || current.State == "" {
 		return false
@@ -248,14 +305,14 @@ func shouldNotifyCondition(current *domain.MonitorCondition) bool {
 	case domain.ConditionStateWarning, domain.ConditionStateError:
 		return current.LastNotifiedState != current.State
 	case domain.ConditionStateOK:
-		return current.LastNotifiedState == domain.ConditionStateWarning || current.LastNotifiedState == domain.ConditionStateError
+		return current.LastNotifiedState == domain.ConditionStateWarning || current.LastNotifiedState == domain.ConditionStateError ||
+			(current.LastNotifiedState == "" && current.LastNotifiedAt != nil)
 	default:
 		return false
 	}
 }
 
-func (s *MonitorConditionService) lockKind(monitorID int64, kind string) func() {
-	key := fmt.Sprintf("%d/%s", monitorID, kind)
+func (s *MonitorConditionService) lockKind(key string) func() {
 	s.mu.Lock()
 	if s.locks == nil {
 		s.locks = map[string]*sync.Mutex{}

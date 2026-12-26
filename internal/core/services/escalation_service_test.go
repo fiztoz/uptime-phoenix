@@ -309,7 +309,38 @@ func (r *escFakeStateRepo) ClaimDue(_ context.Context, claimToken string, now, l
 	return out, nil
 }
 
-func (r *escFakeStateRepo) Advance(_ context.Context, id int64, claimToken string, nextStep int, nextRunAt time.Time) (bool, error) {
+func (r *escFakeStateRepo) ListDue(_ context.Context, now time.Time) ([]*domain.AlertEscalation, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	var out []*domain.AlertEscalation
+	for id := int64(1); id < r.nextID; id++ {
+		if e := r.byID[id]; r.due(e, now) {
+			out = append(out, r.clone(e))
+		}
+	}
+	return out, nil
+}
+
+func (r *escFakeStateRepo) due(e *domain.AlertEscalation, now time.Time) bool {
+	return e != nil && e.Status == domain.EscalationStatePending && !e.NextRunAt.After(now) &&
+		(e.LeaseUntil == nil || !e.LeaseUntil.After(now))
+}
+
+func (r *escFakeStateRepo) ClaimStep(_ context.Context, id int64, step int, claimToken string, now, leaseUntil time.Time) (bool, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	e := r.byID[id]
+	if !r.due(e, now) || e.NextStep != step {
+		return false, nil
+	}
+	e.LeaseOwner, e.LeaseUntil = &claimToken, &leaseUntil
+	return true, nil
+}
+
+func (r *escFakeStateRepo) Advance(ctx context.Context, id int64, claimToken string, nextStep int, nextRunAt time.Time) (bool, error) {
+	if err := ctx.Err(); err != nil {
+		return false, err
+	}
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	e, ok := r.byID[id]
@@ -322,7 +353,10 @@ func (r *escFakeStateRepo) Advance(_ context.Context, id int64, claimToken strin
 	return true, nil
 }
 
-func (r *escFakeStateRepo) Finish(_ context.Context, id int64, claimToken, status string) (bool, error) {
+func (r *escFakeStateRepo) Finish(ctx context.Context, id int64, claimToken, status string) (bool, error) {
+	if err := ctx.Err(); err != nil {
+		return false, err
+	}
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	e, ok := r.byID[id]

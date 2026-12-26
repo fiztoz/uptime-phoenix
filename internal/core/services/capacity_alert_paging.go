@@ -19,8 +19,9 @@ type CapacityPagingInput struct {
 	Previous   *domain.MonitorCondition
 	Prior      *domain.EdgeConditionState
 	Incident   *domain.RegionalIncident
-	// DroppedChannels comes from the same read as the open incident.
+	// DroppedChannels and NobodyTold come from the same read as the open incident.
 	DroppedChannels map[string][]int64
+	NobodyTold      map[string]bool
 	// Hold means that no page may be queued on this check.
 	Hold  bool
 	Now   time.Time
@@ -133,7 +134,7 @@ func EvaluateCapacityPaging(in CapacityPagingInput) (*domain.EdgeConditionAlertW
 	case in.Hold, recovery && !told: // a recovery is only news where the problem was
 		links = nil
 	case !pending && !recovery:
-		links = droppedLinks(links, in.DroppedChannels[incident.SourceAlertID])
+		links = droppedLinks(links, in.DroppedChannels[incident.SourceAlertID], in.NobodyTold[incident.SourceAlertID])
 	}
 	var err error
 	work.Intents, err = alertIntents(in.Config, links, incident, domain.DeliveryEventCapacityCondition, now, in.NewID)

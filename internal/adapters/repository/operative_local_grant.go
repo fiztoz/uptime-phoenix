@@ -94,6 +94,18 @@ func (r *OperativeDeliveryStore) grantLocalAttemptTx(ctx context.Context, tx bun
 		(domain.Status(row.CheckStatus) == domain.StatusUp && (incident.Status != domain.AlertStatusResolved || incident.ResolvedAt == nil)) {
 		return nil, ports.ErrConflict
 	}
+	if domain.Status(row.CheckStatus) == domain.StatusUp && row.EventKind == domain.DeliveryEventStatusChange {
+		downAgain, err := tx.NewSelect().Model((*probeIncidentModel)(nil)).
+			Where("monitor_id = ? AND probe_id = ? AND assignment_generation = ?", row.MonitorID, row.ProbeID, row.AssignmentGeneration).
+			Where("scope = ? AND subject_kind = ?", string(domain.IncidentScopeRegional), domain.IncidentSubjectAvailability).
+			Where("status IN (?, ?) AND source_alert_id <> ?", domain.AlertStatusFiring, domain.AlertStatusAcked, row.SourceAlertID).Exists(ctx)
+		if err != nil {
+			return nil, err
+		}
+		if downAgain {
+			return nil, ports.ErrConflict
+		}
+	}
 	// Channel: the notification must still be active and attached to this
 	// monitor in the authenticated graph.
 	var notification NotificationModel

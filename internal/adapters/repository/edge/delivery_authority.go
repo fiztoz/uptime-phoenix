@@ -115,6 +115,16 @@ func (s *Store) AuthorizeEdgeDelivery(ctx context.Context, claim domain.Delivery
 			if inc.Status != domain.AlertStatusResolved || inc.ResolvedAt == nil || item.ResolvedAt == nil || !inc.ResolvedAt.Equal(*item.ResolvedAt) {
 				return nil
 			}
+			// A message that the monitor is up is wrong once it is down again. A summary
+			// says when it was down, and it is the only notice of that outage.
+			if item.EventKind != domain.DeliveryEventIncidentSummary {
+				downAgain, err := tx.NewSelect().Model((*edgeIncidentRow)(nil)).
+					Where("monitor_id = ? AND generation = ? AND subject_kind = ?", item.MonitorID, item.AssignmentGeneration, domain.IncidentSubjectAvailability).
+					Where("status IN (?, ?) AND source_alert_id <> ?", domain.AlertStatusFiring, domain.AlertStatusAcked, item.SourceAlertID).Exists(ctx)
+				if err != nil || downAgain {
+					return err
+				}
+			}
 		default:
 			return nil
 		}

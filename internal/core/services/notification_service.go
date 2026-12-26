@@ -395,6 +395,7 @@ func (s *NotificationService) DispatchToNotificationIDs(ctx context.Context, not
 	}
 	var errs []error
 	delivered := 0
+	var sends []func() error
 	for _, id := range notificationIDs {
 		var n *domain.Notification
 		if applied != nil {
@@ -434,13 +435,27 @@ func (s *NotificationService) DispatchToNotificationIDs(ctx context.Context, not
 			errs = append(errs, fmt.Errorf("notification %d template: %w", id, err))
 			continue
 		}
-		if err := sender.Send(notificationSendContext(ctx, s.outboundTrust, n), n.Config, notificationAlert); err != nil {
-			slog.Error("notification service: escalation send failed",
-				"type", n.Type, "notification_id", n.ID, "monitor_id", alert.MonitorID, "error", err)
-			errs = append(errs, fmt.Errorf("notification %d: %w", id, err))
-			continue
+		sends = append(sends, func() error {
+			if err := sender.Send(notificationSendContext(ctx, s.outboundTrust, n), n.Config, notificationAlert); err != nil {
+				slog.Error("notification service: escalation send failed",
+					"type", n.Type, "notification_id", n.ID, "monitor_id", alert.MonitorID, "error", err)
+				return fmt.Errorf("notification %d: %w", id, err)
+			}
+			return nil
+		})
+	}
+	// All at the same time, so that a channel that doesn't answer can't use up the time of
+	// the others.
+	results := make(chan error, len(sends))
+	for _, send := range sends {
+		go func() { results <- send() }()
+	}
+	for range sends {
+		if err := <-results; err != nil {
+			errs = append(errs, err)
+		} else {
+			delivered++
 		}
-		delivered++
 	}
 	if delivered == 0 && len(errs) == 0 {
 		return fmt.Errorf("notification service: escalation reached no active channel out of %d", len(notificationIDs))
