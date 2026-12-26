@@ -302,6 +302,16 @@ func (r *AlertEscalationRepo) ClaimDue(ctx context.Context, claimToken string, n
 	return repository.ClaimDueEscalations(ctx, r.db, claimToken, now, leaseUntil)
 }
 
+// ListDue returns the due pending rows that nobody holds.
+func (r *AlertEscalationRepo) ListDue(ctx context.Context, now time.Time) ([]*domain.AlertEscalation, error) {
+	return repository.ListDueEscalations(ctx, r.db, now)
+}
+
+// ClaimStep leases one due row at the given step.
+func (r *AlertEscalationRepo) ClaimStep(ctx context.Context, id int64, step int, claimToken string, now, leaseUntil time.Time) (bool, error) {
+	return repository.ClaimEscalationStep(ctx, r.db, id, step, claimToken, now, leaseUntil)
+}
+
 // Advance moves a claimed row to the next step and releases the lease.
 func (r *AlertEscalationRepo) Advance(ctx context.Context, id int64, claimToken string, nextStep int, nextRunAt time.Time) (bool, error) {
 	return repository.AdvanceEscalation(ctx, r.db, id, claimToken, nextStep, nextRunAt)

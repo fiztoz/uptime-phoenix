@@ -6,6 +6,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/fiztoz/uptime-phoenix/internal/adapters/probe"
 	"github.com/fiztoz/uptime-phoenix/internal/adapters/repository"
@@ -21,6 +22,14 @@ type hubAlerts struct {
 	queue    bool
 	revision int64
 	window   reviewWindow
+	paused   bool // the queue is not processed
+	pages    int  // how often status-page incidents were resolved
+}
+
+// AutoResolveOnRecovery stands in for the status pages.
+func (h *hubAlerts) AutoResolveOnRecovery(context.Context, int64) error {
+	h.pages++
+	return nil
 }
 
 // reviewWindow is a maintenance window that opens after the check has started: the
@@ -53,6 +62,11 @@ func (h *hubAlerts) start(ladders bool) *services.EscalationService {
 		escalations.SetAppliedConfigReader(reader)
 		escalations.SetDeliveryOutbox(repository.NewEscalationOutboxStore(h.f.db, probe.LocalConfigEncoder{}))
 	}
+	history := h.repos.HeartbeatRepo.(interface {
+		ports.HeartbeatRepository
+		ports.HeartbeatConfirmedReader
+	})
+	escalations.SetMonitorState(history, &h.window)
 	alerts := services.NewAlertService(h.repos.AlertRepo)
 	alerts.SetEscalationCanceller(escalations)
 	dispatcher := services.NewNotificationDispatcher(notifier, &h.window)
@@ -60,6 +74,8 @@ func (h *hubAlerts) start(ladders bool) *services.EscalationService {
 	dispatcher.SetAlertLifecycle(alerts)
 	dispatcher.SetThrottleRepository(repository.NewNotificationThrottleStore(h.f.db))
 	dispatcher.SetOutboxDelivery(h.queue)
+	dispatcher.SetHeartbeatHistory(history)
+	dispatcher.SetAutoResolver(h)
 	if ladders {
 		dispatcher.SetEscalationStarter(escalations)
 	}
@@ -86,6 +102,124 @@ func (h *hubAlerts) apply(t *testing.T, err error) {
 		}
 		h.revision = active.Revision
 	}
+}
+
+// play runs the steps and returns what was sent. Checks run three times: later ones must
+// not repeat an alert.
+func (h *hubAlerts) play(t *testing.T, steps string) []string {
+	t.Helper()
+	ctx := t.Context()
+	links, err := h.repos.MonitorNotificationRepo.ListByMonitor(ctx, h.monitor.ID)
+	if err != nil || len(links) != 1 {
+		t.Fatal(links, err)
+	}
+	channel := links[0].NotificationID
+	escalations := h.start(true)
+	record := func(status domain.Status) {
+		t.Helper()
+		if err := h.heartbeats.Record(ctx, h.monitor, ports.CheckResult{Status: status, Message: "refused", AssignmentGeneration: 1, ConfigRevision: h.revision}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, step := range strings.Fields(steps) {
+		switch step {
+		case "on", "off":
+			h.save(t, "UPDATE notifications SET active = ? WHERE id = ?", step == "on", channel)
+		case "unlink":
+			h.apply(t, h.repos.MonitorNotificationRepo.Detach(ctx, h.monitor.ID, channel))
+		case "link":
+			h.apply(t, h.repos.MonitorNotificationRepo.Attach(ctx, h.monitor.ID, channel, true))
+		case "link-new":
+			id := h.f.notification(t, h.f.user(t))
+			h.exec(t, "UPDATE notifications SET config = ? WHERE id = ?", `{"url":"https://example.test/new"}`, id)
+			h.apply(t, h.repos.MonitorNotificationRepo.Attach(ctx, h.monitor.ID, id, true))
+		case "remind":
+			h.monitor.ResendInterval = 60
+			h.save(t, "UPDATE monitors SET resend_interval = 60 WHERE id = ?", h.monitor.ID)
+		case "retry":
+			h.monitor.MaxRetries = 2
+			h.save(t, "UPDATE monitors SET max_retries = 2 WHERE id = ?", h.monitor.ID)
+		case "second": // a second channel that is turned on by "on"
+			h.apply(t, h.repos.MonitorNotificationRepo.Attach(ctx, h.monitor.ID, h.f.notification(t, h.f.user(t)), true))
+			h.save(t, "UPDATE notifications SET active = ? WHERE id = ?", false, channel)
+		case "policy":
+			id := h.f.notification(t, h.f.user(t))
+			policy := &domain.EscalationPolicy{UserID: h.f.user(t), Name: "ladder", Enabled: true,
+				Steps: []domain.EscalationStep{{StepOrder: 1, NotificationIDs: []int64{id}}}}
+			if err := h.repos.EscalationPolicyRepo.Create(ctx, policy); err != nil {
+				t.Fatal(err)
+			}
+			if err := h.repos.EscalationAssignmentRepo.AssignMonitor(ctx, h.monitor.ID, policy.ID); err != nil {
+				t.Fatal(err)
+			}
+			h.save(t, "UPDATE notifications SET config = ? WHERE id = ?", `{"url":"https://example.test/step"}`, id)
+		case "ack":
+			alert, err := h.repos.AlertRepo.GetOpenByMonitorID(ctx, h.monitor.ID)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err := services.NewAlertService(h.repos.AlertRepo).Acknowledge(ctx, alert.ID, nil); err != nil {
+				t.Fatal(err)
+			}
+		case "late-window", "window-end":
+			h.window.open = step == "late-window"
+		case "failing":
+			h.sender.err = errors.New("dial tcp: connection refused")
+		case "working":
+			h.sender.err = nil
+		case "pause-queue", "resume-queue":
+			h.paused = step == "pause-queue"
+		case "retry-time": // The wait of every failed alert is over.
+			h.exec(t, "UPDATE probe_delivery_intents SET available_at = ? WHERE status = 'retrying'", time.Now().UTC().Add(-time.Minute))
+		case "unnoticed-up": // Earlier versions left the alert open after a window.
+			h.heartbeats.SetDispatcher(nil)
+			record(domain.StatusUp)
+			escalations = h.start(true)
+		case "minutes-later":
+			at := time.Now().UTC().Add(-5 * time.Minute).Truncate(time.Second)
+			h.exec(t, "UPDATE heartbeats SET time = ?", at)
+			h.exec(t, "UPDATE alerts SET fired_at = ?", at)
+		case "restart":
+			escalations = h.start(true)
+		default:
+			status := domain.StatusDown
+			checks := 3
+			switch step {
+			case "up":
+				status = domain.StatusUp
+			case "window":
+				status = domain.StatusMaintenance
+			case "once":
+				checks = 1
+			case "stopped": // The hub stops at the start of an outage.
+				escalations, checks = h.start(false), h.monitor.MaxRetries+1
+			}
+			for range checks {
+				record(status)
+				if _, err := escalations.RunDue(ctx); err != nil {
+					t.Fatal(err)
+				}
+				if h.queue && !h.paused {
+					h.send(t)
+				}
+			}
+			if step == "stopped" {
+				escalations = h.start(true)
+			}
+		}
+	}
+	sent := make([]string, 0, len(h.sender.alerts))
+	for n, alert := range h.sender.alerts {
+		name := alert.Status.String()
+		if alert.EventKind == domain.DeliveryEventIncidentSummary {
+			name = "WAS-DOWN"
+		}
+		if url, _ := h.sender.configs[n]["url"].(string); strings.HasPrefix(url, "https://example.test/") {
+			name = strings.TrimPrefix(url, "https://example.test/") + ":" + name
+		}
+		sent = append(sent, name)
+	}
+	return sent
 }
 
 func TestHubOutageWithoutActiveChannelStaysDue(t *testing.T) {
@@ -116,93 +250,8 @@ func TestHubOutageWithoutActiveChannelStaysDue(t *testing.T) {
 		for _, engine := range []string{"sqlite", "mariadb"} {
 			for _, mode := range []string{"direct", "queue"} {
 				t.Run(tc.name+"/"+engine+"/"+mode, func(t *testing.T) {
-					h, ctx := newHubAlerts(t, engine, mode == "queue"), t.Context()
-					links, err := h.repos.MonitorNotificationRepo.ListByMonitor(ctx, h.monitor.ID)
-					if err != nil || len(links) != 1 {
-						t.Fatal(links, err)
-					}
-					channel := links[0].NotificationID
-					escalations := h.start(true)
-					for _, step := range strings.Fields(tc.steps) {
-						switch step {
-						case "on", "off":
-							h.save(t, "UPDATE notifications SET active = ? WHERE id = ?", step == "on", channel)
-						case "unlink":
-							h.apply(t, h.repos.MonitorNotificationRepo.Detach(ctx, h.monitor.ID, channel))
-						case "link":
-							h.apply(t, h.repos.MonitorNotificationRepo.Attach(ctx, h.monitor.ID, channel, true))
-						case "remind":
-							h.monitor.ResendInterval = 60
-							h.save(t, "UPDATE monitors SET resend_interval = 60 WHERE id = ?", h.monitor.ID)
-						case "retry":
-							h.monitor.MaxRetries = 2
-							h.save(t, "UPDATE monitors SET max_retries = 2 WHERE id = ?", h.monitor.ID)
-						case "second": // a second channel that is turned on by "on"
-							h.apply(t, h.repos.MonitorNotificationRepo.Attach(ctx, h.monitor.ID, h.f.notification(t, h.f.user(t)), true))
-							h.save(t, "UPDATE notifications SET active = ? WHERE id = ?", false, channel)
-						case "policy":
-							id := h.f.notification(t, h.f.user(t))
-							policy := &domain.EscalationPolicy{UserID: h.f.user(t), Name: "ladder", Enabled: true,
-								Steps: []domain.EscalationStep{{StepOrder: 1, NotificationIDs: []int64{id}}}}
-							if err := h.repos.EscalationPolicyRepo.Create(ctx, policy); err != nil {
-								t.Fatal(err)
-							}
-							if err := h.repos.EscalationAssignmentRepo.AssignMonitor(ctx, h.monitor.ID, policy.ID); err != nil {
-								t.Fatal(err)
-							}
-							h.save(t, "UPDATE notifications SET config = ? WHERE id = ?", `{"url":"https://example.test/step"}`, id)
-						case "ack":
-							alert, err := h.repos.AlertRepo.GetOpenByMonitorID(ctx, h.monitor.ID)
-							if err != nil {
-								t.Fatal(err)
-							}
-							if _, err := services.NewAlertService(h.repos.AlertRepo).Acknowledge(ctx, alert.ID, nil); err != nil {
-								t.Fatal(err)
-							}
-						case "late-window", "window-end":
-							h.window.open = step == "late-window"
-						case "failing":
-							h.sender.err = errors.New("dial tcp: connection refused")
-						case "restart":
-							escalations = h.start(true)
-						default:
-							status := domain.StatusDown
-							checks := 3 // later checks must not repeat an alert
-							switch step {
-							case "up":
-								status = domain.StatusUp
-							case "window":
-								status = domain.StatusMaintenance
-							case "once":
-								checks = 1
-							case "stopped": // The hub stops at the start of an outage.
-								escalations, checks = h.start(false), h.monitor.MaxRetries+1
-							}
-							for range checks {
-								if err := h.heartbeats.Record(ctx, h.monitor, ports.CheckResult{Status: status, Message: "refused", AssignmentGeneration: 1, ConfigRevision: h.revision}); err != nil {
-									t.Fatal(err)
-								}
-								if _, err := escalations.RunDue(ctx); err != nil {
-									t.Fatal(err)
-								}
-								if h.queue {
-									h.send(t)
-								}
-							}
-							if step == "stopped" {
-								escalations = h.start(true)
-							}
-						}
-					}
-					var sent []string
-					for n, alert := range h.sender.alerts {
-						name := alert.Status.String()
-						if h.sender.configs[n]["url"] == "https://example.test/step" {
-							name = "step:" + name
-						}
-						sent = append(sent, name)
-					}
-					if !slices.Equal(sent, strings.Fields(tc.sent)) {
+					h := newHubAlerts(t, engine, mode == "queue")
+					if sent := h.play(t, tc.steps); !slices.Equal(sent, strings.Fields(tc.sent)) {
 						t.Fatalf("sent %q; want %q", sent, tc.sent)
 					}
 				})

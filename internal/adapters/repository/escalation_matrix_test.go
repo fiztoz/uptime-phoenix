@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"os"
+	"slices"
 	"sync"
 	"testing"
 	"time"
@@ -288,6 +289,63 @@ func runEscalationContract(t *testing.T, factory repositoryFactory) {
 		if wins != 1 {
 			t.Fatalf("rows claimed across two workers = %d; want exactly 1", wins)
 		}
+	})
+
+	// The runner lists the due steps and claims each one right before it sends it.
+	t.Run("ClaimStepTakesOneListedStepOnce", func(t *testing.T) {
+		repos := factory(t)
+		ctx := context.Background()
+		user := createUser(t, ctx, repos, "esc-step")
+		n1 := createEscNotification(t, ctx, repos, user.ID, "primary")
+		p := createEscPolicy(t, ctx, repos, user.ID, "ladder", n1.ID)
+		now := time.Now().UTC().Truncate(time.Second)
+		until := now.Add(2 * time.Minute)
+		add := func(name string, step int, due time.Time) *domain.AlertEscalation {
+			monitor := createMonitor(t, ctx, repos, user.ID, name)
+			e := &domain.AlertEscalation{
+				AlertID: createEscAlert(t, ctx, repos, monitor.ID, "tok-"+name).ID, MonitorID: monitor.ID, PolicyID: p.ID,
+				NextStep: step, NextRunAt: due, Status: domain.EscalationStatePending,
+			}
+			if err := repos.alertEscalations.Create(ctx, e); err != nil {
+				t.Fatalf("Create %s: %v", name, err)
+			}
+			return e
+		}
+		second, first := add("second", 1, now.Add(-time.Minute)), add("first", 2, now.Add(-time.Hour))
+		later := add("later", 1, now.Add(time.Minute))
+		expectDue := func(at time.Time, want ...int64) {
+			t.Helper()
+			due, err := repos.alertEscalations.ListDue(ctx, at)
+			if err != nil {
+				t.Fatalf("ListDue: %v", err)
+			}
+			ids := make([]int64, 0, len(due))
+			for _, e := range due {
+				ids = append(ids, e.ID)
+			}
+			if !slices.Equal(ids, want) {
+				t.Fatalf("due escalations = %v, want %v", ids, want)
+			}
+		}
+		claim := func(id int64, step int, token string, at time.Time, want bool) {
+			t.Helper()
+			if ok, err := repos.alertEscalations.ClaimStep(ctx, id, step, token, at, until); err != nil || ok != want {
+				t.Fatalf("ClaimStep(%d, %d, %s) = %v, %v; want %v", id, step, token, ok, err, want)
+			}
+		}
+		expectDue(now, first.ID, second.ID)
+		claim(first.ID, 1, "w:1", now, false) // An old list: this step was sent already.
+		claim(first.ID, 2, "w:1", now.Add(-2*time.Hour), false)
+		claim(first.ID, 2, "w:1", now, true)
+		claim(first.ID, 2, "w:2", now, false)
+		expectDue(now, second.ID)
+		// The claim of a worker that stopped runs out.
+		expectDue(until, first.ID, second.ID, later.ID)
+		if done, err := repos.alertEscalations.Finish(ctx, first.ID, "w:1", domain.EscalationStateDone); err != nil || !done {
+			t.Fatalf("Finish = %v, %v", done, err)
+		}
+		claim(first.ID, 2, "w:2", until, false)
+		expectDue(now, second.ID)
 	})
 
 	t.Run("ClaimSkipsFutureAndRespectsLiveLease", func(t *testing.T) {

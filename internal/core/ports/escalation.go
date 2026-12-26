@@ -100,6 +100,14 @@ type AlertEscalationRepository interface {
 	// Finish. Two workers polling the same instant cannot both win a row.
 	ClaimDue(ctx context.Context, claimToken string, now, leaseUntil time.Time) ([]*domain.AlertEscalation, error)
 
+	// ListDue returns every row that ClaimDue would lease, longest due first, without
+	// leasing it.
+	ListDue(ctx context.Context, now time.Time) ([]*domain.AlertEscalation, error)
+
+	// ClaimStep leases one row like ClaimDue does. ok is false if the row is not due at
+	// this step anymore or another worker holds it.
+	ClaimStep(ctx context.Context, id int64, step int, claimToken string, now, leaseUntil time.Time) (ok bool, err error)
+
 	// Advance moves a claimed row to the next step and releases the lease. It is
 	// guarded on claimToken, so a worker whose lease expired mid-send cannot
 	// clobber a row another worker has since taken. ok reports whether this

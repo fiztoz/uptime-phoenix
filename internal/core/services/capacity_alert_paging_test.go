@@ -270,6 +270,11 @@ func TestEvaluateCapacityPagingLifecycle(t *testing.T) {
 			len(work.Intents) != 1 || work.Intents[0].SourceAlertID != open.OpenAlertID || work.Intents[0].SourceTransitionVersion != 1 {
 			t.Fatalf("repeated page: %+v %v", work, err)
 		}
+		// The channel was replaced before anybody was told.
+		input.DroppedChannels, input.NobodyTold = map[string][]int64{open.OpenAlertID: {11}}, map[string]bool{open.OpenAlertID: true}
+		if work, err = EvaluateCapacityPaging(input); err != nil || work == nil || len(work.Intents) != 1 || work.Intents[0].NotificationID != 10 {
+			t.Fatalf("page for the new channel: %+v %v", work, err)
+		}
 		for name, edit := range map[string]func(*CapacityPagingInput){
 			"on hold":          func(in *CapacityPagingInput) { in.Hold = true },
 			"another channel":  func(in *CapacityPagingInput) { in.DroppedChannels[open.OpenAlertID] = []int64{11} },

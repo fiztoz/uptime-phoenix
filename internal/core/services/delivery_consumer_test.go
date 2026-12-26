@@ -533,6 +533,57 @@ func TestDeliveryConsumer_Reconcile_OldDownAfterRecovery_DelayedSummary(t *testi
 	}
 }
 
+// A recovery message can wait for its retry until the monitor is down again.
+func TestDeliveryConsumer_Reconcile_OldRecovery(t *testing.T) {
+	now := time.Date(2026, 9, 19, 10, 0, 0, 0, time.UTC)
+	started, resolved, until := now.Add(-10*time.Minute), now.Add(-5*time.Minute), now.Add(5*time.Minute)
+	for name, tc := range map[string]struct {
+		kind string
+		open string // the outage that is open now
+		sent int
+	}{
+		"down again":              {domain.DeliveryEventStatusChange, "alert-2", 0},
+		"still up":                {domain.DeliveryEventStatusChange, "", 1},
+		"summary of the outage":   {domain.DeliveryEventIncidentSummary, "alert-2", 1},
+		"its own alert is closed": {domain.DeliveryEventStatusChange, "alert-1", 1}, // a moment later
+	} {
+		t.Run(name, func(t *testing.T) {
+			outbox, sender, notifs, alerts := newFakeDeliveryOutboxRepo(), &mockSender{}, newFakeNotifRepo(), newFakeAlertRepo()
+			notif := &domain.Notification{UserID: 1, Type: "mock", Active: true}
+			_ = notifs.Create(t.Context(), notif)
+			if tc.open != "" {
+				monitorID := int64(1)
+				if err := alerts.Create(t.Context(), &domain.Alert{MonitorID: 1, OpenMonitorID: &monitorID, SourceAlertID: tc.open, Status: domain.AlertStatusFiring, FiredAt: now}); err != nil {
+					t.Fatal(err)
+				}
+			}
+			consumer := NewDeliveryOutboxConsumer(outbox, notifs, DefaultDeliveryConsumerConfig())
+			consumer.SetAlertRepository(alerts)
+			consumer.SetIncidentRepository(&consumerTestIncidentRepo{incidents: map[string]*domain.RegionalIncident{
+				"alert-1": {SourceAlertID: "alert-1", Status: domain.AlertStatusResolved, StartedAt: started, ResolvedAt: &resolved},
+			}})
+			consumer.RegisterSender(sender)
+			consumer.now = func() time.Time { return now }
+			delivery := domain.QueuedDelivery{
+				DeliveryIntent: domain.DeliveryIntent{DeliveryID: "d-1", SourceAlertID: "alert-1", ProbeID: domain.LocalProbeID, NotificationID: notif.ID, EventKind: tc.kind},
+				MonitorID:      1, AssignmentGeneration: 1, CheckStatus: domain.StatusUp, StartedAt: started, ResolvedAt: &resolved,
+				Status: domain.DeliveryStatusLeased, Attempt: 2, LeaseToken: "token-1", LeaseUntil: &until,
+			}
+			outbox.intents["d-1"] = &delivery
+			if err := consumer.ProcessOne(t.Context(), delivery); err != nil {
+				t.Fatal(err)
+			}
+			want := domain.DeliveryStatusSuperseded
+			if tc.sent == 1 {
+				want = domain.DeliveryStatusSent
+			}
+			if sender.count() != tc.sent || len(outbox.finishLogs) != 1 || outbox.finishLogs[0].Status != want {
+				t.Fatalf("sent %d messages, outcome %+v; want %d and %s", sender.count(), outbox.finishLogs, tc.sent, want)
+			}
+		})
+	}
+}
+
 func TestDeliveryConsumer_SendSuccess(t *testing.T) {
 	ctx := context.Background()
 	outbox := newFakeDeliveryOutboxRepo()

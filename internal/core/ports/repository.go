@@ -249,6 +249,14 @@ type HeartbeatCursorReader interface {
 	ListRecentBefore(ctx context.Context, monitorID int64, from, to, before time.Time, beforeID int64, limit int) ([]*domain.Heartbeat, error)
 }
 
+// HeartbeatConfirmedReader finds the last result that settled whether a monitor
+// was UP or DOWN. MAINTENANCE and PENDING leave that open.
+type HeartbeatConfirmedReader interface {
+	// GetLastConfirmed returns the newest change to UP or DOWN that was recorded
+	// before the heartbeat beforeID and not after the given time, or ErrNotFound.
+	GetLastConfirmed(ctx context.Context, monitorID, beforeID int64, notAfter time.Time) (*domain.Heartbeat, error)
+}
+
 // LatencyBucket is one fixed-width latency bucket aggregated in the database.
 // Only heartbeats with ping > 0 contribute; buckets without such a beat are
 // absent. Start is the UTC bucket start (epoch-aligned to the bucket width).

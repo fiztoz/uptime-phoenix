@@ -355,12 +355,17 @@ func Run(cfg Config) error {
 	// On recovery it also auto-resolves status-page incidents when the flag is set.
 	// F2.2: alert lifecycle entity + ack suppression of resends.
 	alertSvc := services.NewAlertService(repos.alert)
+	heartbeatHistory, ok := repos.heartbeat.(ports.HeartbeatConfirmedReader)
+	if !ok {
+		return fmt.Errorf("heartbeat repository can't read confirmed results")
+	}
 	notifDispatcher := services.NewNotificationDispatcher(notificationSvc, maintenanceSvc)
 	notifDispatcher.SetThrottleRepository(repos.notificationThrottle)
 	notifDispatcher.SetAssignmentRepository(repos.probeAssignments)
 	notifDispatcher.SetAutoResolver(statusPageSvc)
 	notifDispatcher.SetAggregateStatus(healthSvc)
 	notifDispatcher.SetAlertLifecycle(alertSvc)
+	notifDispatcher.SetHeartbeatHistory(heartbeatHistory)
 	notifDispatcher.SetPublicURL(cfg.PublicURL)
 	// Folder alerting rides the heartbeat path and, when probes are enabled, the
 	// worker's committed remote evidence. It does not ride the bus: a
@@ -393,6 +398,7 @@ func Run(cfg Config) error {
 	escalationSvc.SetWorkerID(cfg.WorkerID)
 	escalationSvc.SetAssignmentRepository(repos.probeAssignments)
 	escalationSvc.SetPublicURL(cfg.PublicURL)
+	escalationSvc.SetMonitorState(repos.heartbeat, maintenanceSvc)
 	notifDispatcher.SetEscalationStarter(escalationSvc)
 	alertSvc.SetEscalationCanceller(escalationSvc)
 	heartbeatSvc.SetDispatcher(notifDispatcher)
@@ -636,6 +642,7 @@ func Run(cfg Config) error {
 
 	var sched ports.Scheduler
 	var schedCancel context.CancelFunc
+	var escalationsDone chan struct{}
 	if isWorker {
 		if cfg.WorkerID != "" {
 			// Sharded mode: multiple workers share the load via DB leases.
@@ -706,7 +713,9 @@ func Run(cfg Config) error {
 			aggregateRollupLoop(schedCtx, aggregateSvc, log)
 		}()
 		// F2.3 escalation runner.
+		escalationsDone = make(chan struct{})
 		go func() {
+			defer close(escalationsDone)
 			escalationRunnerLoop(schedCtx, escalationSvc, escalationPollInterval(cfg), log)
 		}()
 		// Heartbeat retention — prune rows older than HEARTBEAT_RETENTION_DAYS.
@@ -721,7 +730,8 @@ func Run(cfg Config) error {
 			go func() {
 				deliveryConsumerLoop(schedCtx, deliveryConsumer, time.Second, log)
 			}()
-			go deliveryCleanupLoop(schedCtx, repo.NewRegionalCommitStore(db).DeleteFinishedDeliveries, log)
+			go probeCleanupLoop(schedCtx, "delivery queue cleanup", finishedDeliveryAge, repo.NewRegionalCommitStore(db).DeleteFinishedDeliveries, log)
+			go probeCleanupLoop(schedCtx, "probe configuration cleanup", unusedProbeConfigAge, repo.NewProbeConfigStore(db).DeleteUnused, log)
 		}
 	}
 
@@ -1022,6 +1032,14 @@ func Run(cfg Config) error {
 
 	if schedCancel != nil {
 		schedCancel()
+	}
+	if escalationsDone != nil {
+		// Steps that are being sent still store their outcome or are given back.
+		select {
+		case <-escalationsDone:
+		case <-time.After(15 * time.Second):
+			log.Warn("escalation runner did not stop in time")
+		}
 	}
 
 	shutdownCtx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
@@ -1458,9 +1476,7 @@ func escalationRunnerLoop(ctx context.Context, svc *services.EscalationService, 
 		case <-ctx.Done():
 			return
 		case <-ticker.C:
-			runCtx, cancel := context.WithTimeout(ctx, interval*4)
-			sent, err := svc.RunDue(runCtx)
-			cancel()
+			sent, err := svc.RunDueUntilIdle(ctx, ticker.C) // Every step has its own limit.
 			if err != nil {
 				log.Error("escalation runner failed", "error", err)
 				continue
@@ -1571,9 +1587,13 @@ func deliveryConsumerLoop(ctx context.Context, consumer *services.DeliveryOutbox
 // finishedDeliveryAge is how long a sent, failed or dropped alert stays in the queue.
 const finishedDeliveryAge = 7 * 24 * time.Hour
 
-// deliveryCleanupLoop deletes old finished alerts from the queue: soon after the start and
-// then every hour. Every replica may run it. It blocks until ctx is canceled.
-func deliveryCleanupLoop(ctx context.Context, deleteFinished func(ctx context.Context, before time.Time) (int, error), log *logger.SlogLogger) {
+// unusedProbeConfigAge is how long a replaced probe configuration stays. Checks that
+// started with it have finished by then.
+const unusedProbeConfigAge = 7 * 24 * time.Hour
+
+// probeCleanupLoop deletes old rows: soon after the start and then every hour. Every
+// replica may run it. It blocks until ctx is canceled.
+func probeCleanupLoop(ctx context.Context, name string, age time.Duration, deleteOld func(ctx context.Context, before time.Time) (int, error), log *logger.SlogLogger) {
 	for wait := time.Minute; ; wait = time.Hour {
 		select {
 		case <-ctx.Done():
@@ -1581,15 +1601,15 @@ func deliveryCleanupLoop(ctx context.Context, deleteFinished func(ctx context.Co
 		case <-time.After(wait):
 		}
 		cleanupCtx, cancel := context.WithTimeout(ctx, 10*time.Minute)
-		deleted, err := deleteFinished(cleanupCtx, time.Now().UTC().Add(-finishedDeliveryAge))
+		deleted, err := deleteOld(cleanupCtx, time.Now().UTC().Add(-age))
 		cancel()
 		if ctx.Err() != nil {
 			return
 		}
 		if err != nil {
-			log.Error("delivery queue cleanup failed", "deleted", deleted, "error", err)
+			log.Error(name+" failed", "deleted", deleted, "error", err)
 		} else if deleted > 0 {
-			log.Info("delivery queue cleanup", "deleted", deleted)
+			log.Info(name, "deleted", deleted)
 		}
 	}
 }

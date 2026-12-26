@@ -2318,6 +2318,25 @@ export const handle: Handle = async ({ event, resolve }) => {
 - `AlertContext.EventKind = certificate_expiry` so all 11 notifiers render
   cert-specific copy (webhook payload includes event kind + cert fields).
 
+### Outages, maintenance windows and escalation steps
+
+- During a window the stored status is MAINTENANCE, and after it PENDING while a failure is
+  being confirmed. Neither ends an outage. A confirmed UP does, whatever the status was right
+  before: it resolves the open alert, sends the recovery and resolves the incidents on status
+  pages with auto-resolve.
+- If a monitor is still down after a window, a hub without remote probes alerts it again,
+  unless somebody acknowledged the alert. A hub with remote probes sends it only to channels
+  that never got it.
+- An open alert is a leftover if the monitor has been confirmed UP since then. A leftover is
+  closed without a message, a minute after the monitor came up or when the next outage begins.
+  Earlier versions left such alerts open when a site was repaired during a window.
+- An escalation step waits during a window, and after it until a check has confirmed that the
+  monitor is still down. This is for hubs without remote probes. With them, the queue decides
+  right before the send.
+- Without remote probes, each step has 30 seconds. The steps for one channel go out one after
+  the other, those for different channels at the same time. A worker claims a step right before
+  it sends it, so a channel that hangs keeps no other step waiting.
+
 ### Database capacity conditions
 
 - Primary availability stays four-state: DOWN / UP / PENDING / MAINTENANCE.
@@ -2344,6 +2363,10 @@ export const handle: Handle = async ({ event, resolve }) => {
 - Maintenance suppresses delivery without advancing the cursor. Two normal
   samples emit recovery. One coarse per-condition delivery cursor is persisted;
   a per-channel ledger is a documented follow-up.
+- If every channel fails, later checks try again after waits that grow from 15 seconds to 30
+  minutes; the first retry comes with the next check. The waits are kept in memory, so a
+  restart begins them again. The cursor remembers a failed first try, because a channel can
+  deliver a message and still answer with an error. So the recovery message is sent then too.
 - `GET /api/monitor-conditions` and `condition.update` / `condition.delete`
   frames are scoped through
   `AccessService`. REST/WS use explicit snake-case views and never expose

@@ -239,14 +239,21 @@ and hub replay checks do not change.
 A superseded alert is never sent later, because it may be wrong by then. For its channel
 it counts as never raised: the next check that confirms the problem, after any retries,
 queues a new alert for the same incident. A channel qualifies while the incident is open
-and all of its alerts for that incident were superseded. A capacity incident changes
+and all of its alerts for that incident were superseded. If that is true of every channel
+that had an alert, nobody knows about the problem, and all channels that are linked and
+active now get the new one: the old channel may have been replaced. Escalation steps don't
+count for that, because they have their own channels. A capacity incident changes
 between warning and error, so there only the alerts of the channel's newest incident
-version count. The rule covers regional alerts: outages on the hub and on a probe, and a
+version count, or of the newest version at all. The rule covers regional alerts: outages on the hub and on a probe, and a
 probe's certificate and capacity incidents. An aggregate incident does not need it: a
 settings change closes the incident, and a monitor that is still down opens a new one.
 The usual conditions still apply: nothing is queued in a maintenance window, after an
 acknowledgement or a recovery, or for a channel that is no longer linked or active. A
-recovery alert or an escalation step that was superseded stays superseded. For an outage,
+recovery alert or an escalation step that was superseded stays superseded. A recovery alert
+that still waits for its retry is superseded once the next outage of the same monitor, probe
+and assignment generation is open, because the monitor is not up anymore. The summary for a
+channel that never got the outage alert is still sent: it says when the outage began and
+ended. For an outage,
 the new alert also restarts the monitor's reminder interval. Metadata cleanup on the
 probe keeps the newest sent or superseded alert of each channel while its incident is
 open, because it is the only record of whether the alert is due.
@@ -296,6 +303,16 @@ probe keeps the last outage alert that each channel got, and until somebody ackn
 problem also each channel's newest alert, unless that one failed. All alerts about a lost hub have
 the same source sequence, so none of them counts as the newest. There, the probe keeps one alert
 with each outcome for every channel.
+
+Every applied settings change stores a full copy of the settings, once for each probe that it
+concerns. A job deletes old copies every hour, together with their receipts and the rows for
+each monitor. A copy goes once a newer one has been in use for seven days. The hub keeps the
+active copy and every newer one, all copies since the oldest unfinished alert was queued, and
+those of open incidents and of the watch over the connection. It also keeps what a probe may
+still need: a result whose copy is gone would be refused for good. A probe sends its results in
+order, so the hub counts the seven days back from the newest one that has arrived. While a
+probe is lost, nothing more is deleted for it, however long it keeps its results
+(`PROBE_TELEMETRY_RETENTION_HOURS`).
 
 Only the sends and the storing of their results run side by side. The hub process claims and
 checks one alert at a time. The checks lock all settings, and on MariaDB a save that adds a

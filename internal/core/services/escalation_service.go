@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -19,6 +20,10 @@ import (
 // Satisfied by *NotificationService.
 type escalationNotifier interface {
 	DispatchToNotificationIDs(ctx context.Context, notificationIDs []int64, alert domain.AlertContext) error
+}
+
+type latestHeartbeatReader interface {
+	GetLatest(ctx context.Context, monitorID int64) (*domain.Heartbeat, error)
 }
 
 type escalationAckURLDecider interface {
@@ -35,6 +40,19 @@ const maxEscalationWaitMinutes = 7 * 24 * 60
 // worker may steal it. It must comfortably exceed the time to dispatch one
 // step's channels; a crashed worker's rows become claimable again after it.
 const escalationLeaseTTL = 2 * time.Minute
+
+const (
+	// escalationStepTimeout is the limit of one step: its checks and its sends. A
+	// provider has 10 seconds. It ends long before the lease.
+	escalationStepTimeout = 30 * time.Second
+	// escalationStoreTimeout is the limit for storing what became of a step. It starts
+	// after the send, so a slow provider can't use it up.
+	escalationStoreTimeout = 10 * time.Second
+	// escalationQueueTimeout is the limit for queueing all due steps. Nothing is sent then.
+	escalationQueueTimeout = time.Minute
+	// escalationHoldTime is when a step looks again whether its monitor is still down.
+	escalationHoldTime = 30 * time.Second
+)
 
 // EscalationService owns F2.3 escalation policies: CRUD, monitor/group
 // assignment, precedence resolution, and the runner that advances a firing
@@ -61,6 +79,8 @@ type EscalationService struct {
 	appliedReader    ports.LocalAppliedConfigReader
 	outbox           ports.EscalationOutboxRepository
 	publicURL        string
+	heartbeats       latestHeartbeatReader // optional, see onHold
+	maintenance      maintenanceChecker    // optional, see onHold
 
 	// workerID names this process in lease_owner. Empty in single-worker
 	// installs, which is fine — the per-claim nonce still makes the token unique.
@@ -102,6 +122,13 @@ func (s *EscalationService) SetAppliedConfigReader(reader ports.LocalAppliedConf
 // reader must be wired before workers start; the durable path fails closed.
 func (s *EscalationService) SetDeliveryOutbox(repo ports.EscalationOutboxRepository) {
 	s.outbox = repo
+}
+
+// SetMonitorState lets a step wait while its monitor is not known to be DOWN: during a
+// maintenance window and until the first check after it. Optional. Steps that go through
+// the delivery outbox check the same when they are queued.
+func (s *EscalationService) SetMonitorState(heartbeats latestHeartbeatReader, maintenance maintenanceChecker) {
+	s.heartbeats, s.maintenance = heartbeats, maintenance
 }
 
 // SetPublicURL configures acknowledgement links for later escalation steps.
@@ -535,16 +562,136 @@ func (s *EscalationService) StatesForAlerts(ctx context.Context, alertIDs []int6
 // The runner
 // ---------------------------------------------------------------------------
 
-// RunDue claims and processes every escalation step that is due, returning the
-// number of steps durably queued (or sent in legacy mode).
-//
-// Called on a ticker by the worker. It is safe to run concurrently in several
-// processes: each row is claimed with a compare-and-set lease, so exactly one
-// worker owns a step.
+// RunDue processes every escalation step that is due and returns the number of steps
+// durably queued (or sent in legacy mode).
 func (s *EscalationService) RunDue(ctx context.Context) (int, error) {
+	return s.RunDueUntilIdle(ctx, nil)
+}
+
+// RunDueUntilIdle is RunDue for a worker's loop. As long as something is being sent, each
+// tick looks for new due steps. A nil tick is allowed.
+//
+// Each channel gets one step at a time, and no channel waits for another, so one that hangs
+// delays only the steps that use it. A step is claimed right before it is sent. It is safe
+// to run in several processes: the claim is a compare-and-set lease, so exactly one worker
+// owns a step.
+func (s *EscalationService) RunDueUntilIdle(ctx context.Context, tick <-chan time.Time) (int, error) {
 	if s == nil || s.state == nil {
 		return 0, nil
 	}
+	if s.outbox != nil {
+		ctx, cancel := context.WithTimeout(ctx, escalationQueueTimeout)
+		defer cancel()
+		return s.queueDue(ctx)
+	}
+	type outcome struct {
+		channels []int64
+		sent     bool
+	}
+	finished := make(chan outcome)
+	busy := map[int64]bool{}
+	running, sent := 0, 0
+	due, err := s.listDue(ctx)
+	for {
+		if ctx.Err() != nil {
+			due = nil // What is being sent still has to finish.
+		}
+		due = slices.DeleteFunc(due, func(step dueEscalation) bool {
+			if slices.ContainsFunc(step.channels, func(id int64) bool { return busy[id] }) {
+				return false
+			}
+			for _, id := range step.channels {
+				busy[id] = true
+			}
+			running++
+			go func() {
+				ok, err := s.claimAndRun(ctx, step.escalation)
+				if err != nil {
+					slog.Error("escalation service: step failed", "alert_id", step.escalation.AlertID,
+						"policy_id", step.escalation.PolicyID, "step", step.escalation.NextStep, "error", err)
+				}
+				finished <- outcome{step.channels, ok}
+			}()
+			return true
+		})
+		if running == 0 {
+			return sent, err
+		}
+		select {
+		case done := <-finished:
+			running--
+			for _, id := range done.channels {
+				delete(busy, id)
+			}
+			if done.sent {
+				sent++
+			}
+		case <-tick:
+			next, listErr := s.listDue(ctx)
+			if listErr != nil {
+				slog.Error("escalation service: list due steps failed while sending", "error", listErr)
+				continue
+			}
+			due = next
+		}
+	}
+}
+
+// dueEscalation is a step that nobody has claimed yet.
+type dueEscalation struct {
+	escalation *domain.AlertEscalation
+	channels   []int64
+}
+
+func (s *EscalationService) listDue(ctx context.Context) ([]dueEscalation, error) {
+	ctx, cancel := context.WithTimeout(ctx, escalationStoreTimeout)
+	defer cancel()
+	rows, err := s.state.ListDue(ctx, s.now().UTC())
+	if err != nil {
+		return nil, fmt.Errorf("escalation service: list due: %w", err)
+	}
+	policies := map[int64]*domain.EscalationPolicy{}
+	due := make([]dueEscalation, 0, len(rows))
+	for _, row := range rows {
+		policy, ok := policies[row.PolicyID]
+		if !ok {
+			policy, err = s.policies.GetByID(ctx, row.PolicyID)
+			if err != nil && !errors.Is(err, ports.ErrNotFound) {
+				return nil, fmt.Errorf("escalation service: read policy: %w", err)
+			}
+			policies[row.PolicyID] = policy
+		}
+		step := dueEscalation{escalation: row}
+		if policy != nil {
+			if current, _ := splitEscalationStep(policy.Steps, row.NextStep); current != nil {
+				step.channels = current.NotificationIDs
+			}
+		}
+		due = append(due, step) // Without channels it only gets its final state.
+	}
+	return due, nil
+}
+
+func (s *EscalationService) claimAndRun(ctx context.Context, e *domain.AlertEscalation) (bool, error) {
+	ctx, cancel := context.WithTimeout(ctx, escalationStepTimeout)
+	defer cancel()
+	token, err := newClaimToken(s.workerID)
+	if err != nil {
+		return false, fmt.Errorf("claim token: %w", err)
+	}
+	now := s.now().UTC()
+	won, err := s.state.ClaimStep(ctx, e.ID, e.NextStep, token, now, now.Add(escalationLeaseTTL))
+	if err != nil {
+		return false, fmt.Errorf("claim step: %w", err)
+	}
+	if !won {
+		return false, nil // Another worker has it.
+	}
+	return s.runOne(ctx, e, token, now)
+}
+
+// queueDue claims all due steps at once and moves them to the delivery outbox.
+func (s *EscalationService) queueDue(ctx context.Context) (int, error) {
 	// UTC at the service boundary — see StartForAlert.
 	now := s.now().UTC()
 	token, err := newClaimToken(s.workerID)
@@ -652,6 +799,17 @@ func (s *EscalationService) runOne(ctx context.Context, e *domain.AlertEscalatio
 		return false, nil
 	}
 
+	if s.outbox == nil {
+		hold, err := s.onHold(ctx, e.MonitorID)
+		if err != nil {
+			return false, err
+		}
+		if hold {
+			_, err := s.state.Advance(ctx, e.ID, token, e.NextStep, now.Add(escalationHoldTime))
+			return false, err
+		}
+	}
+
 	if s.outbox != nil {
 		plan := domain.EscalationStepCommit{
 			EscalationID: e.ID, ClaimToken: token, ExpectedStep: e.NextStep,
@@ -693,6 +851,13 @@ func (s *EscalationService) runOne(ctx context.Context, e *domain.AlertEscalatio
 
 	dispatched := true
 	if err := s.notifier.DispatchToNotificationIDs(ctx, step.NotificationIDs, escalationAlertContext(monitor, alert, policy, step, ackURL)); err != nil {
+		if errors.Is(ctx.Err(), context.Canceled) {
+			// This process is stopping. Give the step back, so that the next one sends it.
+			store, cancel := context.WithTimeout(context.WithoutCancel(ctx), escalationStoreTimeout)
+			defer cancel()
+			_, giveBackErr := s.state.Advance(store, e.ID, token, e.NextStep, e.NextRunAt)
+			return false, errors.Join(err, giveBackErr)
+		}
 		// A send failure must not stall the ladder: log it and advance, exactly
 		// as NotificationService.Dispatch does for a per-provider failure. A
 		// step that could not reach anyone still consumed its wait, and holding
@@ -702,6 +867,10 @@ func (s *EscalationService) runOne(ctx context.Context, e *domain.AlertEscalatio
 		dispatched = false
 	}
 
+	// Without its outcome the step would be sent again, so it is stored even if the send
+	// used up the time or the process is stopping.
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), escalationStoreTimeout)
+	defer cancel()
 	if next == nil {
 		if _, err := s.state.Finish(ctx, e.ID, token, domain.EscalationStateDone); err != nil {
 			return dispatched, fmt.Errorf("finish: %w", err)
@@ -714,6 +883,32 @@ func (s *EscalationService) runOne(ctx context.Context, e *domain.AlertEscalatio
 		return dispatched, fmt.Errorf("advance: %w", err)
 	}
 	return dispatched, nil
+}
+
+// onHold reports whether a step must wait. An open alert says that the outage wasn't seen
+// to end, not that the monitor is still down: during a maintenance window it can be repaired
+// without a check that notices. The first check after the window decides. It resolves the
+// alert, which cancels the ladder, or it finds the monitor DOWN and the step goes out.
+func (s *EscalationService) onHold(ctx context.Context, monitorID int64) (bool, error) {
+	if s.maintenance != nil {
+		if active, err := s.maintenance.IsActive(ctx, monitorID); err != nil {
+			slog.Warn("escalation service: maintenance check failed, escalating anyway",
+				"monitor_id", monitorID, "error", err)
+		} else if active {
+			return true, nil
+		}
+	}
+	if s.heartbeats == nil {
+		return false, nil
+	}
+	latest, err := s.heartbeats.GetLatest(ctx, monitorID)
+	if errors.Is(err, ports.ErrNotFound) {
+		return false, nil // Its history was cleared.
+	}
+	if err != nil {
+		return false, fmt.Errorf("read monitor status: %w", err)
+	}
+	return latest.Status != domain.StatusDown, nil
 }
 
 // splitEscalationStep finds the step with the given order and the one after it.
