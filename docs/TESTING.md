@@ -1615,7 +1615,10 @@ The expensive `internal/adapters/repository` package exceeded the former single
 example and fuzz-seed names, sorts them, and distributes whole parents round-robin
 across six runners (`--count 6`, the script default; five until shard 0 reached the 50-minute job limit). Every selected parent runs **all** its subtests with `-race`,
 `-count=1` and the unchanged `-timeout 40m` per shard (while unsharded full-suite runs in `make gate-full` and `scripts/m6_dual_engine_gate.py` use `-timeout 3600s`; avoid running an unsharded `Operative|Cutover|AggregateStandby|AlertDeliveryGate|Delivery|Preparation|Probe` mega-regex with `-timeout 40m`, as it selects 92 of 236 top-level parents and can hit the 40m ceiling during `TestLocalDeliveryConfigContract` (#224)). Do not split assertions or skip slow
-cases to meet the budget. The `backend` check still builds, vets, lints, scans
+cases to meet the budget. With `-race`, applying every migration again took several
+seconds for each SQLite case, which was most of the time of these jobs.
+`newProbeRegistryFixture` therefore migrates SQLite once per test binary and gives
+every test its own copy of that file. Use it for new tests. The `backend` check still builds, vets, lints, scans
 vulnerabilities and runs every other Go package, including repository subpackages.
 Shard 0 also runs all current/future repository subpackages with the disposable
 MariaDB configuration, preserving the original actual-engine contract surface.
