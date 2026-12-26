@@ -20,8 +20,9 @@ type CertAlertPagingInput struct {
 	Observation domain.RegionalObservation
 	Prior       *domain.EdgeCertAlertState
 	PriorCursor *domain.RegionalIncident
-	// DroppedChannels comes from the same read as the open incident.
+	// DroppedChannels and NobodyTold come from the same read as the open incident.
 	DroppedChannels map[string][]int64
+	NobodyTold      map[string]bool
 	Maintenance     bool
 	Now             time.Time
 	NewID           func() (string, error)
@@ -129,7 +130,7 @@ func EvaluateCertAlertPaging(in CertAlertPagingInput) (*domain.EdgeCertAlertWork
 		// The threshold is unchanged, so the alert belongs to the open incident.
 		links := in.Assignment.NotificationLinks
 		if !in.Prior.AlertDue {
-			links = droppedLinks(links, in.DroppedChannels[in.Prior.SourceAlertID])
+			links = droppedLinks(links, in.DroppedChannels[in.Prior.SourceAlertID], in.NobodyTold[in.Prior.SourceAlertID])
 		}
 		intents, err := alertIntents(in.Config, links, in.PriorCursor, domain.DeliveryEventCertificateExpiry, now, in.NewID)
 		if err != nil || len(intents) == 0 {

@@ -164,6 +164,45 @@ func ClaimDueEscalations(ctx context.Context, db bun.IDB, claimToken string, now
 	return out, nil
 }
 
+// ListDueEscalations returns the rows that ClaimDueEscalations would lease.
+func ListDueEscalations(ctx context.Context, db bun.IDB, now time.Time) ([]*domain.AlertEscalation, error) {
+	var models []*AlertEscalationModel
+	if err := db.NewSelect().Model(&models).
+		Where("status = ?", domain.EscalationStatePending).
+		Where("next_run_at <= ?", now.UTC()).
+		Where("(lease_until IS NULL OR lease_until <= ?)", now.UTC()).
+		Where("EXISTS (SELECT 1 FROM alerts AS a WHERE a.id = alert_escalation_model.alert_id AND a.monitor_id = alert_escalation_model.monitor_id AND a.probe_id = 'local')").
+		Order("next_run_at ASC", "id ASC").
+		Scan(ctx); err != nil {
+		return nil, err
+	}
+	out := make([]*domain.AlertEscalation, len(models))
+	for i, m := range models {
+		out[i] = m.ToDomain()
+	}
+	return out, nil
+}
+
+// ClaimEscalationStep leases one row. The step number keeps a worker with an old list from
+// taking the next step of the ladder.
+func ClaimEscalationStep(ctx context.Context, db bun.IDB, id int64, step int, claimToken string, now, leaseUntil time.Time) (bool, error) {
+	res, err := db.ExecContext(ctx,
+		`UPDATE alert_escalations
+		    SET lease_owner = ?, lease_until = ?, updated_at = ?
+		  WHERE id = ? AND next_step = ? AND status = ? AND next_run_at <= ?
+		    AND (lease_until IS NULL OR lease_until <= ?)`,
+		claimToken, leaseUntil.UTC(), now.UTC(), id, step, domain.EscalationStatePending, now.UTC(), now.UTC(),
+	)
+	if err != nil {
+		return false, err
+	}
+	n, err := res.RowsAffected()
+	if err != nil {
+		return false, err
+	}
+	return n == 1, nil
+}
+
 // AdvanceEscalation moves a claimed row to the next step and releases the lease.
 // The claimToken guard is what stops a worker whose lease expired mid-send from
 // clobbering a row another worker has since taken.

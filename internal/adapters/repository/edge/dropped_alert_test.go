@@ -362,3 +362,83 @@ func TestEdgeDroppedAlertSurvivesClockChange(t *testing.T) {
 		})
 	}
 }
+
+// linkOtherChannel replaces the monitor's only channel.
+func linkOtherChannel(s *probe.ConfigSnapshot) {
+	first := &s.Assignments[0]
+	first.NotificationIDs = []int64{queuedOtherChannel}
+	first.NotificationLinks = []probe.ConfigNotificationLink{{NotificationID: queuedOtherChannel}}
+}
+
+// The channel that replaces the only one gets the alert that the old one never got.
+func TestEdgeReplacedChannelGetsTheAlert(t *testing.T) {
+	for _, kind := range droppedAlertKinds() {
+		t.Run(kind.name, func(t *testing.T) {
+			h := newQueuedAlertHarness(t)
+			at, checks := time.Now().UTC(), 0
+			check := func(config *domain.EdgeResolvedConfig, results ...ports.CheckResult) {
+				t.Helper()
+				for _, result := range results {
+					h.recordResult(config, result, at.Add(time.Duration(checks)*time.Second))
+					checks++
+				}
+			}
+			last := kind.checks[len(kind.checks)-1]
+			check(h.apply(kind.edit), kind.checks...)
+			h.sender.failOnce = true
+			h.deliver(h.configs)
+			h.expectOutcomes(queuedAlertChannel, domain.DeliveryStatusRetrying)
+			config := h.apply(linkOtherChannel)
+			h.expectSent()
+			h.expectOutcomes(queuedAlertChannel, domain.DeliveryStatusSuperseded)
+			for range 3 {
+				check(config, last)
+				h.expectSent(kind.alert)
+			}
+			h.expectOutcomes(queuedOtherChannel, domain.DeliveryStatusSent)
+			// Somebody was told, so from now on only channels that missed it are due.
+			for range 3 {
+				config = h.apply(linkBothChannels)
+				check(config, last)
+				h.expectSent(kind.alert, kind.alert)
+			}
+			h.expectOutcomes(queuedAlertChannel, domain.DeliveryStatusSuperseded, domain.DeliveryStatusSent)
+		})
+	}
+}
+
+func (h *queuedAlertHarness) expectOutcomes(channel int64, want ...string) {
+	h.t.Helper()
+	if got := h.outcomes(channel); !slices.Equal(got, want) {
+		h.t.Fatalf("alerts of channel %d: %q; want %q", channel, got, want)
+	}
+}
+
+// A recovery message that waits for its next try is wrong once the monitor is down again.
+func TestEdgeOldRecoveryIsNotSentDuringTheNextOutage(t *testing.T) {
+	const down, up, summary = "status_change DOWN", "status_change UP", "incident_summary UP"
+	for _, tc := range []struct {
+		name  string
+		first string // the alert that was sent before the recovery
+		again domain.Status
+		want  []string
+	}{
+		{"down again", down, domain.StatusDown, []string{down, down}},
+		{"still up", down, domain.StatusUp, []string{down, up}},
+		{"the summary is the only notice", "", domain.StatusDown, []string{summary, down}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h := newQueuedAlertHarness(t)
+			config := h.apply(nil)
+			h.record(config, domain.StatusDown)
+			if tc.first != "" {
+				h.expectSent(tc.first)
+			}
+			h.record(config, domain.StatusUp)
+			h.sender.failOnce = true
+			h.deliver(h.configs)
+			h.record(config, tc.again)
+			h.expectSent(tc.want...)
+		})
+	}
+}

@@ -363,7 +363,7 @@ somebody knows about an open outage:
 ```sh
 go test -race -count=1 ./internal/core/services -run 'ProbeWatchdog'
 go test -race -count=1 ./internal/adapters/repository/edge -run 'EdgeWatchdog'
-go test -race -count=1 ./internal/bootstrap -run '^TestDeliveryCleanupLoop$'
+go test -race -count=1 ./internal/bootstrap -run '^TestProbeCleanupLoop$'
 
 # Destructive repository fixtures: use ONLY an owned disposable MariaDB database.
 : "${TEST_MARIADB_DSN:?Set an owned disposable MariaDB test database}"

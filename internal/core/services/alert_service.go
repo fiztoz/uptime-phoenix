@@ -163,6 +163,21 @@ func (s *AlertService) ResolveOpenWithAlert(ctx context.Context, monitorID int64
 	return open, nil
 }
 
+// OpenAlert returns the monitor's open alert, or nil if there is none.
+func (s *AlertService) OpenAlert(ctx context.Context, monitorID int64) (*domain.Alert, error) {
+	if s == nil || s.repo == nil {
+		return nil, nil
+	}
+	open, err := s.repo.GetOpenByMonitorID(ctx, monitorID)
+	if errors.Is(err, ports.ErrNotFound) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, fmt.Errorf("alert service: read open: %w", err)
+	}
+	return open, nil
+}
+
 // IsOpenAcked reports whether the monitor has an open alert in the acked state.
 // Used by the dispatcher to suppress resend notifications.
 func (s *AlertService) IsOpenAcked(ctx context.Context, monitorID int64) (bool, error) {

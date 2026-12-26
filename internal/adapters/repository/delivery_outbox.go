@@ -461,7 +461,9 @@ func commitLifecycleAndDeliveriesTx(ctx context.Context, tx bun.Tx, obs domain.R
 
 // droppedDeliveriesTx keeps the intents for channels where every alert of this
 // outage was dropped before it was sent, for example by a maintenance window.
-// Nobody was told there, so the alert is due again while the monitor still fails.
+// Nobody was told there, so the alert is due again while the monitor still fails. If that
+// is true of every channel, it is due for all of them: the dropped ones may have been
+// replaced. Escalation steps don't count for that, because they have their own channels.
 func droppedDeliveriesTx(ctx context.Context, tx bun.Tx, obs domain.RegionalObservation, incident *domain.RegionalIncident, intents []domain.DeliveryIntent) ([]domain.DeliveryIntent, error) {
 	// After the clock was set back, an alert would seem older than its outage and
 	// every check would raise another one. Wait until the clock has caught up.
@@ -474,6 +476,18 @@ func droppedDeliveriesTx(ctx context.Context, tx bun.Tx, obs domain.RegionalObse
 		Group("notification_id").Having("SUM(CASE WHEN status <> ? THEN 1 ELSE 0 END) = 0", domain.DeliveryStatusSuperseded).
 		Scan(ctx, &channels); err != nil {
 		return nil, fmt.Errorf("read dropped deliveries: %w", err)
+	}
+	if len(channels) == 0 {
+		return nil, nil
+	}
+	told, err := tx.NewSelect().TableExpr("probe_delivery_intents").
+		Where("probe_id = ? AND source_alert_id = ? AND escalation_step = 0 AND status <> ?", obs.ProbeID, incident.SourceAlertID, domain.DeliveryStatusSuperseded).
+		Exists(ctx)
+	if err != nil {
+		return nil, fmt.Errorf("read other deliveries of the outage: %w", err)
+	}
+	if !told {
+		return intents, nil
 	}
 	return slices.DeleteFunc(slices.Clone(intents), func(intent domain.DeliveryIntent) bool {
 		return !slices.Contains(channels, intent.NotificationID)

@@ -125,31 +125,39 @@ func readEdgeEvidence(ctx context.Context, db bun.IDB, i domain.EdgeIdentity, mo
 	for _, condition := range conditions {
 		open = append(open, condition.Alert)
 	}
-	evidence.DroppedChannels = make(map[string][]int64)
+	evidence.DroppedChannels, evidence.NobodyTold = make(map[string][]int64), make(map[string]bool)
 	for _, incident := range open {
 		if incident == nil || incident.Status != domain.AlertStatusFiring {
 			continue
 		}
-		channels, err := readDroppedChannels(ctx, db, *incident)
+		channels, nobody, err := readDroppedChannels(ctx, db, *incident)
 		if err != nil {
 			return domain.EdgeMonitorEvidence{}, err
 		}
-		evidence.DroppedChannels[incident.SourceAlertID] = channels
+		evidence.DroppedChannels[incident.SourceAlertID], evidence.NobodyTold[incident.SourceAlertID] = channels, nobody
 	}
 	return evidence, nil
 }
 
 // readDroppedChannels returns the channels where every alert of an open incident
 // was dropped before it was sent. A changed capacity state is a new alert of the
-// same incident, so there only the newest one of each channel counts.
-func readDroppedChannels(ctx context.Context, db bun.IDB, incident domain.RegionalIncident) ([]int64, error) {
-	var channels []int64
+// same incident, so there only the newest one of each channel counts. nobody means that
+// no other channel has an alert either. Escalation steps don't count for that: they have
+// their own channels.
+func readDroppedChannels(ctx context.Context, db bun.IDB, incident domain.RegionalIncident) (channels []int64, nobody bool, err error) {
 	// Every check runs this. The inner query must not depend on the outer row: an
 	// incident can have thousands of alerts.
-	err := db.NewRaw(`SELECT notification_id FROM edge_delivery_outbox WHERE source_alert_id = ? AND (? <> 'capacity' OR (notification_id,source_transition_version) IN (
+	err = db.NewRaw(`SELECT notification_id FROM edge_delivery_outbox WHERE source_alert_id = ? AND (? <> 'capacity' OR (notification_id,source_transition_version) IN (
  SELECT notification_id,MAX(source_transition_version) FROM edge_delivery_outbox WHERE source_alert_id = ? GROUP BY notification_id))
  GROUP BY notification_id HAVING SUM(status <> 'superseded') = 0`, incident.SourceAlertID, incident.SubjectKind, incident.SourceAlertID).Scan(ctx, &channels)
-	return channels, err
+	if err != nil || len(channels) == 0 {
+		return nil, false, err
+	}
+	var told bool
+	err = db.NewRaw(`SELECT EXISTS (SELECT 1 FROM edge_delivery_outbox WHERE source_alert_id = ? AND escalation_step = 0 AND status <> 'superseded'
+ AND (? <> 'capacity' OR source_transition_version = (SELECT MAX(source_transition_version) FROM edge_delivery_outbox WHERE source_alert_id = ?)))`,
+		incident.SourceAlertID, incident.SubjectKind, incident.SourceAlertID).Scan(ctx, &told)
+	return channels, !told, err
 }
 
 // ReadEdgeEvidence returns a coherent state/incident/throttle view for evaluation.

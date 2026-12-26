@@ -83,6 +83,11 @@ type alertLifecycleResolver interface {
 	ResolveOpenWithAlert(ctx context.Context, monitorID int64, at time.Time) (*domain.Alert, error)
 }
 
+// alertOpenReader reads the open alert without changing it. Satisfied by *AlertService.
+type alertOpenReader interface {
+	OpenAlert(ctx context.Context, monitorID int64) (*domain.Alert, error)
+}
+
 // alertAckTokenRotator issues a fresh bounded capability for a notification
 // sent after the initial DOWN alert. Satisfied by *AlertService.
 type alertAckTokenRotator interface {
@@ -104,7 +109,9 @@ type escalationStarter interface {
 // heartbeat status transitions into alerts, applying:
 //   - maintenance suppression (no alerts during a maintenance window),
 //   - confirmed-transition gating (alert on DOWN and on recovery, never on the
-//     intermediate PENDING state produced by the retry window),
+//     intermediate PENDING state produced by the retry window). MAINTENANCE and
+//     PENDING don't end an outage: whether it goes on or is over depends on the
+//     last UP or DOWN before them,
 //   - resend throttling (re-alert a still-DOWN monitor at most once per
 //     ResendInterval),
 //   - acknowledgement suppression (F2.2: no resend while the open alert is acked),
@@ -125,6 +132,7 @@ type NotificationDispatcher struct {
 	publicURL   string            // optional — for deep-link AckURL
 	throttles   ports.NotificationThrottleRepository
 	assignments ports.MonitorProbeAssignmentRepository
+	history     ports.HeartbeatConfirmedReader // optional — status before a maintenance window
 
 	outboxDelivery bool // when true, availability alerts are dispatched by outbox consumer
 
@@ -155,6 +163,13 @@ func (d *NotificationDispatcher) SetThrottleRepository(repo ports.NotificationTh
 // SetAssignmentRepository fences obsolete local generations before any side effect.
 func (d *NotificationDispatcher) SetAssignmentRepository(repo ports.MonitorProbeAssignmentRepository) {
 	d.assignments = repo
+}
+
+// SetHeartbeatHistory lets the dispatcher tell an outage that went on through a
+// maintenance window or a retry from a new one. Optional: without it, any open alert
+// counts as the same outage.
+func (d *NotificationDispatcher) SetHeartbeatHistory(history ports.HeartbeatConfirmedReader) {
+	d.history = history
 }
 
 // SetAutoResolver wires incident auto-resolve on monitor recovery. Optional.
@@ -253,10 +268,11 @@ func (d *NotificationDispatcher) OnHeartbeat(ctx context.Context, monitor *domai
 		return
 	}
 
+	before := d.confirmedBefore(ctx, monitor.ID, hb, prevStatus)
 	if d.outboxDelivery {
 		// Availability lifecycle, step zero and escalation registration already
 		// committed with the heartbeat. Retain only independent side effects.
-		d.resolveStatusPage(ctx, monitor, hb, prevStatus)
+		d.resolveStatusPage(ctx, monitor, hb, before)
 		return
 	}
 
@@ -271,11 +287,17 @@ func (d *NotificationDispatcher) OnHeartbeat(ctx context.Context, monitor *domai
 	// Status-page recovery is independent of this probe's own transition.
 	// Overall UP closes the incident; a local DOWN→UP does that only when the
 	// monitor has no remote assignment.
-	d.resolveStatusPage(ctx, monitor, hb, prevStatus)
+	d.resolveStatusPage(ctx, monitor, hb, before)
 
 	switch {
 	case cur == domain.StatusDown && prev != domain.StatusDown:
 		// Confirmed failure (the retry window, if any, is already exhausted).
+		if before == domain.StatusUp {
+			// The monitor was UP since, so an open alert is about an earlier outage.
+			d.closeLeftover(ctx, lifecycle, key, now)
+		} else if d.openAcked(ctx, lifecycle, monitor.ID) {
+			return // Still the outage that somebody acknowledged.
+		}
 		if !d.outboxDelivery && !d.reserveAttempt(ctx, key, now, 0) {
 			return
 		}
@@ -291,10 +313,20 @@ func (d *NotificationDispatcher) OnHeartbeat(ctx context.Context, monitor *domai
 			}
 		}
 		d.startEscalation(ctx, monitor, alert)
-	case cur == domain.StatusUp && prev == domain.StatusDown:
+	case cur == domain.StatusUp && before == domain.StatusUp:
+		// Nothing recovered. An alert that is open anyway is about an outage whose end
+		// was missed. A concurrent check may be about to send its recovery, so it is
+		// only a leftover if the monitor has been UP for a while.
+		if d.upSinceAlert(ctx, lifecycle, monitor.ID, hb, now) {
+			d.closeLeftover(ctx, lifecycle, key, now)
+		}
+	case cur == domain.StatusUp:
 		// Recovery — resolve the open alert entity, notify, clear resend throttle,
 		// auto-resolve status-page incidents.
 		alert := d.resolveAlert(ctx, lifecycle, monitor.ID, now)
+		if alert == nil && prev != domain.StatusDown && (lifecycle != nil || before != domain.StatusDown) {
+			return // Nobody was told about an outage.
+		}
 		if !d.outboxDelivery {
 			startedAt, duration := alertLifecycleTiming(alert, now)
 			d.dispatch(ctx, monitor, cur, prev, "", checkOutput, startedAt, duration)
@@ -309,14 +341,8 @@ func (d *NotificationDispatcher) OnHeartbeat(ctx context.Context, monitor *domai
 		}
 		// Still down — re-alert only once per ResendInterval (minutes), and never
 		// while the open alert is acknowledged (F2.2).
-		if lifecycle != nil {
-			acked, err := lifecycle.IsOpenAcked(ctx, monitor.ID)
-			if err != nil {
-				slog.Warn("notification dispatcher: ack check failed, continuing resend logic",
-					"monitor_id", monitor.ID, "error", err)
-			} else if acked {
-				return
-			}
+		if d.openAcked(ctx, lifecycle, monitor.ID) {
+			return
 		}
 		if monitor.ResendInterval > 0 && d.reserveAttempt(ctx, key, now, time.Duration(monitor.ResendInterval)*time.Minute) {
 			alert, ackURL := d.openAlertForResend(ctx, lifecycle, monitor, now)
@@ -333,6 +359,97 @@ func (d *NotificationDispatcher) OnHeartbeat(ctx context.Context, monitor *domai
 	}
 	// PENDING transitions (UP→PENDING, PENDING→UP) intentionally do not alert:
 	// that is the whole point of the retry window.
+}
+
+// confirmedBefore returns whether the monitor was UP or DOWN before hb. MAINTENANCE and
+// PENDING leave that open, so it looks at what came before them. It returns UNKNOWN if
+// that can't be told. A monitor without an earlier result counts as UP.
+func (d *NotificationDispatcher) confirmedBefore(ctx context.Context, monitorID int64, hb *domain.Heartbeat, prev *domain.Status) domain.Status {
+	switch {
+	case prev == nil:
+		return domain.StatusUp
+	case *prev == domain.StatusUp || *prev == domain.StatusDown:
+		return *prev
+	case hb.Status != domain.StatusUp && hb.Status != domain.StatusDown:
+		return domain.StatusUnknown // Nothing is decided by this result.
+	}
+	last := d.lastConfirmed(ctx, monitorID, hb.ID, hb.Time)
+	if last == nil {
+		return domain.StatusUnknown
+	}
+	return last.Status
+}
+
+func (d *NotificationDispatcher) lastConfirmed(ctx context.Context, monitorID, beforeID int64, notAfter time.Time) *domain.Heartbeat {
+	if d.history == nil || beforeID < 1 {
+		return nil
+	}
+	last, err := d.history.GetLastConfirmed(ctx, monitorID, beforeID, notAfter.UTC())
+	if err != nil {
+		if !errors.Is(err, ports.ErrNotFound) {
+			slog.Warn("notification dispatcher: last confirmed status failed", "monitor_id", monitorID, "error", err)
+		}
+		return nil
+	}
+	return last
+}
+
+func (d *NotificationDispatcher) openAcked(ctx context.Context, lifecycle alertLifecycle, monitorID int64) bool {
+	if lifecycle == nil {
+		return false
+	}
+	acked, err := lifecycle.IsOpenAcked(ctx, monitorID)
+	if err != nil {
+		slog.Warn("notification dispatcher: ack check failed, alerting anyway",
+			"monitor_id", monitorID, "error", err)
+		return false
+	}
+	return acked
+}
+
+// leftoverAge is how long a monitor must be UP before its open alert counts as a leftover.
+const leftoverAge = time.Minute
+
+// upSinceAlert reports whether an alert is open although the monitor came back UP after
+// it, at least leftoverAge ago.
+func (d *NotificationDispatcher) upSinceAlert(ctx context.Context, lifecycle alertLifecycle, monitorID int64, hb *domain.Heartbeat, now time.Time) bool {
+	alert := d.openLeftover(ctx, lifecycle, monitorID)
+	if alert == nil {
+		return false
+	}
+	last := d.lastConfirmed(ctx, monitorID, hb.ID, now.Add(-leftoverAge))
+	return last != nil && last.Status == domain.StatusUp && !last.Time.Before(alert.FiredAt.Truncate(time.Second))
+}
+
+func (d *NotificationDispatcher) openLeftover(ctx context.Context, lifecycle alertLifecycle, monitorID int64) *domain.Alert {
+	reader, ok := lifecycle.(alertOpenReader)
+	if !ok {
+		return nil
+	}
+	alert, err := reader.OpenAlert(ctx, monitorID)
+	if err != nil {
+		slog.Warn("notification dispatcher: read open alert failed", "monitor_id", monitorID, "error", err)
+		return nil
+	}
+	return alert
+}
+
+// closeLeftover resolves an alert of an earlier outage without a message. Its recovery
+// was missed, and it would arrive much too late. Earlier versions left such alerts open
+// when a monitor was repaired during a maintenance window. Left open, the alert would
+// swallow the next outage.
+func (d *NotificationDispatcher) closeLeftover(ctx context.Context, lifecycle alertLifecycle, key domain.NotificationThrottleKey, now time.Time) {
+	alert := d.openLeftover(ctx, lifecycle, key.MonitorID)
+	if alert == nil {
+		return
+	}
+	if err := lifecycle.ResolveOpen(ctx, key.MonitorID, now); err != nil {
+		slog.Error("notification dispatcher: close leftover alert failed", "monitor_id", key.MonitorID, "alert_id", alert.ID, "error", err)
+		return
+	}
+	d.forget(ctx, key)
+	slog.Info("notification dispatcher: closed the alert of an earlier outage without a message",
+		"monitor_id", key.MonitorID, "alert_id", alert.ID, "fired_at", alert.FiredAt)
 }
 
 // openAlert opens (or re-reads) the monitor's alert entity and returns it along
@@ -461,7 +578,8 @@ func (d *NotificationDispatcher) dispatch(
 // resolveStatusPage closes auto-resolve incidents when recovery evidence is
 // fresh. Remotely assigned monitors use overall policy, so a single region's
 // UP does not close the page while another region is still down or unknown.
-func (d *NotificationDispatcher) resolveStatusPage(ctx context.Context, monitor *domain.Monitor, hb *domain.Heartbeat, prev *domain.Status) {
+// before is the last confirmed status, so a repair during a maintenance window counts too.
+func (d *NotificationDispatcher) resolveStatusPage(ctx context.Context, monitor *domain.Monitor, hb *domain.Heartbeat, before domain.Status) {
 	if d.autoResolve == nil || monitor == nil || hb == nil {
 		return
 	}
@@ -481,7 +599,7 @@ func (d *NotificationDispatcher) resolveStatusPage(ctx context.Context, monitor 
 			return
 		}
 	}
-	if hb.Status == domain.StatusUp && prev != nil && *prev == domain.StatusDown {
+	if hb.Status == domain.StatusUp && before == domain.StatusDown {
 		if err := d.autoResolve.AutoResolveOnRecovery(ctx, monitor.ID); err != nil {
 			slog.Error("notification dispatcher: auto-resolve failed", "monitor_id", monitor.ID, "error", err)
 		}

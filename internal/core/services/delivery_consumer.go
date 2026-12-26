@@ -619,6 +619,18 @@ func (c *DeliveryOutboxConsumer) ReconcileBeforeSend(
 		}
 	}
 
+	// A message that the monitor is up is wrong once it is down again. A summary says when
+	// it was down, and it is the only notice of that outage.
+	if c.alerts != nil && delivery.CheckStatus == domain.StatusUp && delivery.EventKind == domain.DeliveryEventStatusChange {
+		open, err := c.alerts.GetOpenByMonitorID(ctx, delivery.MonitorID)
+		if err != nil && !errors.Is(err, ports.ErrNotFound) {
+			return ReconciliationDecision{}, nil, nil, err
+		}
+		if err == nil && open != nil && open.SourceAlertID != delivery.SourceAlertID {
+			return ReconciliationDecision{Action: ReconcileSupersede, Reason: "monitor_down_again"}, notif, monitor, nil
+		}
+	}
+
 	return ReconciliationDecision{Action: ReconcileSendNormal, Reason: "valid", Config: applied}, notif, monitor, nil
 }
 
