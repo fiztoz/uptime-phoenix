@@ -102,7 +102,7 @@ func (r *OperativeDeliveryStore) grantLocalAttemptTx(ctx context.Context, tx bun
 		if err != nil {
 			return nil, err
 		}
-		if downAgain {
+		if downAgain && row.SourceAlertID == "" {
 			return nil, ports.ErrConflict
 		}
 	}

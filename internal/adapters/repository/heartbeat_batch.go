@@ -281,7 +281,6 @@ func LastConfirmedHeartbeat(ctx context.Context, db bun.IDB, monitorID, beforeID
 	m := new(HeartbeatModel)
 	if err := db.NewSelect().Model(m).
 		Where("monitor_id = ? AND important = ?", monitorID, true).
-		Where("status IN (?, ?)", int(domain.StatusDown), int(domain.StatusUp)).
 		Where("id < ? AND time <= ?", beforeID, notAfter.UTC()).
 		OrderExpr("time DESC, id DESC").Limit(1).Scan(ctx); err != nil {
 		return nil, err

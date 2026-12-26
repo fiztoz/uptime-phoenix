@@ -189,7 +189,7 @@ func ClaimEscalationStep(ctx context.Context, db bun.IDB, id int64, step int, cl
 	res, err := db.ExecContext(ctx,
 		`UPDATE alert_escalations
 		    SET lease_owner = ?, lease_until = ?, updated_at = ?
-		  WHERE id = ? AND next_step = ? AND status = ? AND next_run_at <= ?
+		  WHERE id = ? AND next_step >= ? AND status = ? AND next_run_at <= ?
 		    AND (lease_until IS NULL OR lease_until <= ?)`,
 		claimToken, leaseUntil.UTC(), now.UTC(), id, step, domain.EscalationStatePending, now.UTC(), now.UTC(),
 	)

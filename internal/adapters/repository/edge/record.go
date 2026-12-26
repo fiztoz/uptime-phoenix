@@ -157,7 +157,7 @@ func readDroppedChannels(ctx context.Context, db bun.IDB, incident domain.Region
 	err = db.NewRaw(`SELECT EXISTS (SELECT 1 FROM edge_delivery_outbox WHERE source_alert_id = ? AND escalation_step = 0 AND status <> 'superseded'
  AND (? <> 'capacity' OR source_transition_version = (SELECT MAX(source_transition_version) FROM edge_delivery_outbox WHERE source_alert_id = ?)))`,
 		incident.SourceAlertID, incident.SubjectKind, incident.SourceAlertID).Scan(ctx, &told)
-	return channels, !told, err
+	return channels, !told && incident.SourceAlertID == "", err
 }
 
 // ReadEdgeEvidence returns a coherent state/incident/throttle view for evaluation.

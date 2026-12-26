@@ -121,7 +121,7 @@ func (s *Store) AuthorizeEdgeDelivery(ctx context.Context, claim domain.Delivery
 				downAgain, err := tx.NewSelect().Model((*edgeIncidentRow)(nil)).
 					Where("monitor_id = ? AND generation = ? AND subject_kind = ?", item.MonitorID, item.AssignmentGeneration, domain.IncidentSubjectAvailability).
 					Where("status IN (?, ?) AND source_alert_id <> ?", domain.AlertStatusFiring, domain.AlertStatusAcked, item.SourceAlertID).Exists(ctx)
-				if err != nil || downAgain {
+				if err != nil || (downAgain && item.SourceAlertID == "") {
 					return err
 				}
 			}

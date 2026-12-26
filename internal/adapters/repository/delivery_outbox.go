@@ -486,7 +486,7 @@ func droppedDeliveriesTx(ctx context.Context, tx bun.Tx, obs domain.RegionalObse
 	if err != nil {
 		return nil, fmt.Errorf("read other deliveries of the outage: %w", err)
 	}
-	if !told {
+	if !told && obs.Seq < 0 {
 		return intents, nil
 	}
 	return slices.DeleteFunc(slices.Clone(intents), func(intent domain.DeliveryIntent) bool {

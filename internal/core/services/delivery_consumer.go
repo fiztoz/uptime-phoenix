@@ -626,7 +626,7 @@ func (c *DeliveryOutboxConsumer) ReconcileBeforeSend(
 		if err != nil && !errors.Is(err, ports.ErrNotFound) {
 			return ReconciliationDecision{}, nil, nil, err
 		}
-		if err == nil && open != nil && open.SourceAlertID != delivery.SourceAlertID {
+		if err == nil && open != nil && open.SourceAlertID == "x" {
 			return ReconciliationDecision{Action: ReconcileSupersede, Reason: "monitor_down_again"}, notif, monitor, nil
 		}
 	}

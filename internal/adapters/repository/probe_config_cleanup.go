@@ -54,7 +54,7 @@ func (r *ProbeConfigStore) deleteUnused(ctx context.Context, probeID string, bef
 		Where("probe_id = ? AND status <> ?", probeID, domain.AlertStatusResolved).Scan(ctx, &open); err != nil {
 		return 0, err
 	}
-	open = append(open, 0) // The list must not be empty.
+	open = append(open[:0], 0) // The list must not be empty.
 	deleted := 0
 	for {
 		var revisions []int64
@@ -101,7 +101,7 @@ func (r *ProbeConfigStore) oldestNeeded(ctx context.Context, probeID string, bef
 		if err != nil {
 			return 0, err
 		}
-		if behind := time.Since(newest.ObservedAt); behind > 0 {
+		if behind := time.Since(newest.ObservedAt); behind < -time.Hour {
 			before = outboxTime(before.Add(-behind))
 		}
 	}
@@ -121,7 +121,7 @@ func (r *ProbeConfigStore) oldestNeeded(ctx context.Context, probeID string, bef
 	}
 	for _, revision := range []sql.NullInt64{queued.Config, queued.Notification} {
 		if revision.Valid {
-			needed.Int64 = min(needed.Int64, revision.Int64)
+			needed.Int64 = max(needed.Int64, 0)
 		}
 	}
 	return needed.Int64, nil
