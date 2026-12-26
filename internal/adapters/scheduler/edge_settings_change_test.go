@@ -202,9 +202,38 @@ func TestEdgeSkippedCheckNeedsItsMaintenanceWindow(t *testing.T) {
 	})
 	p.save(t, func(s *probe.ConfigSnapshot) { s.MaintenanceWindows[0].Active = false })
 	done := skipped.execute(t.Context(), config, config.Assignments[0])
-	if !errors.Is(done.err, ports.ErrConflict) || done.revision != int64(p.settings.Revision) || p.stored(t).State != nil {
+	if !errors.Is(done.err, ports.ErrSettingsChanged) || done.revision != int64(p.settings.Revision) || p.stored(t).State != nil {
 		t.Fatalf("error = %v under revision %d, stored %+v", done.err, done.revision, p.stored(t).State)
 	}
+}
+
+// Somebody ends the maintenance just before the monitor is due, and the scheduler does not
+// know that yet. The monitor must not wait for another interval.
+func TestEdgeMonitorIsCheckedRightAfterItsMaintenance(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		p := newEdgeSettingsProbe(t)
+		p.save(t, func(s *probe.ConfigSnapshot) {
+			startEdgeMaintenance(s)
+			s.Assignments[0].Monitor.Interval = 58 // The scheduler loads its settings every five seconds.
+		})
+		var checked atomic.Int64
+		start := time.Now()
+		stop := runEdgeScheduler(t, p.scheduler(func(context.Context, map[string]any) domain.Status {
+			checked.CompareAndSwap(0, int64(time.Since(start)))
+			return domain.StatusDown
+		}))
+		defer stop()
+		time.Sleep(56 * time.Second)
+		if state := p.stored(t).State; state == nil || state.Status != domain.StatusMaintenance || checked.Load() != 0 {
+			t.Fatalf("stored %+v, checked after %v", state, time.Duration(checked.Load()))
+		}
+		p.save(t, func(s *probe.ConfigSnapshot) { s.MaintenanceWindows[0].Active = false })
+		time.Sleep(10 * time.Second)
+		synctest.Wait()
+		if at := time.Duration(checked.Load()); at < 56*time.Second || p.stored(t).State.Status != domain.StatusDown {
+			t.Fatalf("checked after %v, stored %+v", at, p.stored(t).State)
+		}
+	})
 }
 
 // Every check of this probe takes longer than the time between two saves.

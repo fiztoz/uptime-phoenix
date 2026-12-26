@@ -10,41 +10,69 @@ import (
 	"github.com/fiztoz/uptime-phoenix/internal/core/ports"
 )
 
-// A failed alert was at least tried. If the cleanup forgot that, it would look as if all
-// alerts had been dropped, and each cleanup would raise the alert again for all channels.
+// A probe can lose its hub for longer than it keeps old alerts. After the clean-up it must
+// still know which channels were told, or it would tell them again.
 func TestEdgeWatchdogCleanupKeepsOutcomes(t *testing.T) {
-	s, _, a := watchdogFixture(t)
-	s.retention = RetentionPolicy{MaxBytes: 1 << 20, MaxAge: time.Hour}
-	r := watchdogOpening()
-	second := r.DeliveryIntents[0]
-	second.DeliveryID, second.NotificationID = "e4c93199-1731-4c64-9345-c6eebf9babd3", second.NotificationID+1
-	r.DeliveryIntents = append(r.DeliveryIntents, second)
-	if _, err := s.CommitWatchdog(t.Context(), a, r); err != nil {
-		t.Fatal(err)
+	const one, two, sent, failed, dropped = 10, 11, domain.DeliveryStatusSent, domain.DeliveryStatusFailed, domain.DeliveryStatusSuperseded
+	type alert struct {
+		channel int64
+		status  string
 	}
-	for id, status := range map[string]string{r.DeliveryIntents[0].DeliveryID: domain.DeliveryStatusFailed, second.DeliveryID: domain.DeliveryStatusSuperseded} {
-		if _, err := s.db.ExecContext(t.Context(), "UPDATE edge_delivery_outbox SET status = ?, attempt = 1, outcome_at = available_at WHERE delivery_id = ?", status, id); err != nil {
-			t.Fatal(err)
+	for _, tc := range []struct {
+		name    string
+		alerts  []alert // The oldest first.
+		dropped []int64
+		left    int
+	}{
+		{"sent and failed", []alert{{one, sent}, {two, failed}}, nil, 2},
+		{"failed and dropped", []alert{{one, failed}, {two, dropped}}, []int64{two}, 2},
+		{"dropped, then sent", []alert{{one, dropped}, {one, sent}}, nil, 2},
+		{"sent, then a dropped reminder", []alert{{one, sent}, {one, dropped}}, nil, 2},
+		{"failed, then a dropped reminder", []alert{{one, failed}, {one, dropped}}, nil, 2},
+		{"dropped twice", []alert{{one, dropped}, {one, dropped}}, []int64{one}, 1},
+		{"sent twice", []alert{{one, sent}, {one, sent}, {two, dropped}}, []int64{two}, 2},
+	} {
+		for _, order := range []string{"012", "210"} { // The IDs are random, so their order means nothing.
+			t.Run(tc.name+"/"+order, func(t *testing.T) {
+				s, _, a := watchdogFixture(t)
+				s.retention = RetentionPolicy{MaxBytes: 1 << 20, MaxAge: time.Hour}
+				r := watchdogOpening()
+				for n, alert := range tc.alerts {
+					intent := &r.DeliveryIntents[0]
+					intent.DeliveryID, intent.NotificationID = "f3d93199-1731-4c64-9345-c6eebf9babd"+order[n:n+1], alert.channel
+					state, err := s.CommitWatchdog(t.Context(), a, r)
+					if err != nil {
+						t.Fatal(err)
+					}
+					if _, err := s.db.ExecContext(t.Context(), "UPDATE edge_delivery_outbox SET status = ?, attempt = 1, outcome_at = available_at WHERE delivery_id = ?", alert.status, intent.DeliveryID); err != nil {
+						t.Fatal(err)
+					}
+					r.ExpectedVersion, r.Incident = state.Version, nil
+				}
+				for _, days := range []int{0, 8, 16} {
+					if err := s.SweepRetention(t.Context(), time.Now().UTC().AddDate(0, 0, days)); err != nil {
+						t.Fatal(err)
+					}
+					state, err := s.ReadWatchdog(t.Context(), a)
+					if err != nil || !slices.Equal(state.DroppedChannels, tc.dropped) || state.NobodyTold != (tc.name == "dropped twice") {
+						t.Fatalf("after %d days: dropped channels %v, nobody told = %t: %v", days, state.DroppedChannels, state.NobodyTold, err)
+					}
+				}
+				if left := certCount(t, s, "SELECT COUNT(*) FROM edge_delivery_outbox"); left != tc.left {
+					t.Fatalf("%d alerts are left; want %d", left, tc.left)
+				}
+				// Nobody needs them after the incident.
+				if _, err := s.db.ExecContext(t.Context(), "UPDATE edge_alerts SET status = ?, resolved_at = started_at", domain.AlertStatusResolved); err != nil {
+					t.Fatal(err)
+				}
+				if err := s.SweepRetention(t.Context(), time.Now().UTC().AddDate(0, 0, 16)); err != nil {
+					t.Fatal(err)
+				}
+				if left := certCount(t, s, "SELECT COUNT(*) FROM edge_delivery_outbox"); left != 0 {
+					t.Fatalf("%d alerts of an ended incident are left", left)
+				}
+			})
 		}
-	}
-	for _, days := range []int{0, 8, 16} {
-		if err := s.SweepRetention(t.Context(), time.Now().UTC().AddDate(0, 0, days)); err != nil {
-			t.Fatal(err)
-		}
-		state, err := s.ReadWatchdog(t.Context(), a)
-		if err != nil || !slices.Equal(state.DroppedChannels, []int64{second.NotificationID}) || state.NobodyTold {
-			t.Fatalf("after %d days: %+v %v", days, state, err)
-		}
-	}
-	// Nobody needs them after the incident.
-	if _, err := s.db.ExecContext(t.Context(), "UPDATE edge_alerts SET status = ?, resolved_at = started_at", domain.AlertStatusResolved); err != nil {
-		t.Fatal(err)
-	}
-	if err := s.SweepRetention(t.Context(), time.Now().UTC().AddDate(0, 0, 16)); err != nil {
-		t.Fatal(err)
-	}
-	if left, err := s.db.NewSelect().Table("edge_delivery_outbox").Count(t.Context()); err != nil || left != 0 {
-		t.Fatalf("%d alerts of an ended incident are left: %v", left, err)
 	}
 }
 

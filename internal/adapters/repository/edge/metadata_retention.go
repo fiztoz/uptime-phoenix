@@ -17,7 +17,9 @@ const maxMetadataBytes = 64 << 20
 // for recovery classification; redundant old resend receipts may still expire.
 // Keep the newest alert of each channel of an open incident if it was sent or
 // dropped: it shows whether the channel was told or the alert is still due.
-// Of a lost connection, keep a failed one too: it shows that not all were dropped.
+// All alerts of a lost connection have the same source_seq, so none is the newest. Keep
+// one with each result for every channel: one that was not dropped is enough to know that
+// the alert is not due again.
 func (s *Store) retainMetadata(ctx context.Context, tx bun.Tx, i domain.EdgeIdentity, now time.Time) error {
 	cutoff := now.UTC().Add(-max(s.retention.MaxAge, 7*24*time.Hour)).UnixMicro()
 	queries := []string{
@@ -28,11 +30,11 @@ func (s *Store) retainMetadata(ctx context.Context, tx bun.Tx, i domain.EdgeIden
  AND NOT EXISTS (SELECT 1 FROM edge_delivery_outbox d WHERE d.source_alert_id=edge_delivery_outbox.source_alert_id
  AND d.notification_id=edge_delivery_outbox.notification_id AND d.status='sent' AND d.check_status=0
  AND (d.source_seq,d.delivery_id) > (edge_delivery_outbox.source_seq,edge_delivery_outbox.delivery_id)))
- AND NOT (EXISTS (
- SELECT 1 FROM edge_alerts a WHERE a.source_alert_id=edge_delivery_outbox.source_alert_id AND a.status='firing'
- AND (edge_delivery_outbox.status<>'failed' OR a.subject_kind='watchdog'))
+ AND NOT ((status<>'failed' OR event_kind='probe_connection') AND EXISTS (
+ SELECT 1 FROM edge_alerts a WHERE a.source_alert_id=edge_delivery_outbox.source_alert_id AND a.status='firing')
  AND NOT EXISTS (SELECT 1 FROM edge_delivery_outbox d WHERE d.source_alert_id=edge_delivery_outbox.source_alert_id
  AND d.notification_id=edge_delivery_outbox.notification_id
+ AND (d.status=edge_delivery_outbox.status OR edge_delivery_outbox.event_kind<>'probe_connection')
  AND (d.source_seq,d.delivery_id) > (edge_delivery_outbox.source_seq,edge_delivery_outbox.delivery_id)))
  ORDER BY outcome_at, delivery_id LIMIT 512)`,
 		`DELETE FROM edge_regional_state WHERE (monitor_id,generation) IN (

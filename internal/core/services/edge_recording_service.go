@@ -68,7 +68,7 @@ func EdgeMaintenanceActive(config *domain.EdgeResolvedConfig, assignment domain.
 // is active. Only a concurrent source-state update is retried, never authority.
 // A checker may answer PENDING: gRPC does when a service's health is unknown. A check that
 // was skipped for a maintenance window has the status MAINTENANCE. It says nothing about the
-// monitor, so it is a conflict if no window is active in the given graph.
+// monitor, so without an active window in the given graph the answer is ErrSettingsChanged.
 func (s *EdgeRecordingService) Record(ctx context.Context, config *domain.EdgeResolvedConfig, assignment domain.EdgeResolvedAssignment, result ports.CheckResult, at time.Time) (domain.RegionalObservation, error) {
 	m := assignment.Monitor
 	if config == nil || m == nil || !m.Active || assignment.Generation <= 0 || at.IsZero() || result.Status < domain.StatusDown || result.Status > domain.StatusMaintenance || result.LatencyMs < 0 || result.DurationMs < 0 {
@@ -86,7 +86,7 @@ func (s *EdgeRecordingService) Record(ctx context.Context, config *domain.EdgeRe
 		return domain.RegionalObservation{}, err
 	}
 	if result.Status == domain.StatusMaintenance && !maintenance {
-		return domain.RegionalObservation{}, ports.ErrConflict
+		return domain.RegionalObservation{}, ports.ErrSettingsChanged
 	}
 	result.Message = domain.RedactURLCredentialsInText(result.Message, m.Config)
 	at = at.UTC()

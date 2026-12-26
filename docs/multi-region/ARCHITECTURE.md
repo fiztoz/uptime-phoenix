@@ -293,8 +293,9 @@ right order, so MariaDB does not lock every due alert to sort them. A probe clea
 too. There, the seven days count from the outcome, and a longer
 `PROBE_TELEMETRY_RETENTION_HOURS` applies to the alerts as well. While a problem is open, the
 probe keeps the last outage alert that each channel got, and until somebody acknowledges the
-problem also each channel's newest alert, unless that one failed. For a lost connection to the
-hub, it keeps a failed one as well.
+problem also each channel's newest alert, unless that one failed. All alerts about a lost hub have
+the same source sequence, so none of them counts as the newest. There, the probe keeps one alert
+with each outcome for every channel.
 
 Only the sends and the storing of their results run side by side. The hub process claims and
 checks one alert at a time. The checks lock all settings, and on MariaDB a save that adds a
@@ -973,7 +974,9 @@ the results of one monitor in the order in which they reached it, so a waiting p
 the next one. A remote
 probe follows the same rule: new settings cancel only the running checks whose monitor is now
 checked in another way. New settings also make all other monitors of a probe due at once, but
-not one whose result was just stored under them: it waits for its interval or retry.
+not one whose result was just stored under them: it waits for its interval or retry. A check
+that was skipped for a maintenance window is not valid anymore if the new settings have no
+active window.
 
 Both sides of a save lock in the same order: the local sequence, the reserved registration, then
 monitors. A result locks the registration although it does not change it. Otherwise a new
