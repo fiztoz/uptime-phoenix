@@ -105,6 +105,12 @@ class Hub {
       resend_interval: 0,
       config: { push_token: pushToken },
     });
+    // Other specs create default channels, which every new monitor gets.
+    const linked = await this.call<{ id: number }[]>(
+      "GET",
+      `/monitors/${id}/notifications`,
+    );
+    for (const other of linked) await this.unlink(other.id, id);
     return {
       id,
       // A hub with remote probes takes results only once the saved settings are applied.
@@ -222,8 +228,11 @@ outage(
     await monitor.report("up");
     await monitor.report("down");
     await expect
-      .poll(() => receiver.alerts.at(-1), { timeout: 15_000 })
-      .toMatch(/\bDOWN\b/);
+      .poll(
+        () => receiver.alerts.filter((title) => /\bDOWN\b/.test(title)).length,
+        { timeout: 15_000 },
+      )
+      .toBe(2);
     const open = await hub.openAlerts(monitor.id);
     expect(open).toHaveLength(1);
     expect(open[0]).toMatchObject({ status: "firing" });
