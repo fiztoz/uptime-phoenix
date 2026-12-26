@@ -54,12 +54,12 @@ func (r *ProbeConfigStore) deleteUnused(ctx context.Context, probeID string, bef
 		Where("probe_id = ? AND status <> ?", probeID, domain.AlertStatusResolved).Scan(ctx, &open); err != nil {
 		return 0, err
 	}
-	open = append(open, 0) // The list must not be empty.
+	keep := append([]int64{0}, open...) // The list must not be empty.
 	deleted := 0
 	for {
 		var revisions []int64
 		if err := r.db.NewSelect().Model((*probeConfigModel)(nil)).Column("revision").
-			Where("probe_id = ? AND revision < ? AND revision NOT IN (?)", probeID, needed, bun.List(open)).
+			Where("probe_id = ? AND revision < ? AND revision NOT IN (?)", probeID, needed, bun.List(keep)).
 			Where("NOT EXISTS (SELECT 1 FROM probe_watchdog_state AS w WHERE w.probe_id = config.probe_id AND w.config_revision = config.revision)").
 			OrderExpr("revision ASC").Limit(unusedConfigBatch).Scan(ctx, &revisions); err != nil {
 			return deleted, err

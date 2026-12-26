@@ -216,10 +216,10 @@ func TestConfigurationsOfARemoteProbe(t *testing.T) {
 }
 
 // reported stores a result of the probe that is some days old.
-func (r remoteRegionalFixture) reported(t *testing.T, daysAgo int) {
+func (f remoteRegionalFixture) reported(t *testing.T, daysAgo int) {
 	t.Helper()
-	r.ingest(t, r.batch(r.observation(1)))
-	r.f.mustExec(t, "UPDATE probe_observations SET observed_at = ?", time.Now().UTC().AddDate(0, 0, -daysAgo))
+	f.ingest(t, f.batch(f.observation(1)))
+	f.f.mustExec(t, "UPDATE probe_observations SET observed_at = ?", time.Now().UTC().AddDate(0, 0, -daysAgo))
 }
 
 // Applying settings and results lock the same rows in another order.

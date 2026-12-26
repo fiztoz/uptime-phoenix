@@ -208,7 +208,7 @@ func (h *hubAlerts) play(t *testing.T, steps string) []string {
 			}
 		}
 	}
-	var sent []string
+	sent := make([]string, 0, len(h.sender.alerts))
 	for n, alert := range h.sender.alerts {
 		name := alert.Status.String()
 		if alert.EventKind == domain.DeliveryEventIncidentSummary {

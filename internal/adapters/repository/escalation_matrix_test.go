@@ -319,7 +319,7 @@ func runEscalationContract(t *testing.T, factory repositoryFactory) {
 			if err != nil {
 				t.Fatalf("ListDue: %v", err)
 			}
-			var ids []int64
+			ids := make([]int64, 0, len(due))
 			for _, e := range due {
 				ids = append(ids, e.ID)
 			}
