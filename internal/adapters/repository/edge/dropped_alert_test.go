@@ -398,7 +398,11 @@ func TestEdgeReplacedChannelGetsTheAlert(t *testing.T) {
 			h.expectOutcomes(queuedOtherChannel, domain.DeliveryStatusSent)
 			// Somebody was told, so from now on only channels that missed it are due.
 			for range 3 {
-				config = h.apply(linkBothChannels)
+				config = h.apply(func(s *probe.ConfigSnapshot) {
+					linkOtherChannel(s)
+					linkBothChannels(s)
+					s.Assignments[0].NotificationLinks[0].NotificationID = queuedAlertChannel
+				})
 				check(config, last)
 				h.expectSent(kind.alert, kind.alert)
 			}

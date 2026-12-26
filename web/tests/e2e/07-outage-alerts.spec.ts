@@ -105,6 +105,12 @@ class Hub {
       resend_interval: 0,
       config: { push_token: pushToken },
     });
+    // Other specs create default channels, which every new monitor gets.
+    const linked = await this.call<{ id: number }[]>(
+      "GET",
+      `/monitors/${id}/notifications`,
+    );
+    for (const other of linked) await this.unlink(other.id, id);
     return {
       id,
       // A hub with remote probes takes results only once the saved settings are applied.

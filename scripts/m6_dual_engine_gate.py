@@ -370,7 +370,7 @@ REQUIRED |= {
 REQUIRED |= {
     "TestEscalationContract_MariaDB/ClaimStepTakesOneListedStepOnce",
     "TestLastConfirmedHeartbeat/mariadb",
-    "TestHubOldRecoveryIsNotSentDuringTheNextOutage/mariadb",
+    "TestHubOldRecoveryIsNotSentDuringTheNextOutage/down_again/mariadb",
     "TestUnusedConfigurationsAreDeleted/mariadb/replaced_long_ago",
     "TestUnusedConfigurationsAreDeleted/mariadb/an_alert_waits_since_revision_2",
     "TestUnusedConfigurationsAreDeleted/mariadb/an_outage_began_under_revision_2",
