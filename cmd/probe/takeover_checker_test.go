@@ -28,6 +28,15 @@ import (
 // hub owner both offer the same assignment while its first check is in flight.
 func TestProbeTakeoverRunsInFlightCheckOnce(t *testing.T) {
 	dir, connection, token := startTakeoverProbe(t)
+	hub, err := sqlite.NewDB(filepath.Join(t.TempDir(), "hub.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = hub.Close() })
+	if err := repository.RunMigrations(hub.DB, "sqlite"); err != nil {
+		t.Fatal(err)
+	}
+	// On a slow disk, the migrations take more than half a minute. The limit is for the rest.
 	ctx, cancel := context.WithTimeout(t.Context(), 40*time.Second)
 	defer cancel()
 
@@ -62,14 +71,6 @@ func TestProbeTakeoverRunsInFlightCheckOnce(t *testing.T) {
 	defer target.Close()
 	defer release()
 
-	hub, err := sqlite.NewDB(filepath.Join(t.TempDir(), "hub.db"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = hub.Close() })
-	if err := repository.RunMigrations(hub.DB, "sqlite"); err != nil {
-		t.Fatal(err)
-	}
 	registration := domain.Probe{ID: connection.ProbeID, Kind: domain.ProbeKindRemote, Key: "counted", Name: "Counted checker", Enabled: true}
 	if err := repository.NewProbeRegistryStore(hub).Create(ctx, &registration); err != nil {
 		t.Fatal(err)
