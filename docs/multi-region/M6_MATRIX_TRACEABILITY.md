@@ -150,7 +150,8 @@ at-least-once delivery. [Operator requirements](M6_OPERATOR_REQUIREMENTS.md)
 
 ## T14 result after a settings change, 26 December 2026
 
-A hub used to throw away a result if any settings were saved during its check.
+A hub used to throw away a result if settings were saved during its check, even
+if they were about another monitor.
 `TestRecordRejectsInFlightCheckOnActiveRevisionMismatch` required that, so T14
 now selects `TestRecordRefusesAResultOfOtherSettings` instead: a result is only
 refused if the monitor itself is checked in another way since then. The two

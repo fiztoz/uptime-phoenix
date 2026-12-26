@@ -102,7 +102,7 @@ func requireLocalRegionalApplicationTx(ctx context.Context, tx bun.Tx, active pr
 		return ports.ErrConflict
 	}
 	if fact.AssignmentRevision < assignmentRevision {
-		return ports.ErrSettingsNotApplied // Another probe was added or removed.
+		return ports.ErrSettingsNotApplied // The monitor's probes or health policy just changed.
 	}
 	return nil
 }

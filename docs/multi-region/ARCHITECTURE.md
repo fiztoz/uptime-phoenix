@@ -966,9 +966,10 @@ expected answer and the proxy, but not the name, retries, reminders or channels.
 a valid result under the revision that is active at that moment, and that one supplies retries,
 channels and the first escalation step. For this it opens the stored revisions, not the source
 tables, so it need not wait until saved settings are applied. The storing transaction requires
-that the revision is still active and tries again if it is not. Only two changes make a result
-wait, for up to 15 seconds: another probe was added to or removed from the monitor, or the
-monitor was just turned on and a push arrives. A result that is not valid anymore is dropped
+that the revision is still active and tries again if it is not. Only two kinds of
+changes make a result wait, for up to 15 seconds: somebody changed the monitor's probes, health
+policy, alert delivery or resource bindings, or the monitor was just turned on and a push
+arrives. A result that is not valid anymore is dropped
 (`ErrSettingsChanged`) and the monitor is checked again at once. A hub process stores
 the results of one monitor in the order in which they reached it, so a waiting push holds back
 the next one. A remote

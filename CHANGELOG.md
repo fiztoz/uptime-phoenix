@@ -41,7 +41,7 @@ at the bottom.
 ### Fixed
 
 - The result of a check is no longer thrown away because somebody saved settings during the
-  check. This happened on hubs with remote probes set up, for every save, also one for another
+  check. This happened on hubs with remote probes set up, also if the save was about another
   monitor. With slow checks and frequent saves, nothing was recorded and nobody was alerted.
   The result is now stored unless the monitor itself is checked in another way since the save.
   Then it is checked again at once. Remote probes had the same problem when new settings
