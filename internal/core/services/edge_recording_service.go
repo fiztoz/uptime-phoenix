@@ -64,12 +64,14 @@ func EdgeMaintenanceActive(config *domain.EdgeResolvedConfig, assignment domain.
 	return false, nil
 }
 
-// Record uses the exact graph captured before the check. Storage fences a config
-// replacement and retries only a concurrent source-state update, never authority.
-// A checker may answer PENDING: gRPC does when a service's health is unknown.
+// Record uses exactly the given graph. Storage refuses it with ErrConflict when a newer one
+// is active. Only a concurrent source-state update is retried, never authority.
+// A checker may answer PENDING: gRPC does when a service's health is unknown. A check that
+// was skipped for a maintenance window has the status MAINTENANCE. It says nothing about the
+// monitor, so without an active window in the given graph the answer is ErrSettingsChanged.
 func (s *EdgeRecordingService) Record(ctx context.Context, config *domain.EdgeResolvedConfig, assignment domain.EdgeResolvedAssignment, result ports.CheckResult, at time.Time) (domain.RegionalObservation, error) {
 	m := assignment.Monitor
-	if config == nil || m == nil || !m.Active || assignment.Generation <= 0 || at.IsZero() || result.Status != domain.StatusUp && result.Status != domain.StatusDown && result.Status != domain.StatusPending || result.LatencyMs < 0 || result.DurationMs < 0 {
+	if config == nil || m == nil || !m.Active || assignment.Generation <= 0 || at.IsZero() || result.Status < domain.StatusDown || result.Status > domain.StatusMaintenance || result.LatencyMs < 0 || result.DurationMs < 0 {
 		return domain.RegionalObservation{}, domain.ErrValidation
 	}
 	i, err := s.identity.ReadIdentity(ctx)
@@ -82,6 +84,9 @@ func (s *EdgeRecordingService) Record(ctx context.Context, config *domain.EdgeRe
 	maintenance, err := EdgeMaintenanceActive(config, assignment, s.cron, at)
 	if err != nil {
 		return domain.RegionalObservation{}, err
+	}
+	if result.Status == domain.StatusMaintenance && !maintenance {
+		return domain.RegionalObservation{}, ports.ErrSettingsChanged
 	}
 	result.Message = domain.RedactURLCredentialsInText(result.Message, m.Config)
 	at = at.UTC()

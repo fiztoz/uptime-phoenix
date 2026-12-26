@@ -10,16 +10,16 @@ import (
 	"github.com/go-sql-driver/mysql"
 )
 
-// DB-free contract for retryLeaseDeadlock (#256): only a 1213 deadlock is
+// DB-free contract for retryDeadlock (#256): only a 1213 deadlock is
 // retried, also when wrapped; 1205 and 1020 are returned at once; a run makes
 // at most four attempts (the first try plus three retries); and a canceled
 // or expired context stops the loop, returning the context error together
 // with the 1213.
-func TestRetryLeaseDeadlock(t *testing.T) {
+func TestRetryDeadlock(t *testing.T) {
 	wrapped := func(n uint16) error { return fmt.Errorf("lock lease rows: %w", &mysql.MySQLError{Number: n}) }
 	run := func(ctx context.Context, errs ...error) (int, error) {
 		attempts := 0
-		err := retryLeaseDeadlock(ctx, func() error {
+		err := retryDeadlock(ctx, func() error {
 			attempts++
 			if attempts <= len(errs) {
 				return errs[attempts-1]
@@ -60,7 +60,7 @@ func TestRetryLeaseDeadlock(t *testing.T) {
 	t.Run("canceled context stops retrying", func(t *testing.T) {
 		ctx, cancel := context.WithCancel(context.Background())
 		attempts := 0
-		err := retryLeaseDeadlock(ctx, func() error {
+		err := retryDeadlock(ctx, func() error {
 			attempts++
 			cancel()
 			return wrapped(1213)
@@ -74,7 +74,7 @@ func TestRetryLeaseDeadlock(t *testing.T) {
 		ctx, cancel := context.WithDeadline(context.Background(), time.Now().Add(-time.Second))
 		defer cancel()
 		attempts := 0
-		err := retryLeaseDeadlock(ctx, func() error {
+		err := retryDeadlock(ctx, func() error {
 			attempts++
 			return wrapped(1213)
 		})
@@ -85,10 +85,10 @@ func TestRetryLeaseDeadlock(t *testing.T) {
 	t.Run("canceled context does not mask success or other errors", func(t *testing.T) {
 		ctx, cancel := context.WithCancel(context.Background())
 		cancel()
-		if err := retryLeaseDeadlock(ctx, func() error { return nil }); err != nil {
+		if err := retryDeadlock(ctx, func() error { return nil }); err != nil {
 			t.Fatalf("err=%v, want success", err)
 		}
-		err := retryLeaseDeadlock(ctx, func() error { return wrapped(1205) })
+		err := retryDeadlock(ctx, func() error { return wrapped(1205) })
 		if errors.Is(err, context.Canceled) {
 			t.Fatalf("err=%v, a non-deadlock error must be returned unchanged", err)
 		}

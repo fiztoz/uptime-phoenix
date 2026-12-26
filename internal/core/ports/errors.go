@@ -25,6 +25,10 @@ var (
 	// them, or with somebody who is changing them right now. That takes moments, so
 	// the caller can try again.
 	ErrSettingsNotApplied = fmt.Errorf("saved settings are not applied yet: %w", ErrConflict)
+	// ErrSettingsChanged is the ErrConflict for a check result that no longer says
+	// anything about its monitor: by now the monitor is checked in another way or not at
+	// all. Nothing was stored. The monitor can be checked again at once.
+	ErrSettingsChanged = fmt.Errorf("the monitor is checked with other settings now: %w", ErrConflict)
 	// ErrStaleLocalState means another check committed after retry evaluation.
 	// No part of the rejected check has been persisted.
 	ErrStaleLocalState = errors.New("local regional state changed")

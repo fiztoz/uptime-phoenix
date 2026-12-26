@@ -140,6 +140,9 @@ func newReviewPipeline(t *testing.T, engine string, activate bool) reviewPipelin
 	}
 	monitor.MaxRetries = 0
 	monitor.ResendInterval = 1
+	if _, err := f.db.ExecContext(ctx, "UPDATE monitors SET max_retries = 0, resend_interval = 1 WHERE id = ?", id); err != nil {
+		t.Fatal(err)
+	}
 	active := activationRepo(f, f.db)
 	if activate {
 		hub := "11111111-2222-4333-8444-555555555555"
@@ -171,7 +174,7 @@ func newReviewPipeline(t *testing.T, engine string, activate bool) reviewPipelin
 	heartbeats := services.NewHeartbeatService(repos.HeartbeatRepo, eventbus.NewMemoryBus())
 	heartbeats.SetRegionalRecorder(f.assignments, f.localHeartbeat)
 	if activate {
-		heartbeats.SetActivationRepo(active)
+		heartbeats.SetCheckSettings(checkSettings(t, f.db))
 		heartbeats.SetMonitorNotificationRepo(repos.MonitorNotificationRepo)
 	}
 	heartbeats.SetDispatcher(dispatcher)
@@ -186,6 +189,15 @@ func newReviewPipeline(t *testing.T, engine string, activate bool) reviewPipelin
 	consumer.SetMaintenanceChecker(reviewMaintenance{})
 	consumer.RegisterSender(sender)
 	return reviewPipeline{f, repos, monitor, heartbeats, consumer, outbox, sender, active}
+}
+
+func checkSettings(t *testing.T, db *bun.DB) *repository.ProbeActivationStore {
+	t.Helper()
+	protector, err := auth.NewProbeConfigProtector(bytes.Repeat([]byte{37}, 32))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return repository.NewProbeActivationStore(db, probe.LocalConfigEncoder{}, protector)
 }
 
 // useProductionAuthority adds the key and the final check that production uses.
@@ -366,6 +378,7 @@ func testLocalDeliveryExisting045Upgrade(t *testing.T, engine string) {
 	if err := runEngineMigration(t, p.f.db, engine, "059_probe_watchdog_source", "up"); err != nil {
 		t.Fatal(err)
 	}
+	indexDeliveryQueue(t, p.f.db, engine)
 }
 
 func testLocalDeliveryDelayedSummaryKeepsDurableRetry(t *testing.T, engine string) {
@@ -612,7 +625,7 @@ func testLocalDeliveryInheritedAndDisabledChannels(t *testing.T, engine string) 
 
 	// Configure pipeline with active activation repo and outbox delivery.
 	actRepo := activationRepo(p.f, p.f.db)
-	p.heartbeats.SetActivationRepo(actRepo)
+	p.heartbeats.SetCheckSettings(checkSettings(t, p.f.db))
 	p.heartbeats.SetMonitorNotificationRepo(p.repos.MonitorNotificationRepo)
 	p.consumer.SetActivationRepository(actRepo)
 

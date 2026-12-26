@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"math"
+	"slices"
 	"time"
 
 	"github.com/fiztoz/uptime-phoenix/internal/core/domain"
@@ -42,9 +43,9 @@ func NewProbeWatchdogSource(repo ports.ProbeWatchdogRepository, peer string) (*P
 	return &ProbeWatchdogSource{repo: repo, peer: peer}, nil
 }
 
-// Step commits progress, lifecycle and delivery intents together. A graph must be
-// durably applied before reaching this method; the repository rechecks its revision
-// and current ownership. Only successful commits change the process-local timer.
+// Step commits progress, lifecycle and delivery intents together. The graph must be
+// stored before it reaches this method; the repository rechecks that it is current and
+// who owns the source. Only successful commits change the process-local timer.
 func (s *ProbeWatchdogSource) Step(ctx context.Context, authority domain.ProbeWatchdogAuthority, config *domain.EdgeResolvedConfig, input ProbeWatchdogInput) (domain.ProbeWatchdogState, error) {
 	if s == nil || s.repo == nil || config == nil || config.Metadata.Revision <= 0 ||
 		config.Metadata.ProbeID != authority.ProbeID || config.Metadata.HubID != authority.HubID ||
@@ -134,6 +135,7 @@ func (s *ProbeWatchdogSource) propose(probeID string, before domain.ProbeWatchdo
 		return record, nil, err
 	}
 	incident, enqueue := before.Incident, false
+	var channels []int64 // Who gets the alert, if it is not for all channels.
 	switch evaluation.Action {
 	case domain.ProbeWatchdogOpen:
 		id, err := newUUIDv4()
@@ -151,8 +153,14 @@ func (s *ProbeWatchdogSource) propose(probeID string, before domain.ProbeWatchdo
 		}
 		record.Incident, enqueue = incident, true
 	default:
-		if evaluation.Status == domain.ProbeWatchdogLost && incident != nil && incident.Status == domain.AlertStatusFiring && config.Watchdog.ResendInterval > 0 {
-			enqueue = before.LastEnqueuedAt == nil || at.Sub(*before.LastEnqueuedAt) >= time.Duration(config.Watchdog.ResendInterval)*time.Minute
+		if evaluation.Status == domain.ProbeWatchdogLost && incident != nil && incident.Status == domain.AlertStatusFiring {
+			// The alert stays due until somebody was told. There may have been no active
+			// channel, or all alerts were dropped and by now it is for other channels.
+			last, resend := before.LastEnqueuedAt, time.Duration(config.Watchdog.ResendInterval)*time.Minute
+			enqueue = last == nil || last.Before(incident.StartedAt) || before.NobodyTold || resend > 0 && at.Sub(*last) >= resend
+			if !enqueue && len(before.DroppedChannels) > 0 {
+				enqueue, channels = true, before.DroppedChannels
+			}
 		}
 	}
 	if enqueue {
@@ -161,7 +169,7 @@ func (s *ProbeWatchdogSource) propose(probeID string, before domain.ProbeWatchdo
 			if !ok || channel.Notification == nil || channel.Notification.ID != id || channel.Version != record.ConfigRevision {
 				return record, nil, domain.ErrValidation
 			}
-			if !channel.Notification.Active {
+			if !channel.Notification.Active || channels != nil && !slices.Contains(channels, id) {
 				continue
 			}
 			deliveryID, err := newUUIDv4()

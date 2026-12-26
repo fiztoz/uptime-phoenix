@@ -379,7 +379,7 @@ func (r *MonitorRepo) ClaimBatch(ctx context.Context, workerID string, batchSize
 	// A 1213 victim is rolled back whole, so every attempt starts from scratch:
 	// it drops the aborted attempt's candidates, re-samples the admission
 	// window, and takes the row locks and the authoritative clock again (#256).
-	err := retryLeaseDeadlock(ctx, func() error {
+	err := retryDeadlock(ctx, func() error {
 		models = nil
 		// Admission window only — which rows are claim candidates. The
 		// authoritative expiry verdict happens under the row locks below.
@@ -440,7 +440,7 @@ func (r *MonitorRepo) RefreshLease(ctx context.Context, workerID string, leaseTT
 		return 0, fmt.Errorf("refresh lease: non-positive lease TTL %v: %w", leaseTTL, domain.ErrValidation)
 	}
 	var extended int64
-	err := retryLeaseDeadlock(ctx, func() error {
+	err := retryDeadlock(ctx, func() error {
 		return r.db.RunInTx(ctx, nil, func(ctx context.Context, tx bun.Tx) error {
 			// Lock this worker's lease rows before the validity window is
 			// evaluated: a lease that expires while we wait must not be extended
@@ -473,7 +473,7 @@ func (r *MonitorRepo) RefreshLease(ctx context.Context, workerID string, leaseTT
 // ReleaseLeases releases all monitors claimed by workerID.
 func (r *MonitorRepo) ReleaseLeases(ctx context.Context, workerID string) (int64, error) {
 	var released int64
-	err := retryLeaseDeadlock(ctx, func() error {
+	err := retryDeadlock(ctx, func() error {
 		res, err := r.db.NewRaw(
 			"UPDATE monitors SET worker_id = NULL, leased_at = NULL WHERE worker_id = ?",
 			workerID,
@@ -490,8 +490,9 @@ func (r *MonitorRepo) ReleaseLeases(ctx context.Context, workerID string) (int64
 	return released, nil
 }
 
-// retryLeaseDeadlock retries a lease claim, refresh or release that InnoDB
-// chose as a deadlock victim (1213). The refresh's locking read walks
+// retryDeadlock retries a write that InnoDB chose as a deadlock victim (1213).
+// Lease claims, refreshes and releases were the first to need it, and deletes
+// need it too (see statements). The refresh's locking read walks
 // idx_monitors_lease and then the primary key; the release UPDATE walks the
 // primary key and then rewrites the idx_monitors_lease entries it moves; the
 // claim's locking read scans the same rows and then updates them. All of them
@@ -510,7 +511,7 @@ func (r *MonitorRepo) ReleaseLeases(ctx context.Context, workerID string) (int64
 // returned wrapping both the context error and the 1213, so callers that test
 // errors.Is(err, context.Canceled) see the shutdown and errors.As still finds
 // the engine error.
-func retryLeaseDeadlock(ctx context.Context, attempt func() error) error {
+func retryDeadlock(ctx context.Context, attempt func() error) error {
 	for try := 0; ; try++ {
 		err := attempt()
 		var conflict *mysql.MySQLError
@@ -518,7 +519,7 @@ func retryLeaseDeadlock(ctx context.Context, attempt func() error) error {
 			return err
 		}
 		if ctxErr := ctx.Err(); ctxErr != nil {
-			return fmt.Errorf("lease deadlock not retried: %w: %w", ctxErr, err)
+			return fmt.Errorf("deadlock not retried: %w: %w", ctxErr, err)
 		}
 		if try >= 3 {
 			return err
@@ -654,9 +655,17 @@ func statusParam(s *domain.Status) any {
 // single transaction — deleting a folder must never delete the monitors
 // filed under it, nor orphan its subgroups.
 func (r *MonitorGroupRepo) Delete(ctx context.Context, id int64) error {
-	return r.db.RunInTx(ctx, nil, func(ctx context.Context, tx bun.Tx) error {
+	return runInTx(ctx, r.db, nil, func(ctx context.Context, tx bun.Tx) error {
+		// Lock the monitors, then the subfolders and then the folder. Whoever reads all
+		// settings does it in this order. A read without a lock would also fix the snapshot
+		// of this transaction, and MariaDB would refuse to change what is saved after it.
+		for _, lock := range []string{"UPDATE monitors SET id = id WHERE group_id = ?", "UPDATE monitor_groups SET id = id WHERE parent_id = ?"} {
+			if _, err := tx.ExecContext(ctx, lock, id); err != nil {
+				return translateError(err)
+			}
+		}
 		g := new(repository.MonitorGroupModel)
-		if err := tx.NewSelect().Model(g).Where("id = ?", id).Scan(ctx); err != nil {
+		if err := tx.NewSelect().Model(g).Where("id = ?", id).For("UPDATE").Scan(ctx); err != nil {
 			return translateError(err)
 		}
 
@@ -1655,11 +1664,11 @@ func NewMonitorNotificationRepo(db *bun.DB) *MonitorNotificationRepo {
 // existing row (and its include_target; SetIncludeTarget changes that) while
 // leaving foreign-key violations loud, like GroupNotificationRepo.Attach.
 func (r *MonitorNotificationRepo) Attach(ctx context.Context, monitorID, notificationID int64, includeTarget bool) error {
-	_, err := r.db.ExecContext(ctx,
+	_, err := r.db.NewRaw(
 		`INSERT INTO monitor_notification (monitor_id, notification_id, include_target) VALUES (?, ?, ?)
 		 ON DUPLICATE KEY UPDATE id = id`,
 		monitorID, notificationID, includeTarget,
-	)
+	).Exec(ctx)
 	return translateError(err)
 }
 
@@ -1732,11 +1741,11 @@ func NewGroupNotificationRepo(db *bun.DB) *GroupNotificationRepo {
 // nonexistent group would silently write nothing.
 // The SQLite adapter's ON CONFLICT DO NOTHING has the same narrow scope.
 func (r *GroupNotificationRepo) Attach(ctx context.Context, groupID, notificationID int64) error {
-	_, err := r.db.ExecContext(ctx,
+	_, err := r.db.NewRaw(
 		`INSERT INTO group_notifications (group_id, notification_id) VALUES (?, ?)
 		 ON DUPLICATE KEY UPDATE id = id`,
 		groupID, notificationID,
-	)
+	).Exec(ctx)
 	return translateError(err)
 }
 
@@ -2231,7 +2240,7 @@ func NewMonitorTagRepo(db *bun.DB) *MonitorTagRepo { return &MonitorTagRepo{db: 
 
 func (r *MonitorTagRepo) Assign(ctx context.Context, monitorID, tagID int64, value string) error {
 	m := &repository.MonitorTagModel{MonitorID: monitorID, TagID: tagID, Value: value}
-	_, err := r.db.NewInsert().Model(m).Exec(ctx)
+	_, err := r.db.NewInsert().Model(m).Returning("NULL").Exec(ctx)
 	return translateError(err)
 }
 
@@ -2397,7 +2406,7 @@ func NewMaintenanceWindowMonitorRepo(db *bun.DB) *MaintenanceWindowMonitorRepo {
 
 func (r *MaintenanceWindowMonitorRepo) Assign(ctx context.Context, maintenanceID, monitorID int64) error {
 	m := &repository.MaintenanceWindowMonitorModel{MaintenanceWindowID: maintenanceID, MonitorID: monitorID}
-	_, err := r.db.NewInsert().Model(m).Exec(ctx)
+	_, err := r.db.NewInsert().Model(m).Returning("NULL").Exec(ctx)
 	return translateError(err)
 }
 

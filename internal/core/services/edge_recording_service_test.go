@@ -173,6 +173,23 @@ func TestEdgeRecordingMaintenanceAndAuthority(t *testing.T) {
 	}
 }
 
+// A check that was skipped for a maintenance window says nothing about the monitor.
+func TestEdgeRecordingSkippedCheckNeedsItsWindow(t *testing.T) {
+	f, c, a := edgeServiceFixture()
+	svc := NewEdgeRecordingService(f, f, nil)
+	at := time.Now().UTC()
+	skipped := ports.CheckResult{Status: domain.StatusMaintenance}
+	if _, err := svc.Record(t.Context(), c, a, skipped, at); !errors.Is(err, ports.ErrConflict) || len(f.records) != 0 {
+		t.Fatalf("stored a check that never ran: %+v, error %v", f.records, err)
+	}
+	a.MaintenanceIDs = []int64{9}
+	c.Maintenance[9] = &domain.MaintenanceWindow{ID: 9, Active: true, Strategy: "single", StartDate: at.Add(-time.Minute), EndDate: at.Add(time.Minute)}
+	o, err := svc.Record(t.Context(), c, a, skipped, at)
+	if err != nil || o.Status != domain.StatusMaintenance || len(f.records) != 1 {
+		t.Fatalf("skipped check: %+v, error %v", o, err)
+	}
+}
+
 func TestEdgeRecordingEnqueuesUnsentInitialDownAfterHoldRelease(t *testing.T) {
 	f, c, a := edgeServiceFixture()
 	a.Monitor.MaxRetries = 0

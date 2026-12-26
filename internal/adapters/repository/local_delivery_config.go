@@ -4,8 +4,6 @@ import (
 	"context"
 	"crypto/sha256"
 	"errors"
-	"fmt"
-	"sync"
 
 	"github.com/uptrace/bun"
 
@@ -39,7 +37,7 @@ func (r *ProbeActivationStore) ReadAppliedLocalDelivery(ctx context.Context, not
 		if ctx.Err() != nil {
 			return nil, ctx.Err()
 		}
-		if lostToWriter(err) {
+		if LostToWriter(err) {
 			return nil, ports.ErrSettingsNotApplied
 		}
 		if errors.Is(err, ports.ErrConflict) || errors.Is(err, ports.ErrNotFound) {
@@ -50,25 +48,14 @@ func (r *ProbeActivationStore) ReadAppliedLocalDelivery(ctx context.Context, not
 	return result, nil
 }
 
-// maxLocalChannelDigests bounds the memory of localChannelVersions to a few megabytes.
+// maxLocalChannelDigests bounds the memory for channel digests to a few megabytes.
 // With 100 active channels it holds 1,000 revisions, far more than the saves that an
 // alert waits through.
 const maxLocalChannelDigests = 100_000
 
-// localChannelVersions remembers what each applied revision says about the channels. An
-// applied revision never changes, so it is authenticated and opened only once. Otherwise
-// every alert that was queued before some saves would open all revisions since then, and
-// all settings stay locked meanwhile.
+// localChannelVersions compares the channels in applied revisions by their digests.
 type localChannelVersions struct {
-	mu      sync.Mutex
-	opened  map[localConfigVersion]map[int64][sha256.Size]byte
-	digests int
-}
-
-// localConfigVersion names an authenticated document. Its hub is always the current one.
-type localConfigVersion struct {
-	revision int64
-	sha256   string
+	localRevisions[[sha256.Size]byte]
 }
 
 // unchangedTx requires an applied origin and compares every applied revision through
@@ -118,7 +105,7 @@ func (v *localChannelVersions) unchangedTx(ctx context.Context, tx bun.Tx, encod
 		if receipt.HubID != current.Target.HubID || *receipt.SnapshotHubID != receipt.HubID || *receipt.SnapshotSHA256 != receipt.SHA256 {
 			return false, ports.ErrConflict
 		}
-		channels, err := v.openTx(ctx, tx, reader, protector, localConfigVersion{receipt.Revision, receipt.SHA256})
+		channels, err := v.open(ctx, tx, protector, localConfigVersion{receipt.Revision, receipt.HubID, receipt.SHA256}, maxLocalChannelDigests, reader.LocalDeliveryChannels)
 		if err != nil {
 			return false, err
 		}
@@ -131,43 +118,4 @@ func (v *localChannelVersions) unchangedTx(ctx context.Context, tx bun.Tx, encod
 		}
 	}
 	return true, nil
-}
-
-// openTx returns the digests of the active channels in one applied revision.
-func (v *localChannelVersions) openTx(ctx context.Context, tx bun.Tx, reader ports.LocalProbeConfigChannelReader, protector ports.ProbeConfigProtector, version localConfigVersion) (map[int64][sha256.Size]byte, error) {
-	v.mu.Lock()
-	channels, known := v.opened[version]
-	v.mu.Unlock()
-	if known {
-		return channels, nil
-	}
-	var snapshot probeConfigModel
-	if err := tx.NewSelect().Model(&snapshot).Where("probe_id = ? AND revision = ?", domain.LocalProbeID, version.revision).Scan(ctx); err != nil {
-		return nil, err
-	}
-	metadata := snapshot.domain().ProbeConfigMetadata
-	plain, err := protector.Open(ctx, metadata, snapshot.ProtectedPayload)
-	if err != nil {
-		return nil, domain.ErrInternal
-	}
-	defer clear(plain)
-	if fmt.Sprintf("%x", sha256.Sum256(plain)) != version.sha256 {
-		return nil, domain.ErrInternal
-	}
-	if channels, err = reader.LocalDeliveryChannels(plain, metadata.ProbeConfigTarget); err != nil {
-		return nil, domain.ErrInternal
-	}
-	v.remember(version, channels)
-	return channels, nil
-}
-
-// remember starts again with this revision when the memory is full.
-func (v *localChannelVersions) remember(version localConfigVersion, channels map[int64][sha256.Size]byte) {
-	v.mu.Lock()
-	defer v.mu.Unlock()
-	if v.opened == nil || v.digests+len(channels) >= maxLocalChannelDigests {
-		v.opened, v.digests = make(map[localConfigVersion]map[int64][sha256.Size]byte), 0
-	}
-	v.opened[version] = channels
-	v.digests += len(channels) + 1
 }

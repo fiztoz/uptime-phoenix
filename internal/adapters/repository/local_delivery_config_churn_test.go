@@ -5,9 +5,13 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
+
+	"github.com/uptrace/bun"
 
 	"github.com/fiztoz/uptime-phoenix/internal/adapters/auth"
 	"github.com/fiztoz/uptime-phoenix/internal/adapters/probe"
@@ -130,11 +134,51 @@ func TestLocalDeliverySurvivesConfigChurn(t *testing.T) {
 type countingProtector struct {
 	ports.ProbeConfigProtector
 	opened atomic.Int32
+	takes  time.Duration
 }
 
 func (p *countingProtector) Open(ctx context.Context, metadata domain.ProbeConfigMetadata, ciphertext []byte) ([]byte, error) {
 	p.opened.Add(1)
+	time.Sleep(p.takes)
 	return p.ProbeConfigProtector.Open(ctx, metadata, ciphertext)
+}
+
+// Right after a save, many results need the new revision at the same time.
+func TestNewRevisionIsOpenedOnce(t *testing.T) {
+	for _, engine := range []string{"sqlite", "mariadb"} {
+		t.Run(engine, func(t *testing.T) {
+			p := newReviewPipeline(t, engine, true)
+			real, err := auth.NewProbeConfigProtector(bytes.Repeat([]byte{37}, 32))
+			if err != nil {
+				t.Fatal(err)
+			}
+			protector := &countingProtector{ProbeConfigProtector: real, takes: 200 * time.Millisecond}
+			settings := repository.NewProbeActivationStore(p.f.db, probe.LocalConfigEncoder{}, protector)
+			var reads atomic.Int32
+			attachInPlaceQueryHook(p.f.db, &replayAssignmentLockHook{after: func(_ context.Context, e *bun.QueryEvent) {
+				if strings.Contains(e.Query, "protected_payload") {
+					reads.Add(1)
+				}
+			}})
+			var results sync.WaitGroup
+			for range 8 {
+				results.Go(func() {
+					if _, err := settings.ReadLocalCheck(t.Context(), p.monitor.ID, 1, 0); err != nil {
+						t.Error(err)
+					}
+				})
+			}
+			results.Wait()
+			if opened := protector.opened.Load(); opened != 1 {
+				t.Fatalf("8 results opened the revision %d times", opened)
+			}
+			// The document can have several megabytes, so later results must not even read it.
+			before := reads.Load()
+			if _, err := settings.ReadLocalCheck(t.Context(), p.monitor.ID, 1, 0); err != nil || before == 0 || reads.Load() != before {
+				t.Fatalf("the document was read %d times, then %d times: %v", before, reads.Load(), err)
+			}
+		})
+	}
 }
 
 // Settings are saved several times while alerts wait. Both checks before a send compare

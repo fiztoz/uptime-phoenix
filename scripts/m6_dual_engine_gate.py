@@ -228,7 +228,7 @@ REQUIRED |= {
         "PrivilegeChangeEndsAutomation", "CancelExpireAndPrune", "ConcurrentPrepare",
         "RevokeEnrollment", "ChallengeLifecycle", "ChallengeBindings",
         "ConcurrentConsume", "ApplyCreate", "ApplyRefusals",
-        "ApplyRollsBackWithoutAudit", "ConcurrentApply", "ConcurrentCancelAndApply",
+        "ApplyRollsBackWithoutAudit", "ApplyAfterDeadlock", "ConcurrentApply", "ConcurrentCancelAndApply",
         "EnrolledKeyLifecycle",
         "EnrolledKeyRefusals", "PlanLimits", "JournalMigration",
     )
@@ -314,14 +314,55 @@ REQUIRED |= {
 # commits to rows the locking scan passes raise Error 1020 unless retried.
 REQUIRED |= {"TestDeliveryClaimSnapshotConflict/mariadb"}
 
-# A hub alert about a probe's connection must outlive unrelated settings changes
-# on InnoDB, and must not outlive a change to its own channel.
+# A hub alert about a probe's connection must follow the newest settings on InnoDB,
+# also while the lost probe cannot confirm them. It must outlive unrelated changes, and
+# must not outlive a change to its own channel.
 REQUIRED |= {
-    f"TestHubWatchdogAlertAcrossConfigChange/mariadb/{case}"
+    f"TestHubWatchdogUsesNewSettingsOfALostProbe/mariadb/{case}"
     for case in (
-        "UnrelatedEdit", "RevisionNeverApplied", "PreparedOnly",
-        "ChannelEdited", "ChannelEditedAndRestored",
+        "channel_turned_on", "channel_turned_off", "other_settings_saved",
+        "channel_edited_while_the_alert_waits", "channel_edited_and_changed_back",
+        "channel_edited_but_not_prepared", "channel_edited_during_the_evaluation",
+        "channel_replaced_while_the_alert_waits", "alert_switched_off",
     )
+}
+
+# Saving settings must not lose the result of a running check on InnoDB, and must not
+# fail because of a deadlock or a newer change. The names without an engine use
+# MariaDB-only fixtures, because SQLite has one writer at a time.
+REQUIRED |= {
+    f"TestResultAfterASettingsChange/mariadb/{case}"
+    for case in (
+        "address_changed", "address_changed_and_changed_back", "address_changed_but_not_applied",
+        "channel_turned_off", "escalation_policy_assigned", "more_retries", "nothing_changed",
+        "other_monitor_saved", "other_monitor_saved_but_not_applied", "remote_probe_added",
+    )
+} | {
+    f"TestSettingsAreSavedAfterADeadlock/{case}"
+    for case in (
+        "monitor_added", "channel_deleted", "folder_deleted", "policy_deleted", "tag_deleted",
+        "policy_saved", "channel_linked", "maintenance_linked",
+    )
+} | {
+    "TestResultWaitsForSavedSettings/mariadb/another_probe_added",
+    "TestResultReadsItsSettingsAgain/mariadb",
+    "TestSlowChecksAreStoredWhileSettingsChange/mariadb/leases",
+    "TestMonitorIsSavedWhileItsLeaseIsRenewed",
+    "TestFolderIsDeletedWhileSomebodySaves/the_folder",
+    "TestFolderIsDeletedWhileSomebodySaves/its_monitor",
+    "TestResultsAndSettingsLockInTheSameOrder/monitor_saved",
+    "TestResultsAndSettingsLockInTheSameOrder/settings_applied",
+    "TestMonitorIsAddedWhileAResultIsStored",
+}
+
+# The hub must find due alerts without a walk through all finished ones, and the
+# cleanup must keep what tells whether somebody knows about an open outage.
+REQUIRED |= {
+    "TestDeliveriesAreFoundWithTheirIndex/mariadb",
+    "TestFinishedDeliveriesAreDeleted/mariadb",
+    "TestCleanupAfterADeadlock",
+    "TestCleanupDuringALongOutage/mariadb/told=true",
+    "TestCleanupDuringALongOutage/mariadb/told=false",
 }
 
 # The probe watchdog settings API (#120) must hold its auth, validation,

@@ -268,8 +268,9 @@ before you restore a hub from an export.
 
 Migration 060 adds saved per-probe watchdog settings. Enabled remote snapshots now
 require the negotiated `watchdog.v1` capability and explicit probe display metadata.
-Both source runtimes persist incidents and send through their own accepted channels;
-edge watchdog history replays without hub redelivery. Saving settings reports
+Both source runtimes persist incidents and send on their own: the probe with the
+settings it has applied, the hub with the ones that are saved, also while the probe is
+away. An alert stays due while none of its channels is on. Edge watchdog history replays without hub redelivery. Saving settings reports
 `watchdog_saved`; it never reports an applied receipt or a healthy connection.
 
 `phoenix-probe-admin status --probe-id UUID` includes a `watchdog` metadata object
@@ -311,9 +312,11 @@ most 64 KiB with no unknown fields and nothing after it (400, or 413 when too
 large). A stale revision answers 409 `watchdog_revision_conflict`; a disabled
 registration answers 409 `probe_disabled`. A hub that has not wired the
 endpoint answers 501 `watchdog_unavailable`; `PROBES_ENABLED=false` answers 503
-`probes_disabled`. A 200 means the settings are saved, not applied: the probe
-config pipeline prepares a new revision from them, and the probe detail
-watchdog diagnostics report when the probe applies it.
+`probes_disabled`. A 200 means the settings are saved, not applied. The hub prepares
+a new revision from them and uses it for its own alert within about half a minute, also
+while the probe is away. A connected probe applies it soon after. In the diagnostics of
+`GET /api/probes/:probe_id`, `watchdog.config_revision` is the revision that the hub uses,
+and `config.applied.revision` is the one that the probe has confirmed.
 
 Channel deletion removes its saved reference and changes the next complete
 snapshot without requiring a settings edit. Disabled channels and watchdog-only

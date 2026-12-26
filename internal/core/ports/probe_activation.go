@@ -42,6 +42,17 @@ type LocalAppliedConfigReader interface {
 	ReadAppliedLocal(ctx context.Context) (*domain.LocalProbeConfigDefinition, error)
 }
 
+// LocalCheckSettingsReader reads the settings under which a check result can be stored. It
+// opens the active revision itself, so it also answers between saving settings and
+// applying them. The transaction that stores the result must still require that revision.
+type LocalCheckSettingsReader interface {
+	// ReadLocalCheck returns what the active revision says about a monitor. revision is the
+	// one that the check used; ErrSettingsChanged means that its result is not valid
+	// anymore. A caller without a check, such as a received push, passes 0. Then
+	// ErrSettingsNotApplied means that the active revision does not have the monitor yet.
+	ReadLocalCheck(ctx context.Context, monitorID, generation, revision int64) (*domain.LocalCheckSettings, error)
+}
+
 // LocalDeliveryConfigReader captures the current authenticated graph if the
 // queued channel and its template still match the exact previously applied
 // revision. A nil definition means the channel is no longer eligible. Source

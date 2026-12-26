@@ -75,25 +75,21 @@ func (d *EdgeConfigDecoder) DecodeEdge(ctx context.Context, document []byte, tar
 	if s.Probe != nil {
 		out.Probe = domain.ProbeDisplay{Name: s.Probe.Name, Location: s.Probe.Location}
 	}
-	proxies := make(map[string]*domain.Proxy)
-	for _, p := range s.ProxyBindings {
-		proxies[p.BindingKey] = &domain.Proxy{Protocol: p.Protocol, Host: p.Host, Port: int(p.Port), Auth: p.Auth, Username: p.Username, Password: p.Password, Active: p.Active}
-	}
+	proxies := resolvedConfigProxies(s.ProxyBindings)
 	for _, a := range s.Assignments {
-		config, err := configExtensionObject(a.Monitor.Config)
+		monitor, err := resolvedConfigMonitor(a)
 		if err != nil {
-			return nil, domain.ErrValidation
+			return nil, err
 		}
 		if a.Monitor.Type == "docker" && !d.referenceOnly {
 			endpoint, err := d.resources.resolve(a.ResourceBindings[0])
 			if err != nil {
 				return nil, err
 			}
-			config["docker_daemon"] = endpoint
+			monitor.Config["docker_daemon"] = endpoint
 		}
-		m := a.Monitor
-		resolved := domain.EdgeResolvedAssignment{Monitor: &domain.Monitor{ID: a.MonitorID, Name: m.Name, Description: m.Description, Owner: m.Owner, Type: m.Type, Active: a.Active, Interval: int(m.Interval), RetryInterval: int(m.RetryInterval), MaxRetries: int(m.MaxRetries), Timeout: m.Timeout, Config: config, AcceptedStatusCodes: slices.Clone(m.AcceptedStatusCodes), UpsideDown: m.UpsideDown, ResendInterval: int(m.ResendInterval), TLSIgnore: m.TLSIgnore, CertExpiryNotify: m.CertExpiryNotify}, Generation: int64(a.Generation), AssignmentRevision: int64(a.AssignmentRevision), DesiredAlertDelivery: a.AlertDelivery, EffectiveOwner: m.EffectiveOwner, MaintenanceIDs: slices.Clone(a.MaintenanceIDs), EscalationPolicyID: a.EscalationPolicyID}
-		for _, tag := range m.Tags {
+		resolved := domain.EdgeResolvedAssignment{Monitor: monitor, Generation: int64(a.Generation), AssignmentRevision: int64(a.AssignmentRevision), DesiredAlertDelivery: a.AlertDelivery, EffectiveOwner: a.Monitor.EffectiveOwner, MaintenanceIDs: slices.Clone(a.MaintenanceIDs), EscalationPolicyID: a.EscalationPolicyID}
+		for _, tag := range a.Monitor.Tags {
 			resolved.Tags = append(resolved.Tags, domain.ProbeConfigTag{Name: tag.Name, Value: tag.Value})
 		}
 		for _, link := range a.NotificationLinks {
@@ -129,13 +125,34 @@ func (d *EdgeConfigDecoder) DecodeEdge(ctx context.Context, document []byte, tar
 		out.Maintenance[w.ID] = window
 	}
 	for _, p := range s.EscalationPolicies {
-		policy := &domain.EscalationPolicy{ID: p.ID, Enabled: p.Enabled}
-		for _, step := range p.Steps {
-			policy.Steps = append(policy.Steps, domain.EscalationStep{PolicyID: p.ID, StepOrder: int(step.Step), WaitMinutes: int(step.DelaySeconds) / 60, NotificationIDs: slices.Clone(step.NotificationIDs)})
-		}
-		out.Policies[p.ID] = policy
+		out.Policies[p.ID] = resolvedConfigPolicy(p)
 	}
 	return out, ctx.Err()
+}
+
+func resolvedConfigMonitor(a ConfigAssignment) (*domain.Monitor, error) {
+	config, err := configExtensionObject(a.Monitor.Config)
+	if err != nil {
+		return nil, domain.ErrValidation
+	}
+	m := a.Monitor
+	return &domain.Monitor{ID: a.MonitorID, Name: m.Name, Description: m.Description, Owner: m.Owner, Type: m.Type, Active: a.Active, Interval: int(m.Interval), RetryInterval: int(m.RetryInterval), MaxRetries: int(m.MaxRetries), Timeout: m.Timeout, Config: config, AcceptedStatusCodes: slices.Clone(m.AcceptedStatusCodes), UpsideDown: m.UpsideDown, ResendInterval: int(m.ResendInterval), TLSIgnore: m.TLSIgnore, CertExpiryNotify: m.CertExpiryNotify}, nil
+}
+
+func resolvedConfigProxies(bindings []ConfigProxy) map[string]*domain.Proxy {
+	proxies := make(map[string]*domain.Proxy, len(bindings))
+	for _, p := range bindings {
+		proxies[p.BindingKey] = &domain.Proxy{Protocol: p.Protocol, Host: p.Host, Port: int(p.Port), Auth: p.Auth, Username: p.Username, Password: p.Password, Active: p.Active}
+	}
+	return proxies
+}
+
+func resolvedConfigPolicy(p ConfigEscalation) *domain.EscalationPolicy {
+	policy := &domain.EscalationPolicy{ID: p.ID, Enabled: p.Enabled}
+	for _, step := range p.Steps {
+		policy.Steps = append(policy.Steps, domain.EscalationStep{PolicyID: p.ID, StepOrder: int(step.Step), WaitMinutes: int(step.DelaySeconds) / 60, NotificationIDs: slices.Clone(step.NotificationIDs)})
+	}
+	return policy
 }
 
 func validateEdgeRuntimeSnapshot(s ConfigSnapshot) error {

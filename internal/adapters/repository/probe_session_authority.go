@@ -24,24 +24,28 @@ func (s *ProbeReplayStore) lockReplaySession(ctx context.Context, tx bun.Tx, ses
 	return lockProbeSession(ctx, tx, session, s.protector.KeyHash(session.HubID))
 }
 
-// Overall dirty buckets reference the local registration, so marking one
-// takes that row's shared lock through the FK check. Requested there, after
-// the installation, assignment and history locks, it inverts the order of
-// monitor create, local configuration activation and every other writer that
-// locks the local registration first, and InnoDB kills one side with 1213.
-// Take it up front instead, in probe-id order after this remote probe's row
-// (canonical UUIDs sort before "local"), as assignment replacement does.
+// lockReplayRegistrations takes this remote probe's row before the local one, in probe-id
+// order (canonical UUIDs sort before "local"), as assignment replacement does.
 func lockReplayRegistrations(ctx context.Context, tx bun.Tx, probeID string) error {
 	if tx.Dialect().Name() == dialect.MySQL {
 		if _, err := tx.ExecContext(ctx, "UPDATE probes SET id = id WHERE id = ?", probeID); err != nil {
 			return err
 		}
-		var local string
-		if err := tx.NewRaw("SELECT id FROM probes WHERE id = ? LOCK IN SHARE MODE", domain.LocalProbeID).Scan(ctx, &local); err != nil {
-			return err
-		}
 	}
-	return nil
+	return lockLocalRegistration(ctx, tx)
+}
+
+// lockLocalRegistration takes the shared lock on the local registration that storing a
+// result needs anyway: observations, states and dirty buckets refer to that row, so their
+// foreign key checks lock it. Requested there, after the assignment and history locks, it
+// inverts the order of monitor create, local configuration activation and every other
+// writer that locks the registration first, and InnoDB ends one side with 1213.
+func lockLocalRegistration(ctx context.Context, tx bun.Tx) error {
+	if tx.Dialect().Name() != dialect.MySQL {
+		return nil
+	}
+	var id string
+	return tx.NewRaw("SELECT id FROM probes WHERE id = ? LOCK IN SHARE MODE", domain.LocalProbeID).Scan(ctx, &id)
 }
 
 // lockProbeSession is shared by replay and command writes; callers retain these

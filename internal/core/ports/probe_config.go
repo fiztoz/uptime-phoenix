@@ -55,6 +55,12 @@ type LocalProbeConfigChannelReader interface {
 	LocalDeliveryChannels(document []byte, target domain.ProbeConfigTarget) (map[int64][sha256.Size]byte, error)
 }
 
+// LocalProbeConfigCheckReader returns what a stored definition says about each monitor that
+// it turns on. The rules for the document are those of LocalProbeConfigChannelReader.
+type LocalProbeConfigCheckReader interface {
+	LocalChecks(document []byte, target domain.ProbeConfigTarget) (map[int64]domain.LocalCheckSettings, error)
+}
+
 // LocalProbeConfigValidator checks complete local snapshots against installed
 // extension validators without checks, sends, persistence or activation. It must
 // validate disabled dependencies too and never include confidential data in errors.

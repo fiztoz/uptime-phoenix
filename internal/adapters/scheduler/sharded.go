@@ -324,7 +324,7 @@ func (s *ShardedScheduler) runCheck(ctx context.Context, check scheduledCheck) {
 				ConfigRevision:       check.ConfigRevision,
 				AssignmentGeneration: check.Generation,
 				LeaseFence:           check.LeaseFence,
-			}); err != nil {
+			}); err != nil && !s.cadence.settingsChanged(m.ID, &s.lastCheck, err) {
 				s.logger.Warn("scheduler: record maintenance heartbeat failed", "monitor_id", m.ID, "error", err)
 			}
 			return
@@ -345,7 +345,7 @@ func (s *ShardedScheduler) runCheck(ctx context.Context, check scheduledCheck) {
 		result.ConfigRevision = check.ConfigRevision
 		result.AssignmentGeneration = check.Generation
 		result.LeaseFence = check.LeaseFence
-		if err := s.heartbeatSvc.Record(heartbeatRecordContext(), m, result); err != nil {
+		if err := s.heartbeatSvc.Record(heartbeatRecordContext(), m, result); err != nil && !s.cadence.settingsChanged(m.ID, &s.lastCheck, err) {
 			s.logger.Error("scheduler: failed to record push deadline heartbeat", "monitor_id", m.ID, "error", err)
 		}
 		return
@@ -391,6 +391,9 @@ func (s *ShardedScheduler) runCheck(ctx context.Context, check scheduledCheck) {
 	}
 
 	status, recordErr := s.heartbeatSvc.RecordCheck(heartbeatRecordContext(), m, result)
+	if s.cadence.settingsChanged(m.ID, &s.lastCheck, recordErr) {
+		return
+	}
 	if recordErr != nil {
 		s.logger.Error("sharded scheduler: failed to record heartbeat",
 			"monitor_id", m.ID, "error", recordErr,

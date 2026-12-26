@@ -230,7 +230,7 @@ func (s *LocalScheduler) runCheck(ctx context.Context, check scheduledCheck) {
 				Message:              "maintenance window active",
 				ConfigRevision:       check.ConfigRevision,
 				AssignmentGeneration: check.Generation,
-			}); err != nil {
+			}); err != nil && !s.cadence.settingsChanged(m.ID, &s.lastCheck, err) {
 				s.logger.Warn("scheduler: record maintenance heartbeat failed", "monitor_id", m.ID, "error", err)
 			}
 			return
@@ -250,7 +250,7 @@ func (s *LocalScheduler) runCheck(ctx context.Context, check scheduledCheck) {
 		}
 		result.ConfigRevision = check.ConfigRevision
 		result.AssignmentGeneration = check.Generation
-		if err := s.heartbeatSvc.Record(heartbeatRecordContext(), m, result); err != nil {
+		if err := s.heartbeatSvc.Record(heartbeatRecordContext(), m, result); err != nil && !s.cadence.settingsChanged(m.ID, &s.lastCheck, err) {
 			s.logger.Error("scheduler: failed to record push deadline heartbeat", "monitor_id", m.ID, "error", err)
 		}
 		return
@@ -304,6 +304,9 @@ func (s *LocalScheduler) runCheck(ctx context.Context, check scheduledCheck) {
 
 	// Record the heartbeat on a fresh context — never reuse the check timeout context.
 	status, recordErr := s.heartbeatSvc.RecordCheck(heartbeatRecordContext(), m, result)
+	if s.cadence.settingsChanged(m.ID, &s.lastCheck, recordErr) {
+		return
+	}
 	if recordErr != nil {
 		s.logger.Error("scheduler: failed to record heartbeat",
 			"monitor_id", m.ID,

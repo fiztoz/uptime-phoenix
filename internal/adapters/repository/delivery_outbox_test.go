@@ -329,16 +329,24 @@ func testOutboxClaimNext(t *testing.T, f probeRegistryFixture) {
 	oldest(due(3), 1)
 	claim(due(3).Add(time.Microsecond), 0)
 	claim(due(3), 3)
+	oldest(due(3).Add(time.Minute), 1) // Another one is newer, and its lease has ended.
 	claim(due(2), 0, 2)
-	claim(due(1), 2, 1, 3)
+	second := claim(due(1), 2, 1, 3)
 	oldest(due(3), 1)
 	first := claim(due(1), 1)
 	oldest(due(3), 0)
 	oldest(due(3).Add(time.Minute), 1) // Their leases have ended.
-	if err := outbox(f).FinishDelivery(t.Context(), receipt(first), domain.DeliveryResult{Status: domain.DeliveryStatusSent, At: due(4)}); err != nil {
-		t.Fatal(err)
+	finish := func(work domain.QueuedDelivery, result domain.DeliveryResult) {
+		t.Helper()
+		if err := outbox(f).FinishDelivery(t.Context(), receipt(work), result); err != nil {
+			t.Fatal(err)
+		}
 	}
+	finish(first, domain.DeliveryResult{Status: domain.DeliveryStatusSent, At: due(4)})
 	oldest(due(3).Add(time.Minute), 2)
+	finish(second, domain.DeliveryResult{Status: domain.DeliveryStatusRetrying, ErrorCode: "provider_unavailable", At: due(4), RetryAt: due(5)})
+	oldest(due(4), 0)
+	oldest(due(5), 5) // It is due again at that time.
 }
 
 // Two channels can get the alert of one incident at the same time while somebody
@@ -588,6 +596,7 @@ func testOutboxSnapshotMigration(t *testing.T, f probeRegistryFixture) {
 			t.Fatal(err)
 		}
 	}
+	indexDeliveryQueue(t, f.db, f.engine)
 	c := queuedLocalCommit(id)
 	hb, err := f.localHeartbeat.CommitLocalHeartbeat(ctx, c)
 	if err != nil {
@@ -657,6 +666,7 @@ func testOutboxSnapshotMigration(t *testing.T, f probeRegistryFixture) {
 	if err := runEngineMigration(t, f.db, f.engine, "059_probe_watchdog_source", "up"); err != nil {
 		t.Fatal(err)
 	}
+	indexDeliveryQueue(t, f.db, f.engine)
 }
 
 func testOutboxValidation(t *testing.T, f probeRegistryFixture) {

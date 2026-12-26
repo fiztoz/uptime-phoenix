@@ -288,7 +288,7 @@ func testLocalHeartbeatGuards(t *testing.T, f probeRegistryFixture) {
 	if _, err := f.assignments.Replace(ctx, id, 2, []string{"local"}, domain.HealthPolicyAnyDown); err != nil {
 		t.Fatal(err)
 	}
-	if hb, err := f.localHeartbeat.CommitLocalHeartbeat(ctx, localCommit(id, second.SourceSeq)); !errors.Is(err, ports.ErrConflict) || hb != nil {
+	if hb, err := f.localHeartbeat.CommitLocalHeartbeat(ctx, localCommit(id, second.SourceSeq)); !errors.Is(err, ports.ErrSettingsChanged) || hb != nil {
 		t.Fatalf("old assignment generation committed: %+v %v", hb, err)
 	}
 	if localSequence(t, f) != 2 {

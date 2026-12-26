@@ -320,6 +320,16 @@ func commitLifecycleAndDeliveriesTx(ctx context.Context, tx bun.Tx, obs domain.R
 					commit.Alert.FiredAt = newAlert.FiredAt
 				}
 				if commit.Escalation != nil {
+					// The active revision can still have a policy that was just deleted.
+					exists, err := escalationPolicyExistsTx(ctx, tx, commit.Escalation.PolicyID)
+					if err != nil {
+						return err
+					}
+					if !exists {
+						commit.Escalation = nil
+					}
+				}
+				if commit.Escalation != nil {
 					esc := &AlertEscalationModel{
 						AlertID:   newAlert.ID,
 						MonitorID: obs.MonitorID,
@@ -458,11 +468,9 @@ func droppedDeliveriesTx(ctx context.Context, tx bun.Tx, obs domain.RegionalObse
 	if incident == nil || len(intents) == 0 || obs.ObservedAt.Before(incident.StartedAt) {
 		return nil, nil
 	}
-	// No alert is available before its outage started. That bound lets SQLite,
-	// which has no index on source_alert_id, use the index for due work.
 	var channels []int64
 	if err := tx.NewSelect().TableExpr("probe_delivery_intents").Column("notification_id").
-		Where("probe_id = ? AND available_at >= ? AND source_alert_id = ?", obs.ProbeID, outboxTime(incident.StartedAt), incident.SourceAlertID).
+		Where("probe_id = ? AND source_alert_id = ?", obs.ProbeID, incident.SourceAlertID).
 		Group("notification_id").Having("SUM(CASE WHEN status <> ? THEN 1 ELSE 0 END) = 0", domain.DeliveryStatusSuperseded).
 		Scan(ctx, &channels); err != nil {
 		return nil, fmt.Errorf("read dropped deliveries: %w", err)
@@ -513,7 +521,8 @@ func (r *RegionalCommitStore) ClaimNextDelivery(ctx context.Context, probeID str
 	return &claimed[0], nil
 }
 
-// OldestDueDelivery takes no locks, because it passes all finished intents on its way.
+// OldestDueDelivery asks for each status on its own. Only then the index leads past all
+// finished intents.
 func (r *RegionalCommitStore) OldestDueDelivery(ctx context.Context, probeID string, at time.Time) (time.Time, error) {
 	if err := validateOutboxProbe(probeID); err != nil {
 		return time.Time{}, err
@@ -522,14 +531,66 @@ func (r *RegionalCommitStore) OldestDueDelivery(ctx context.Context, probeID str
 	if err != nil {
 		return time.Time{}, fmt.Errorf("oldest due delivery: %w", err)
 	}
-	var rows []deliveryIntentModel
-	if err := dueDeliveries(r.db.NewSelect().Model(&rows).Column("available_at"), probeID, outboxTime(at), dbNow).Limit(1).Scan(ctx); err != nil {
-		return time.Time{}, fmt.Errorf("oldest due delivery: %w", err)
+	var oldest time.Time
+	for _, status := range []string{domain.DeliveryStatusPending, domain.DeliveryStatusRetrying, domain.DeliveryStatusLeased} {
+		var rows []deliveryIntentModel
+		if err := dueDeliveries(r.db.NewSelect().Model(&rows).Column("available_at"), probeID, outboxTime(at), dbNow).
+			Where("intent.status = ?", status).ForceIndex("idx_probe_delivery_status").Limit(1).Scan(ctx); err != nil {
+			return time.Time{}, fmt.Errorf("oldest due delivery: %w", err)
+		}
+		if len(rows) > 0 && (oldest.IsZero() || rows[0].AvailableAt.Before(oldest)) {
+			oldest = rows[0].AvailableAt.UTC()
+		}
 	}
-	if len(rows) == 0 {
-		return time.Time{}, nil
+	return oldest, nil
+}
+
+const finishedDeliveryBatch = 1000
+
+// DeleteFinishedDeliveries deletes the intents that were due before the given time and are
+// sent, failed or dropped, and returns how many. During an outage every channel keeps its
+// newest alert with each of these results, because they tell whether somebody knows about
+// the outage. The outcomes stay in the delivery history. Every replica may run this.
+func (r *RegionalCommitStore) DeleteFinishedDeliveries(ctx context.Context, before time.Time) (int, error) {
+	before = outboxTime(before)
+	var probes []string
+	if err := r.db.NewSelect().Table("probes").Column("id").Scan(ctx, &probes); err != nil {
+		return 0, fmt.Errorf("delete finished deliveries: %w", err)
 	}
-	return rows[0].AvailableAt.UTC(), nil
+	deleted := 0
+	for _, probeID := range probes {
+		for _, status := range []string{domain.DeliveryStatusSent, domain.DeliveryStatusFailed, domain.DeliveryStatusSuperseded} {
+			for more := true; more; {
+				var ids []string
+				// Without a join, MariaDB has to follow the index. Otherwise it may sort everything
+				// that is left again for every batch.
+				if err := r.db.NewSelect().TableExpr("probe_delivery_intents AS intent").Column("intent.delivery_id").ForceIndex("idx_probe_delivery_status").
+					Where("intent.probe_id = ? AND intent.status = ? AND intent.available_at < ?", probeID, status, before).
+					Where(`EXISTS (SELECT 1 FROM probe_incidents AS inc
+ WHERE inc.source_alert_id = intent.source_alert_id AND inc.status = ? AND inc.resolved_at < ?)
+ OR EXISTS (SELECT 1 FROM probe_delivery_intents AS newer
+ WHERE newer.source_alert_id = intent.source_alert_id AND newer.notification_id = intent.notification_id
+ AND newer.status = intent.status AND newer.check_status = intent.check_status AND newer.available_at > intent.available_at)`, domain.AlertStatusResolved, before).
+					OrderExpr("intent.available_at ASC").Limit(finishedDeliveryBatch).Scan(ctx, &ids); err != nil {
+					return deleted, fmt.Errorf("select finished deliveries: %w", err)
+				}
+				if more = len(ids) == finishedDeliveryBatch; len(ids) == 0 {
+					continue
+				}
+				// Finished intents never change, so nothing can happen to them in between.
+				result, err := r.db.NewDelete().Table("probe_delivery_intents").Where("delivery_id IN (?)", bun.List(ids)).Exec(ctx)
+				if err != nil {
+					return deleted, fmt.Errorf("delete finished deliveries: %w", err)
+				}
+				n, err := result.RowsAffected()
+				deleted += int(n)
+				if err != nil {
+					return deleted, fmt.Errorf("delete finished deliveries: %w", err)
+				}
+			}
+		}
+	}
+	return deleted, nil
 }
 
 func (r *RegionalCommitStore) claimDeliveries(ctx context.Context, probeID string, at, since time.Time, lease time.Duration, limit int, busy []int64) ([]domain.QueuedDelivery, error) {
@@ -588,7 +649,9 @@ func claimDeliveriesTx(ctx context.Context, tx bun.Tx, probeID string, at, until
 		q = q.Where("intent.notification_id NOT IN (?)", bun.List(busy))
 	}
 	if tx.Dialect().Name() == dialect.MySQL {
-		q = q.For("UPDATE SKIP LOCKED")
+		// This index has the right order. With another one, MariaDB would lock all due
+		// intents to sort them, and the other claims would find nothing.
+		q = q.ForceIndex("idx_probe_delivery_due").For("UPDATE SKIP LOCKED")
 	}
 	if err := q.Scan(ctx); err != nil {
 		return err
@@ -782,6 +845,21 @@ func enqueueDeliveryIntentsTx(ctx context.Context, tx bun.Tx, obs domain.Regiona
 		}
 	}
 	return nil
+}
+
+// escalationPolicyExistsTx keeps the policy until the transaction ends. The shared lock is
+// the one that the foreign key of an escalation takes, so it does not block others who
+// read the settings.
+func escalationPolicyExistsTx(ctx context.Context, tx bun.Tx, id int64) (bool, error) {
+	query := "SELECT id FROM escalation_policies WHERE id = ?"
+	if tx.Dialect().Name() == dialect.MySQL {
+		query += " LOCK IN SHARE MODE"
+	}
+	err := tx.NewRaw(query, id).Scan(ctx, &id)
+	if errors.Is(err, sql.ErrNoRows) {
+		return false, nil
+	}
+	return err == nil, err
 }
 
 func lockSQLiteOutbox(ctx context.Context, tx bun.Tx) error {

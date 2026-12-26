@@ -5,6 +5,7 @@ import (
 	"errors"
 	"log/slog"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/fiztoz/uptime-phoenix/internal/core/domain"
@@ -171,5 +172,105 @@ func TestCheckCadenceFollowsEditedInterval(t *testing.T) {
 	edited.Interval = 60
 	if !sched.shouldRun(&edited, start.Add(3*time.Minute)) {
 		t.Fatal("the edited interval was ignored")
+	}
+}
+
+// refusingSettings refuses every check result.
+type refusingSettings struct {
+	ports.LocalHeartbeatRecorder
+	err error
+}
+
+func (refusingSettings) GetState(context.Context, int64, string) (*domain.RegionalState, error) {
+	return nil, ports.ErrNotFound
+}
+
+func (r refusingSettings) ReadLocalCheck(context.Context, int64, int64, int64) (*domain.LocalCheckSettings, error) {
+	return nil, r.err
+}
+
+type hourlyMaintenance struct {
+	ports.MaintenanceWindowMonitorRepository
+}
+
+func (hourlyMaintenance) ListByMonitor(context.Context, int64) ([]*domain.MaintenanceWindow, error) {
+	now := time.Now().UTC()
+	return []*domain.MaintenanceWindow{{Active: true, Strategy: "single", StartDate: now.Add(-time.Hour), EndDate: now.Add(time.Hour)}}, nil
+}
+
+// When a monitor gets another address during its check, the result is thrown away. The new
+// address must not wait for the rest of the interval.
+func TestMonitorIsDueAtOnceAfterItsSettingsChanged(t *testing.T) {
+	for _, tc := range []struct {
+		name, kind  string
+		maintenance *services.MaintenanceService
+	}{
+		{"check", "http", nil},
+		{"maintenance", "http", services.NewMaintenanceService(nil, hourlyMaintenance{}, nil)},
+		{"missed push", "push", nil},
+	} {
+		for _, failure := range []struct {
+			err    error
+			atOnce bool
+		}{{ports.ErrSettingsChanged, true}, {errors.New("disk I/O error"), false}} {
+			monitor := &domain.Monitor{ID: 7, Type: tc.kind, Active: true, Interval: 60, Timeout: 5}
+			settings := refusingSettings{err: failure.err}
+			heartbeats := services.NewHeartbeatService(newMockHeartbeatRepo(), newMockBus())
+			heartbeats.SetRegionalRecorder(nil, settings)
+			heartbeats.SetCheckSettings(settings)
+			lookup := func(string) (ports.Checker, bool) {
+				return &mockChecker{result: ports.CheckResult{Status: domain.StatusUp}}, true
+			}
+			logger := slog.New(slog.DiscardHandler)
+			local := NewLocalScheduler(newMockMonitorRepo(monitor), nil, lookup, heartbeats, tc.maintenance, logger)
+			sharded := NewShardedScheduler(newMockMonitorRepo(monitor), lookup, heartbeats, tc.maintenance, logger, ShardedSchedulerConfig{WorkerID: "worker-a"})
+			start := time.Now().UTC()
+			local.lastCheck.Store(monitor.ID, start)
+			sharded.lastCheck.Store(monitor.ID, start)
+			local.runCheck(t.Context(), scheduledCheck{Monitor: monitor, Generation: 1, ConfigRevision: 3})
+			sharded.runCheck(t.Context(), scheduledCheck{Monitor: monitor, Generation: 1, ConfigRevision: 3})
+			for name, due := range map[string]bool{"local": local.shouldRun(monitor, start.Add(time.Second)), "sharded": sharded.shouldRun(monitor, start.Add(time.Second))} {
+				if due != failure.atOnce {
+					t.Errorf("%s/%s after %q: due at once = %v, want %v", tc.name, name, failure.err, due, failure.atOnce)
+				}
+			}
+		}
+	}
+}
+
+// appliedSettingsFunc answers like a hub whose settings are saved and applied.
+type appliedSettingsFunc func() (*domain.LocalProbeConfigDefinition, error)
+
+func (f appliedSettingsFunc) ReadAppliedLocal(context.Context) (*domain.LocalProbeConfigDefinition, error) {
+	return f()
+}
+
+// Saves can hit every tick. Checks still start if the settings are applied before the next
+// one.
+func TestTickWaitsForSavedSettings(t *testing.T) {
+	for _, tc := range []struct {
+		applied time.Duration
+		err     error
+	}{{0, nil}, {300 * time.Millisecond, nil}, {time.Hour, ports.ErrSettingsNotApplied}} {
+		synctest.Test(t, func(t *testing.T) {
+			start, reads := time.Now(), 0
+			applied, err := readAppliedSettings(t.Context(), appliedSettingsFunc(func() (*domain.LocalProbeConfigDefinition, error) {
+				reads++
+				if time.Since(start) < tc.applied {
+					return nil, ports.ErrSettingsNotApplied
+				}
+				return &domain.LocalProbeConfigDefinition{Revision: 2}, nil
+			}))
+			if !errors.Is(err, tc.err) || (applied != nil) != (tc.err == nil) || time.Since(start) >= time.Second || reads > 6 {
+				t.Fatalf("applied after %v: %+v, error %v after %v and %d reads", tc.applied, applied, err, time.Since(start), reads)
+			}
+		})
+	}
+	failed, reads := errors.New("no database"), 0
+	if _, err := readAppliedSettings(t.Context(), appliedSettingsFunc(func() (*domain.LocalProbeConfigDefinition, error) {
+		reads++
+		return nil, failed
+	})); !errors.Is(err, failed) || reads != 1 {
+		t.Fatalf("error %v after %d reads", err, reads)
 	}
 }

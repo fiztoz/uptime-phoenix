@@ -260,7 +260,7 @@ go test -race -count=1 ./internal/core/services -run 'AcrossConfigChange|EdgeDel
 go test -race -count=1 ./internal/adapters/repository/edge -run '^TestEdge(WaitingAlert|WatchdogSendAuthorization|MetadataCleanupKeepsConfigHistory)'
 
 # Destructive repository fixtures: use ONLY an owned disposable MariaDB database.
-go test -race -count=1 ./internal/adapters/repository -run '^(TestHubWatchdogAlertAcrossConfigChange|TestProbeAlertChannelsContract)$'
+go test -race -count=1 ./internal/adapters/repository -run '^(TestHubWatchdogUsesNewSettingsOfALostProbe|TestProbeAlertChannelsContract)$'
 ```
 
 The edge cases run real snapshot decoding, encryption, activation, the SQLite outbox
@@ -325,9 +325,54 @@ also run a real hub with remote probes set up. Take down several monitors that s
 working channel and one that never answers. The working channel must get every alert
 within a few seconds of the check, also while a script adds, changes or deletes another
 monitor or links a channel several times per second. No change or deletion may fail, and
-none may wait for the last alert. Such a script shows two other limits: the hub drops a
-check result if settings are saved during the check, and on MariaDB adding a monitor can
-meet a deadlock.
+none may wait for the last alert.
+
+### Settings saved while checks run
+
+On a hub with remote probes set up, a check result must be stored although somebody saved
+settings during the check, unless the monitor is now checked in another way. The same holds
+on a remote probe. A save must not fail because the hub stores a result, sends an alert or
+applies other settings at that moment:
+
+```sh
+go test -race -count=1 ./internal/core/domain -run '^TestCheckDigest'
+go test -race -count=1 ./internal/core/services -run '^Test(LocalHeartbeat|Record|ResultsOfAMonitor|EdgeRecording)'
+go test -race -count=1 ./internal/adapters/scheduler -run '^Test(Edge|TickWaitsForSavedSettings)'
+
+# Destructive repository fixtures: use ONLY an owned disposable MariaDB database.
+: "${TEST_MARIADB_DSN:?Set an owned disposable MariaDB test database}"
+go test -race -count=1 -v ./internal/adapters/repository -run '^(TestResultAfterASettingsChange|TestResultWaitsForSavedSettings|TestResultReadsItsSettingsAgain|TestSlowChecksAreStoredWhileSettingsChange|TestNewRevisionIsOpenedOnce|TestSettingsAreSavedAfterADeadlock|TestFolderIsDeletedWhile.*|TestResultsAndSettingsLockInTheSameOrder|TestMonitorIs(Added|Saved)While.*)$'
+```
+
+The first five repository tests need both engines. The others need MariaDB, because SQLite
+has one writer at a time. When you change this path, also run a real hub on MariaDB with
+remote probes set up. Let one check take longer than the pause between two saves, and let
+several people add, change and delete monitors, channels and policies at the same time.
+Every finished check must be stored, and no save may fail. On a hub with hundreds of
+monitors, a script that saves without any pause still keeps new checks and alerts waiting:
+they need settings that are saved and applied. They have to go on a few seconds after its
+last save.
+
+### Probe connection alerts and the alert queue
+
+An alert about a lost probe must stay due while it had no channel to go to, and it must use
+the settings that are saved now, not the ones the lost probe has. The hub must not walk through
+its finished alerts, and it deletes them after 7 days, except the ones that tell whether
+somebody knows about an open outage:
+
+```sh
+go test -race -count=1 ./internal/core/services -run 'ProbeWatchdog'
+go test -race -count=1 ./internal/adapters/repository/edge -run 'EdgeWatchdog'
+go test -race -count=1 ./internal/bootstrap -run '^TestDeliveryCleanupLoop$'
+
+# Destructive repository fixtures: use ONLY an owned disposable MariaDB database.
+: "${TEST_MARIADB_DSN:?Set an owned disposable MariaDB test database}"
+go test -race -count=1 -v ./internal/adapters/repository -run '^(TestHubWatchdog.*|TestFinishedDeliveriesAreDeleted|TestCleanup.*|TestDeliveriesAreFoundWithTheirIndex|TestDeliveryQueueCleanupMigration)$'
+```
+
+The repository tests need both engines, with no skips. When you change this path, also stop
+a real probe while the channel for its connection alerts is off, and turn the channel on
+again. The alert has to arrive within a minute, although the probe is still away.
 
 ### API key last use
 
@@ -368,8 +413,8 @@ digests (every binding changes them; the request ID and state do not) and
 `RevokeEnrollment`, `ChallengeLifecycle`, `ChallengeBindings`,
 `ConcurrentConsume`, `ApplyCreate`, `ApplyRefusals`,
 `ApplyRollsBackWithoutAudit`, `ConcurrentApply`, `EnrolledKeyLifecycle`,
-`EnrolledKeyRefusals`, `PlanLimits` and `JournalMigration`; the MariaDB gate
-requires all eighteen. `PlanLimits` requires a key to stop at 10 plans waiting
+`EnrolledKeyRefusals`, `PlanLimits` and `JournalMigration`, and on MariaDB also
+`ApplyAfterDeadlock`; the MariaDB gate requires all of them. `PlanLimits` requires a key to stop at 10 plans waiting
 for approval and 60 new plans an hour, never to refuse a replay, and to count
 each key separately. The enrolled-key cases require one owner passkey challenge, answered
 on another replica, to store exactly one new key with its enrollment, a replay

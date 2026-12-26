@@ -31,7 +31,7 @@ func (r *EscalationPolicyRepo) Create(ctx context.Context, p *domain.EscalationP
 	}
 	m.UpdatedAt = now
 
-	err := r.db.RunInTx(ctx, nil, func(ctx context.Context, tx bun.Tx) error {
+	err := runInTx(ctx, r.db, nil, func(ctx context.Context, tx bun.Tx) error {
 		if _, err := tx.NewInsert().Model(m).Exec(ctx); err != nil {
 			return err
 		}
@@ -55,7 +55,7 @@ func (r *EscalationPolicyRepo) Update(ctx context.Context, p *domain.EscalationP
 	m := repository.EscalationPolicyModelFromDomain(p)
 	m.UpdatedAt = time.Now().UTC()
 
-	err := r.db.RunInTx(ctx, nil, func(ctx context.Context, tx bun.Tx) error {
+	err := runInTx(ctx, r.db, nil, func(ctx context.Context, tx bun.Tx) error {
 		res, err := tx.NewUpdate().Model(m).
 			Column("name", "description", "enabled", "updated_at").
 			WherePK().Exec(ctx)
@@ -149,11 +149,11 @@ var _ ports.EscalationAssignmentRepository = (*EscalationAssignmentRepo)(nil)
 
 // AssignMonitor points a monitor at a policy, replacing any prior assignment.
 func (r *EscalationAssignmentRepo) AssignMonitor(ctx context.Context, monitorID, policyID int64) error {
-	_, err := r.db.ExecContext(ctx,
+	_, err := r.db.NewRaw(
 		`INSERT INTO escalation_policy_monitors (monitor_id, policy_id) VALUES (?, ?)
 		 ON DUPLICATE KEY UPDATE policy_id = VALUES(policy_id)`,
 		monitorID, policyID,
-	)
+	).Exec(ctx)
 	return translateError(err)
 }
 
@@ -176,11 +176,11 @@ func (r *EscalationAssignmentRepo) PolicyIDForMonitor(ctx context.Context, monit
 
 // AssignGroup points a monitor group at a policy, replacing any prior assignment.
 func (r *EscalationAssignmentRepo) AssignGroup(ctx context.Context, groupID, policyID int64) error {
-	_, err := r.db.ExecContext(ctx,
+	_, err := r.db.NewRaw(
 		`INSERT INTO escalation_policy_groups (group_id, policy_id) VALUES (?, ?)
 		 ON DUPLICATE KEY UPDATE policy_id = VALUES(policy_id)`,
 		groupID, policyID,
-	)
+	).Exec(ctx)
 	return translateError(err)
 }
 

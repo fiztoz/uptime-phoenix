@@ -9,6 +9,7 @@ import (
 	"math/rand/v2"
 	"sort"
 	"strconv"
+	"sync"
 	"time"
 
 	"github.com/fiztoz/uptime-phoenix/internal/core/domain"
@@ -43,12 +44,13 @@ type HeartbeatService struct {
 	conditions    monitorConditionEvaluator
 	assignments   ports.MonitorProbeAssignmentRepository
 	regional      ports.LocalHeartbeatRecorder
-	activations   ports.ProbeConfigActivationRepository
+	settings      ports.LocalCheckSettingsReader
 	projector     overallHealthProjector
 	aggregate     AggregateStatusReader
 	maintenance   maintenanceChecker
 	monitorNotifs ports.MonitorNotificationRepository
 	historyClear  ports.HistoryClearStore
+	turns         sync.Map // By monitor ID, see takeTurn.
 }
 
 type overallHealthProjector interface {
@@ -95,10 +97,11 @@ func (s *HeartbeatService) SetRegionalRecorder(assignments ports.MonitorProbeAss
 	s.regional = regional
 }
 
-// SetActivationRepo attaches active configuration retrieval so recorded heartbeats
-// can verify and match the probe's active configuration revision.
-func (s *HeartbeatService) SetActivationRepo(repo ports.ProbeConfigActivationRepository) {
-	s.activations = repo
+// SetCheckSettings attaches the hub's applied settings. Every result is then stored under
+// the revision that is active by the time it is stored. Optional: when nil, monitors have
+// no settings revisions.
+func (s *HeartbeatService) SetCheckSettings(settings ports.LocalCheckSettingsReader) {
+	s.settings = settings
 }
 
 // SetHistoryClearStore attaches the authorized clear-history action. When set
@@ -173,6 +176,8 @@ func (s *HeartbeatService) RecordCheck(ctx context.Context, monitor *domain.Moni
 			inMaintenance = active
 		}
 	}
+	current := *monitor // Takes the settings that apply when the result is stored.
+	monitor = &current
 	hb, oldStatus, err := s.persistCheck(ctx, monitor, hb, result.Status, inMaintenance, result.LeaseFence)
 	if err != nil {
 		return domain.StatusUnknown, err
@@ -415,213 +420,226 @@ func (s *HeartbeatService) localRegionalState(ctx context.Context, monitorID int
 	return state, generation, nil
 }
 
-// persistCheck retries only when a concurrent check changed retry state. The
-// observed result/time and assignment generation stay fixed across retries.
-// A lease fence is likewise fixed: it was captured when the check was queued,
-// and ErrStaleLease never retries — re-evaluation cannot restore expired or
-// replaced worker authority.
+// maxSettingsWait limits how long a result waits for settings that are saved but not
+// applied. Meanwhile it occupies one of the hub's check slots.
+const maxSettingsWait = 15 * time.Second
+
+// persistCheck tries again when a concurrent check changed the retry state or when the
+// settings changed. The observed result, its time and the assignment generation stay the
+// same. A lease fence is likewise fixed: it was captured when the check was queued, and
+// ErrStaleLease never retries — re-evaluation cannot restore expired or replaced worker
+// authority.
+//
+// Settings can be saved and applied during a check. Its result is valid as long as the
+// monitor is still checked in the same way, and it is stored under the settings that are
+// active then. ErrSettingsChanged means that it is not valid anymore. persistCheck updates
+// monitor to the settings it used.
 func (s *HeartbeatService) persistCheck(ctx context.Context, monitor *domain.Monitor, input *domain.Heartbeat, raw domain.Status, maintenance bool, fence *domain.LeaseFence) (*domain.Heartbeat, *domain.Status, error) {
-	targetGeneration := int64(-1)
-	if s.regional != nil && input.AssignmentGeneration > 0 {
-		targetGeneration = input.AssignmentGeneration
-	}
-	expectedRevision := input.ConfigRevision
-	if s.regional != nil && expectedRevision > 0 && s.activations != nil {
-		active, err := s.activations.GetActive(ctx, domain.LocalProbeID)
-		if err == nil && active != nil && active.Revision != expectedRevision {
-			return nil, nil, fmt.Errorf("configuration revision %d is no longer active (active is %d): %w", expectedRevision, active.Revision, ports.ErrConflict)
-		}
-	}
 	const maxAttempts = 16
-	for attempt := 0; attempt < maxAttempts; attempt++ {
+	generation := input.AssignmentGeneration
+	settingsBy := time.Now().Add(maxSettingsWait)
+	if s.settings != nil {
+		done, err := s.takeTurn(ctx, monitor.ID)
+		if err != nil {
+			return nil, nil, err
+		}
+		defer done()
+	}
+	for attempt, stale := 0, 0; ; attempt++ {
 		if err := ctx.Err(); err != nil {
 			return nil, nil, err
 		}
-		state, generation, err := s.localRegionalState(ctx, monitor.ID)
-		if err != nil {
+		saved, oldStatus, err := s.persistAttempt(ctx, monitor, input, &generation, raw, maintenance, fence)
+		switch {
+		case errors.Is(err, ports.ErrStaleLocalState):
+			if stale++; stale >= maxAttempts {
+				return nil, nil, fmt.Errorf("local recording contention: %w", ports.ErrStaleLocalState)
+			}
+		case errors.Is(err, ports.ErrSettingsNotApplied) && time.Now().Before(settingsBy):
+		default:
+			return saved, oldStatus, err
+		}
+		if err := waitLocalHeartbeatRetry(ctx, attempt); err != nil {
 			return nil, nil, err
 		}
-		if s.regional != nil {
-			if targetGeneration < 0 {
-				targetGeneration = generation
-			}
-			if generation != targetGeneration {
-				return nil, nil, fmt.Errorf("local assignment changed while recording: %w", ports.ErrConflict)
-			}
+	}
+}
+
+// takeTurn keeps the results of a monitor in the order in which they arrived. A monitor can
+// send its next result while the last one still waits for the settings. Stored the other way
+// around, the monitor would stay down although it is up again.
+func (s *HeartbeatService) takeTurn(ctx context.Context, monitorID int64) (done func(), err error) {
+	value, _ := s.turns.LoadOrStore(monitorID, make(chan struct{}, 1))
+	turn := value.(chan struct{}) // Whoever waits the longest is the next to send.
+	select {
+	case turn <- struct{}{}:
+		return func() { <-turn }, nil
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	}
+}
+
+// useCheckSettings takes over what to do with a result. Everything that the result depends
+// on is the same in both.
+func useCheckSettings(monitor *domain.Monitor, settings *domain.LocalCheckSettings) {
+	current := settings.Monitor
+	monitor.Name, monitor.Description, monitor.Owner = current.Name, current.Description, current.Owner
+	monitor.Interval, monitor.RetryInterval, monitor.MaxRetries = current.Interval, current.RetryInterval, current.MaxRetries
+	monitor.ResendInterval, monitor.CertExpiryNotify = current.ResendInterval, current.CertExpiryNotify
+}
+
+// persistAttempt stores nothing unless it returns a heartbeat. The first attempt sets the
+// generation of a result without one.
+func (s *HeartbeatService) persistAttempt(ctx context.Context, monitor *domain.Monitor, input *domain.Heartbeat, target *int64, raw domain.Status, maintenance bool, fence *domain.LeaseFence) (*domain.Heartbeat, *domain.Status, error) {
+	state, generation, err := s.localRegionalState(ctx, monitor.ID)
+	if err != nil {
+		return nil, nil, err
+	}
+	if s.regional != nil {
+		if *target <= 0 {
+			*target = generation
 		}
-		var previous *domain.RetryState
-		var oldStatus *domain.Status
-		expectedSeq := int64(0)
-		if state != nil {
-			expectedSeq = state.Seq
-			if state.AssignmentGeneration == generation {
-				previous = &domain.RetryState{Status: state.Status, DownCount: state.DownCount}
-				status := state.Status
-				oldStatus = &status
-			}
-		} else if generation <= 1 {
-			// Legacy local evidence can seed the first regional state after upgrade.
-			prevHB, prevErr := s.heartbeats.GetLatest(ctx, monitor.ID)
-			if prevErr == nil && prevHB != nil && domain.NormalizeProbeID(prevHB.ProbeID) == domain.LocalProbeID && prevHB.AssignmentGeneration <= 1 {
-				previous = &domain.RetryState{Status: prevHB.Status, DownCount: prevHB.DownCount}
-				status := prevHB.Status
-				oldStatus = &status
-			}
+		if generation != *target {
+			return nil, nil, fmt.Errorf("local assignment changed while recording: %w", ports.ErrSettingsChanged)
 		}
-		hb := *input
-		evaluation := EvaluateObservation(previous, raw, maintenance, monitor.MaxRetries)
-		hb.Status, hb.DownCount, hb.Important = evaluation.State.Status, evaluation.State.DownCount, evaluation.Important
-		if generation == 0 {
-			if fence != nil {
-				// A fenced result must commit where its authority is verified
-				// atomically. The legacy save would silently drop the fence and
-				// accept work from an expired or replaced lease, so fail closed.
-				return nil, nil, fmt.Errorf("heartbeat service: fenced result requires the atomic local commit: %w", ports.ErrStaleLease)
-			}
-			if err := s.heartbeats.Save(ctx, &hb); err != nil {
-				return nil, nil, fmt.Errorf("heartbeat service: save: %w", err)
-			}
-			return &hb, oldStatus, nil
+	}
+	configRevision := input.ConfigRevision
+	var settings *domain.LocalCheckSettings
+	if s.settings != nil && generation > 0 {
+		if settings, err = s.settings.ReadLocalCheck(ctx, monitor.ID, generation, configRevision); err != nil {
+			return nil, nil, fmt.Errorf("read the settings for a check result: %w", err)
 		}
-		configRevision := expectedRevision
-		if configRevision <= 0 {
-			configRevision = 1
+		useCheckSettings(monitor, settings)
+		configRevision = settings.Revision
+	}
+	var previous *domain.RetryState
+	var oldStatus *domain.Status
+	expectedSeq := int64(0)
+	if state != nil {
+		expectedSeq = state.Seq
+		if state.AssignmentGeneration == generation {
+			previous = &domain.RetryState{Status: state.Status, DownCount: state.DownCount}
+			status := state.Status
+			oldStatus = &status
 		}
-		hb.AssignmentGeneration, hb.StreamID, hb.ConfigRevision = generation, domain.LocalStreamID, configRevision
-		commit := domain.LocalHeartbeatCommit{Heartbeat: hb, RawStatus: raw, ExpectedStateSeq: expectedSeq, LegacyConfig: expectedRevision <= 0, LeaseFence: fence}
-		if s.monitorNotifs != nil && (hb.Important || hb.Status == domain.StatusDown) {
-			prev := domain.StatusUp
-			if oldStatus != nil {
-				prev = *oldStatus
+	} else if generation <= 1 {
+		// Legacy local evidence can seed the first regional state after upgrade.
+		prevHB, prevErr := s.heartbeats.GetLatest(ctx, monitor.ID)
+		if prevErr == nil && prevHB != nil && domain.NormalizeProbeID(prevHB.ProbeID) == domain.LocalProbeID && prevHB.AssignmentGeneration <= 1 {
+			previous = &domain.RetryState{Status: prevHB.Status, DownCount: prevHB.DownCount}
+			status := prevHB.Status
+			oldStatus = &status
+		}
+	}
+	hb := *input
+	evaluation := EvaluateObservation(previous, raw, maintenance, monitor.MaxRetries)
+	hb.Status, hb.DownCount, hb.Important = evaluation.State.Status, evaluation.State.DownCount, evaluation.Important
+	if generation == 0 {
+		if fence != nil {
+			// A fenced result must commit where its authority is verified
+			// atomically. The legacy save would silently drop the fence and
+			// accept work from an expired or replaced lease, so fail closed.
+			return nil, nil, fmt.Errorf("heartbeat service: fenced result requires the atomic local commit: %w", ports.ErrStaleLease)
+		}
+		if err := s.heartbeats.Save(ctx, &hb); err != nil {
+			return nil, nil, fmt.Errorf("heartbeat service: save: %w", err)
+		}
+		return &hb, oldStatus, nil
+	}
+	legacyConfig := configRevision <= 0
+	if legacyConfig {
+		configRevision = 1
+	}
+	hb.AssignmentGeneration, hb.StreamID, hb.ConfigRevision = generation, domain.LocalStreamID, configRevision
+	commit := domain.LocalHeartbeatCommit{Heartbeat: hb, RawStatus: raw, ExpectedStateSeq: expectedSeq, LegacyConfig: legacyConfig, LeaseFence: fence}
+	if s.monitorNotifs != nil && (hb.Important || hb.Status == domain.StatusDown) {
+		prev := domain.StatusUp
+		if oldStatus != nil {
+			prev = *oldStatus
+		}
+		cur := hb.Status
+		if cur == domain.StatusDown {
+			commit.Incident = &domain.RegionalIncident{
+				ProbeID:              domain.LocalProbeID,
+				MonitorID:            monitor.ID,
+				AssignmentGeneration: generation,
+				Scope:                domain.IncidentScopeRegional,
+				SubjectKind:          domain.IncidentSubjectAvailability,
+				Status:               domain.AlertStatusFiring,
+				StartedAt:            hb.Time,
+				Reason:               hb.Msg,
+				ConfigRevision:       configRevision,
 			}
-			cur := hb.Status
-			if cur == domain.StatusDown {
-				commit.Incident = &domain.RegionalIncident{
-					ProbeID:              domain.LocalProbeID,
-					MonitorID:            monitor.ID,
-					AssignmentGeneration: generation,
-					Scope:                domain.IncidentScopeRegional,
-					SubjectKind:          domain.IncidentSubjectAvailability,
-					Status:               domain.AlertStatusFiring,
-					StartedAt:            hb.Time,
-					Reason:               hb.Msg,
-					ConfigRevision:       configRevision,
-				}
-				commit.Alert = &domain.Alert{
-					ProbeID:              domain.LocalProbeID,
-					AssignmentGeneration: generation,
-					MonitorID:            monitor.ID,
-					Status:               domain.AlertStatusFiring,
-					Message:              fmt.Sprintf("%s is DOWN", monitor.Name),
-					FiredAt:              hb.Time,
-				}
-				commit.ThrottleUpdate = true
-				if prev == domain.StatusDown {
-					commit.ResendInterval = time.Duration(monitor.ResendInterval) * time.Minute
-				}
-			} else if cur == domain.StatusUp {
-				commit.Incident = &domain.RegionalIncident{
-					ProbeID:              domain.LocalProbeID,
-					MonitorID:            monitor.ID,
-					AssignmentGeneration: generation,
-					Scope:                domain.IncidentScopeRegional,
-					SubjectKind:          domain.IncidentSubjectAvailability,
-					Status:               domain.AlertStatusResolved,
-					ResolvedAt:           &hb.Time,
-					Reason:               hb.Msg,
-					ConfigRevision:       configRevision,
-				}
-				commit.Alert = &domain.Alert{
-					ProbeID:              domain.LocalProbeID,
-					AssignmentGeneration: generation,
-					MonitorID:            monitor.ID,
-					Status:               domain.AlertStatusResolved,
-					ResolvedAt:           &hb.Time,
-				}
-				commit.ThrottleClear = true
+			commit.Alert = &domain.Alert{
+				ProbeID:              domain.LocalProbeID,
+				AssignmentGeneration: generation,
+				MonitorID:            monitor.ID,
+				Status:               domain.AlertStatusFiring,
+				Message:              fmt.Sprintf("%s is DOWN", monitor.Name),
+				FiredAt:              hb.Time,
 			}
-			if commit.Incident != nil {
-				var links []domain.MonitorNotification
-				if s.activations != nil {
-					reader, ok := s.activations.(ports.LocalAppliedConfigReader)
-					if !ok {
-						return nil, nil, domain.ErrValidation
+			commit.ThrottleUpdate = true
+			if prev == domain.StatusDown {
+				commit.ResendInterval = time.Duration(monitor.ResendInterval) * time.Minute
+			}
+		} else if cur == domain.StatusUp {
+			commit.Incident = &domain.RegionalIncident{
+				ProbeID:              domain.LocalProbeID,
+				MonitorID:            monitor.ID,
+				AssignmentGeneration: generation,
+				Scope:                domain.IncidentScopeRegional,
+				SubjectKind:          domain.IncidentSubjectAvailability,
+				Status:               domain.AlertStatusResolved,
+				ResolvedAt:           &hb.Time,
+				Reason:               hb.Msg,
+				ConfigRevision:       configRevision,
+			}
+			commit.Alert = &domain.Alert{
+				ProbeID:              domain.LocalProbeID,
+				AssignmentGeneration: generation,
+				MonitorID:            monitor.ID,
+				Status:               domain.AlertStatusResolved,
+				ResolvedAt:           &hb.Time,
+			}
+			commit.ThrottleClear = true
+		}
+		if commit.Incident != nil {
+			var channels []int64
+			if settings != nil {
+				channels = settings.NotificationIDs
+				if first := settings.Escalation; first != nil && cur == domain.StatusDown {
+					commit.Escalation = &domain.AlertEscalation{
+						MonitorID: monitor.ID, PolicyID: first.PolicyID, NextStep: first.StepOrder,
+						NextRunAt: hb.Time.UTC().Add(time.Duration(first.WaitMinutes) * time.Minute), Status: domain.EscalationStatePending,
 					}
-					applied, err := reader.ReadAppliedLocal(ctx)
-					if err != nil {
-						return nil, nil, fmt.Errorf("read applied delivery configuration: %w", err)
-					}
-					if applied == nil || applied.Revision != configRevision {
-						return nil, nil, ports.ErrConflict
-					}
-					found := false
-					for _, a := range applied.Assignments {
-						if a.Monitor == nil || a.Monitor.ID != monitor.ID || a.Generation != generation {
-							continue
-						}
-						found = true
-						for _, link := range a.NotificationLinks {
-							for _, n := range applied.Notifications {
-								if n != nil && n.ID == link.NotificationID && n.Active {
-									links = append(links, link)
-									break
-								}
-							}
-						}
-						if cur == domain.StatusDown && a.EscalationPolicyID != nil {
-							for _, policy := range applied.Policies {
-								if policy == nil || policy.ID != *a.EscalationPolicyID || !policy.Enabled || len(policy.Steps) == 0 {
-									continue
-								}
-								first := policy.Steps[0]
-								commit.Escalation = &domain.AlertEscalation{
-									MonitorID: monitor.ID, PolicyID: policy.ID, NextStep: first.StepOrder,
-									NextRunAt: hb.Time.UTC().Add(time.Duration(first.WaitMinutes) * time.Minute), Status: domain.EscalationStatePending,
-								}
-							}
-						}
-						break
-					}
-					if !found {
-						return nil, nil, ports.ErrConflict
-					}
-				} else {
-					rawLinks, err := s.monitorNotifs.ListByMonitor(ctx, monitor.ID)
-					if err != nil {
-						return nil, nil, fmt.Errorf("read delivery links: %w", err)
-					}
-					for _, link := range rawLinks {
-						if link != nil {
-							links = append(links, *link)
-						}
-					}
+				}
+			} else {
+				links, err := s.monitorNotifs.ListByMonitor(ctx, monitor.ID)
+				if err != nil {
+					return nil, nil, fmt.Errorf("read delivery links: %w", err)
 				}
 				for _, link := range links {
-					commit.DeliveryIntents = append(commit.DeliveryIntents, domain.DeliveryIntent{
-						ProbeID:             domain.LocalProbeID,
-						NotificationID:      link.NotificationID,
-						NotificationVersion: configRevision,
-						EventKind:           domain.DeliveryEventStatusChange,
-						AvailableAt:         hb.Time,
-					})
+					if link != nil {
+						channels = append(channels, link.NotificationID)
+					}
 				}
 			}
-		}
-		saved, err := s.regional.CommitLocalHeartbeat(ctx, commit)
-		if errors.Is(err, ports.ErrStaleLocalState) {
-			if attempt+1 < maxAttempts {
-				if err := waitLocalHeartbeatRetry(ctx, attempt); err != nil {
-					return nil, nil, err
-				}
+			for _, channel := range channels {
+				commit.DeliveryIntents = append(commit.DeliveryIntents, domain.DeliveryIntent{
+					ProbeID:             domain.LocalProbeID,
+					NotificationID:      channel,
+					NotificationVersion: configRevision,
+					EventKind:           domain.DeliveryEventStatusChange,
+					AvailableAt:         hb.Time,
+				})
 			}
-			continue
 		}
-		if err != nil {
-			return nil, nil, fmt.Errorf("heartbeat service: local commit: %w", err)
-		}
-		return saved, oldStatus, nil
 	}
-	return nil, nil, fmt.Errorf("local recording contention: %w", ports.ErrStaleLocalState)
+	saved, err := s.regional.CommitLocalHeartbeat(ctx, commit)
+	if err != nil {
+		return nil, nil, fmt.Errorf("heartbeat service: local commit: %w", err)
+	}
+	return saved, oldStatus, nil
 }
 
 // waitLocalHeartbeatRetry gives concurrent state writers time to finish instead

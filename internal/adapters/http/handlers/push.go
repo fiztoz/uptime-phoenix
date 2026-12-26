@@ -24,7 +24,6 @@ type PushHandler struct {
 	monitors    *services.MonitorService
 	hb          *services.HeartbeatService
 	assignments ports.MonitorProbeAssignmentRepository
-	activation  ports.ProbeConfigActivationRepository
 }
 
 // NewPushHandler creates the push ingest handler.
@@ -35,11 +34,6 @@ func NewPushHandler(monitors *services.MonitorService, hb *services.HeartbeatSer
 // SetAssignmentRepo attaches monitor assignment repository to resolve local assignment generation.
 func (h *PushHandler) SetAssignmentRepo(repo ports.MonitorProbeAssignmentRepository) {
 	h.assignments = repo
-}
-
-// SetActivationRepo attaches active configuration repository to resolve local active revision.
-func (h *PushHandler) SetActivationRepo(repo ports.ProbeConfigActivationRepository) {
-	h.activation = repo
 }
 
 // Receive is the public push ingest endpoint.
@@ -135,30 +129,6 @@ func (h *PushHandler) Receive(c echo.Context) error {
 		}
 	}
 
-	var configRevision int64
-	if h.activation != nil {
-		reader, ok := h.activation.(ports.LocalAppliedConfigReader)
-		if !ok {
-			return c.JSON(http.StatusServiceUnavailable, map[string]string{"error": "applied configuration unavailable"})
-		}
-		definition, err := reader.ReadAppliedLocal(ctx)
-		if err != nil {
-			slog.ErrorContext(ctx, "push: read applied configuration failed", "monitor_id", mon.ID, "error", err)
-			return c.JSON(http.StatusServiceUnavailable, map[string]string{"error": "applied configuration unavailable"})
-		}
-		var selected *domain.Monitor
-		for _, assignment := range definition.Assignments {
-			if assignment.Monitor.ID == mon.ID {
-				selected = assignment.Monitor
-				break
-			}
-		}
-		if selected == nil || !selected.Active {
-			return c.JSON(http.StatusNotFound, map[string]string{"error": "monitor not found"})
-		}
-		mon = selected
-		configRevision = definition.Revision
-	}
 	var assignmentGeneration int64
 	if h.assignments != nil {
 		allowed, err := h.assignments.ExecutableByLocal(ctx, []int64{mon.ID})
@@ -173,14 +143,16 @@ func (h *PushHandler) Receive(c echo.Context) error {
 		Status:               status,
 		Message:              msg,
 		LatencyMs:            latency,
-		ConfigRevision:       configRevision,
 		AssignmentGeneration: assignmentGeneration,
 	}
 
 	if err := h.hb.Record(ctx, mon, result); err != nil {
 		slog.ErrorContext(ctx, "push: failed to record heartbeat", "monitor_id", mon.ID, "error", err)
-		if errors.Is(err, ports.ErrStaleLocalState) {
+		if errors.Is(err, ports.ErrStaleLocalState) || errors.Is(err, ports.ErrConflict) {
 			return c.JSON(http.StatusServiceUnavailable, map[string]string{"error": "push temporarily unavailable"})
+		}
+		if errors.Is(err, ports.ErrNotFound) { // Only remote probes have this monitor.
+			return c.JSON(http.StatusNotFound, map[string]string{"error": "monitor not found"})
 		}
 		return c.JSON(http.StatusInternalServerError, map[string]string{"error": "failed to record heartbeat"})
 	}

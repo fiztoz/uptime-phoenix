@@ -275,7 +275,7 @@ func InitializeLocalAssignment(ctx context.Context, tx bun.Tx, monitorID int64) 
 // CreateMonitorWithLocalAssignment inserts a monitor and its local assignment
 // in one transaction so create/clone/import/restore cannot leave an unassigned row.
 func CreateMonitorWithLocalAssignment(ctx context.Context, db *bun.DB, model *MonitorModel) error {
-	return db.RunInTx(ctx, nil, func(ctx context.Context, tx bun.Tx) error {
+	return runAuthorityTx(ctx, db, nil, func(ctx context.Context, tx bun.Tx) error {
 		// Match configuration activation/read lock order: local probe before
 		// monitor rows. Inserting first deadlocks a concurrent SERIALIZABLE
 		// source reader (probe -> monitors) and makes ordinary creation fail.

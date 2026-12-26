@@ -278,7 +278,7 @@ func testPreparedConfigRollback(t *testing.T, f probeRegistryFixture) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() {
-		for _, name := range []string{"049_probe_activation", "059_probe_watchdog_source", "077_local_regional_application", "078_remote_regional_application", "079_local_delivery_preparation", "080_delivery_preparation_rounds"} {
+		for _, name := range []string{"049_probe_activation", "059_probe_watchdog_source", "077_local_regional_application", "078_remote_regional_application", "079_local_delivery_preparation", "080_delivery_preparation_rounds", deliveryQueueCleanup(f.engine)} {
 			if err := runEngineMigration(t, f.db, f.engine, name, "up"); err != nil {
 				t.Error(err)
 			}

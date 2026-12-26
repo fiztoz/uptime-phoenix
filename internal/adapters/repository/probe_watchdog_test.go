@@ -471,6 +471,7 @@ func TestHubWatchdogMigrationPreservesLegacyLeases(t *testing.T) {
 			if err := runEngineMigration(t, f.db, engine, "059_probe_watchdog_source", "up"); err != nil {
 				t.Fatal(err)
 			}
+			indexDeliveryQueue(t, f.db, engine)
 			after, err := outbox(f).GetDeliveryIntent(ctx, domain.LocalProbeID, item.DeliveryID)
 			if err != nil || !reflect.DeepEqual(item, *after) {
 				t.Fatalf("upgrade changed source lease: %+v %v", after, err)
@@ -521,6 +522,7 @@ func TestHubWatchdogMigrationResumeBeforeRename(t *testing.T) {
 	if err := runEngineMigration(t, f.db, f.engine, "059_probe_watchdog_source", "up"); err != nil {
 		t.Fatal(err)
 	}
+	indexDeliveryQueue(t, f.db, f.engine)
 	after, err := outbox(f).GetDeliveryIntent(ctx, domain.LocalProbeID, item.DeliveryID)
 	if err != nil || !reflect.DeepEqual(item, *after) {
 		t.Fatalf("resume changed lease: %+v %v", after, err)

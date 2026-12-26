@@ -185,6 +185,22 @@ func newEngineHeartbeatRepo(f probeRegistryFixture) ports.HeartbeatRepository {
 	return mariadb.NewHeartbeatRepo(f.db)
 }
 
+// indexDeliveryQueue restores the index that a rebuild of the queue table drops. MariaDB
+// fixtures share a schema, so later tests would miss it.
+func indexDeliveryQueue(t *testing.T, db *bun.DB, engine string) {
+	t.Helper()
+	if err := runEngineMigration(t, db, engine, deliveryQueueCleanup(engine), "up"); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func deliveryQueueCleanup(engine string) string {
+	if engine == "sqlite" {
+		return "113_delivery_queue_cleanup"
+	}
+	return "112_delivery_queue_cleanup"
+}
+
 func runEngineMigration(t *testing.T, db *bun.DB, engine, name, direction string) error {
 	t.Helper()
 	data, err := repository.ReadMigrationFile(filepath.Join(engine, "migrations", name+"."+direction+".sql"))

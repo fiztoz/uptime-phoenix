@@ -79,7 +79,7 @@ For local HA, multiple workers can share the `local` vantage using DB-leased mon
 
 | Current source | Consequence for this feature |
 |---|---|
-| `internal/core/services/heartbeat_service.go`, `Record(ctx, monitor, result)` | Constructs `Time` from now, derives retries from `GetLatest(monitor.ID)` or regional state, enforces executed configuration revision and assignment generation, dispatches immediately; not an API for ingesting pre-evaluated remote history |
+| `internal/core/services/heartbeat_service.go`, `Record(ctx, monitor, result)` | Constructs `Time` from now, derives retries from `GetLatest(monitor.ID)` or regional state, stores a result only if the assignment generation is unchanged and the monitor is still checked as in the executed configuration revision, dispatches immediately; not an API for ingesting pre-evaluated remote history |
 | `internal/core/services/notification_dispatcher.go` | Availability attempt throttles now use monitor/probe/generation; the dispatcher rejects remote heartbeats. Lifecycle binds the heartbeat assignment; escalation inherits incident identity and checks current local ownership before delivery |
 | `internal/adapters/repository/{mariadb,sqlite}/repo.go` | Latest/history readers and rollup persistence currently have one monitor dimension |
 | `internal/adapters/repository/mariadb/migrations/001_init.up.sql` | Heartbeats use second-precision partitioned time; rollups have an auto-increment ID and a separate unique `(monitor_id,bucket)` key |
@@ -220,8 +220,8 @@ remains ineligible.
 
 A remote probe applies the same rule to its own queued alerts, and so does the hub
 to its alerts about a probe's connection. The probe walks the snapshots it retained
-since the alert was queued; the hub walks the ones the probe confirmed applying, so a
-revision that was only prepared does not count. Each must hold the same active channel
+since the alert was queued; the hub walks the ones it prepared for the probe since then.
+The probe need not confirm them: while the connection is lost, it cannot. Each must hold the same active channel
 and template, ignoring revisions and display names. The current graph still decides
 whether the monitor, link or escalation step, assignment generation, maintenance state
 and incident allow a send, and supplies the settings used. It also has to keep that kind of alert turned
@@ -260,10 +260,17 @@ state, so each path keeps its own mark. A hub with remote probes set up
 time of the last alert only together with a queued one. A hub without them sends every alert
 right away; it leaves `initial_notified_at` empty. A folder's `last_status` does not change to
 down. On a probe the outage and capacity cursors only move with an alert, and the certificate
-cursor has `alert_due_version`. Two kinds of alerts are different. An escalation step whose
-channels are all off when it is due is used up. And the hub sends probe connection alerts with
-the settings that the probe has applied, so a channel that is turned on while the connection is
-lost only counts once the probe is back.
+cursor has `alert_due_version`. Only an escalation step is different: it is used up if all its
+channels are off when it is due.
+
+An alert about a lost connection between the hub and a probe follows both rules as well, on the
+hub and on the probe: it stays due while it has no active channel, and a dropped one is raised
+again for its channel. If all of them were dropped, because the channel was replaced for
+example, the channels that are chosen now get the alert. An alert that failed for good is not
+raised again; only a reminder follows it. The hub sends its own alerts with the newest
+settings that it prepared for the probe. It prepares them at every attempt to connect, so a
+channel that is turned on while the probe is away counts after about half a minute. A probe
+that never applied any settings is not watched.
 
 A hub process sends the queued alerts one after the other for each channel. Channels do not
 wait for each other, so one that hangs delays only its own alerts. A folder alert is not
@@ -275,6 +282,20 @@ hub's clock writes the due time and the end of the claim, and only that clock ju
 database clock is never exactly the same. Probe connection alerts and the optional aggregate
 alerts (`PROBES_AGGREGATE_PAGING_ENABLED`) work differently. They are sent one at a time over
 all channels, and their claims use the database clock.
+
+A sent, failed or dropped alert stays in the hub's queue for seven days. A job deletes older
+ones every hour, in batches of 1,000. While an outage goes on, each channel keeps its newest
+alert with each of these outcomes, for the outage and for a recovery, because they tell whether
+somebody knows about it. The outcomes of all sends stay in `probe_delivery_events`. The hub
+looks for due alerts every second, separately for each unfinished status, and an index by status
+leads it past all finished ones. A claim uses the index by due time instead. That one has the
+right order, so MariaDB does not lock every due alert to sort them. A probe cleans its own queue
+too. There, the seven days count from the outcome, and a longer
+`PROBE_TELEMETRY_RETENTION_HOURS` applies to the alerts as well. While a problem is open, the
+probe keeps the last outage alert that each channel got, and until somebody acknowledges the
+problem also each channel's newest alert, unless that one failed. All alerts about a lost hub have
+the same source sequence, so none of them counts as the newest. There, the probe keeps one alert
+with each outcome for every channel.
 
 Only the sends and the storing of their results run side by side. The hub process claims and
 checks one alert at a time. The checks lock all settings, and on MariaDB a save that adds a
@@ -348,8 +369,8 @@ The M3 watchdog provider increment adds `AlertScopeProbe` separately from delive
 scope, explicit probe name/location/source identity, the designed template variables,
 and probe-shaped webhook output. Existing provider adapters render probe connection
 loss/recovery without inventing monitor context. `ProbeWatchdogDeliveryService`
-reuses the source outbox and rechecks the exact applied graph, active channel/version,
-source incident/transition, ACK and current owner/claim before a bounded send.
+reuses the source outbox and rechecks the exact graph (the applied one on a probe, the
+newest one prepared for the probe on the hub), active channel/version, source incident/transition, ACK and current owner/claim before a bounded send.
 ACK supersedes DOWN; an acknowledged incident's genuine recovery remains eligible.
 One ten-second context covers authorization and provider I/O. Both claim and hub
 parent leases must cover that budget; no DB lock spans the request. Hub watchdog
@@ -475,8 +496,9 @@ the remote probe, but neither can adopt the other's source UUID. A separate hub
 transition journal/checkpoint commits with probe-scoped outbox intents; its sequence
 never advances edge replay. Source writes fence the runtime epoch and, when based
 on health, the child generation and earlier applicable expiry through final commit.
-The generic mirror APIs cannot overwrite hub source lifecycle or outcomes. Runtime,
-config, wire watchdog replay and provider integration remain guarded; see
+The generic mirror APIs cannot overwrite hub source lifecycle or outcomes. The
+controller, its commits and its sends use the newest snapshot that was prepared for
+the probe, once the probe has applied a first one. Runtime, config, wire watchdog replay and provider integration remain guarded; see
 [hub source acceptance](M3_HUB_WATCHDOG_ACCEPTANCE.md).
 
 **Saved source settings (migration 060):** settings use an independent CAS
@@ -927,11 +949,45 @@ Applied local execution reads a complete source definition under a serializable
 transaction on MariaDB (explicit isolation, independent of session defaults), or a
 SQLite writer transaction. Re-encoding with the selected snapshot's revision and
 timestamps must match its hash. Only that captured definition may supply checker,
-proxy, channel and template settings. A changed source fails closed until a new
-revision is prepared and activated. Activation uses the same isolation so source
+proxy, channel and template settings for starting a check or sending an alert. A changed
+source fails closed until a new revision is prepared and activated. Activation uses the same isolation so source
 updates, deletes and phantom relationship inserts cannot commit between its reads
 and commit. No checker/provider I/O occurs under database locks. This deliberately
 conservative reader is a foundation, not a high-throughput refresh architecture.
+A scheduler tick that finds saved but unapplied settings tries again for up to 775 ms.
+Without that, saves in the rhythm of the ticks could keep every check from starting. On a hub
+with hundreds of monitors, saves that follow each other without a pause still keep new checks
+and alerts waiting until a few seconds after the last one.
+
+Settings can be saved and applied while a check runs. Its result stays valid if the assignment
+generation is the same and the monitor is still checked in the same way. `domain.CheckDigest`
+decides that: it covers everything a result depends on, such as the type, the target, the
+expected answer and the proxy, but not the name, retries, reminders or channels. The hub stores
+a valid result under the revision that is active at that moment, and that one supplies retries,
+channels and the first escalation step. For this it opens the stored revisions, not the source
+tables, so it need not wait until saved settings are applied. The storing transaction requires
+that the revision is still active and tries again if it is not. Only two kinds of
+changes make a result wait, for up to 15 seconds: somebody changed the monitor's probes, health
+policy, alert delivery or resource bindings, or the monitor was just turned on and a push
+arrives. A result that is not valid anymore is dropped
+(`ErrSettingsChanged`) and the monitor is checked again at once. A hub process stores
+the results of one monitor in the order in which they reached it, so a waiting push holds back
+the next one. A remote
+probe follows the same rule: new settings cancel only the running checks whose monitor is now
+checked in another way. New settings also make all other monitors of a probe due at once, but
+not one whose result was just stored under them: it waits for its interval or retry. A check
+that was skipped for a maintenance window is not valid anymore if the new settings have no
+active window.
+
+Both sides of a save lock in the same order: the local sequence, the reserved registration, then
+monitors. A result locks the registration although it does not change it. Otherwise a new
+monitor and a result could each hold what the other one needs, and MariaDB would end one of
+them. Reading all settings locks more rows than any fixed order can cover, so a write that loses
+such a deadlock (`Error 1213`) is repeated, up to three times. So is a transaction that wants to
+change a row which is newer than its snapshot (`Error 1020`), such as a monitor whose lease was
+just renewed. A statement outside a transaction is repeated by the connection resolver in
+`mariadb/deadlock.go`. An insert that returns its new ID is not repeated there, because it runs
+as a query.
 
 Installation initialization and every protected write take the reserved local
 registration lock first. Initialization verifies retained history inside that

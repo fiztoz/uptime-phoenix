@@ -35,7 +35,7 @@ func (s *AutomationStore) ApplyAutomationCreate(ctx context.Context, policy doma
 	}
 	var receipt domain.AutomationReceipt
 	var created *domain.Monitor
-	err := s.db.RunInTx(ctx, nil, func(ctx context.Context, tx bun.Tx) error {
+	err := runAuthorityTx(ctx, s.db, nil, func(ctx context.Context, tx bun.Tx) error {
 		receipt, created = domain.AutomationReceipt{}, nil
 		revision, err := lockAutomationOwner(ctx, tx, c.OwnerID)
 		if err != nil {

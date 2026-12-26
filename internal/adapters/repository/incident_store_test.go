@@ -162,7 +162,7 @@ func TestRegionalIncidentsAreIndependentPerProbe(t *testing.T) {
 			// Recreating 045 drops additive delivery columns/check constraints too.
 			// MariaDB fixtures share a schema whose migration ledger still records
 			// these versions; rebuilding just the base table poisons later tests.
-			for _, name := range []string{"050_delivery_cancellation", "051_escalation_delivery_context", "059_probe_watchdog_source"} {
+			for _, name := range []string{"050_delivery_cancellation", "051_escalation_delivery_context", "059_probe_watchdog_source", deliveryQueueCleanup(f.engine)} {
 				if err := runEngineMigration(t, f.db, f.engine, name, "up"); err != nil {
 					t.Fatalf("restore delivery schema %s: %v", name, err)
 				}
