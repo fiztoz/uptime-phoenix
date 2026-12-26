@@ -412,7 +412,7 @@ func lockReplayAssignment(ctx context.Context, tx bun.Tx, monitorID int64) (bool
 	return exists, nil
 }
 
-func replayDatabaseTime(ctx context.Context, tx bun.Tx) (time.Time, error) {
+func replayDatabaseTime(ctx context.Context, tx bun.IDB) (time.Time, error) {
 	query := "SELECT strftime('%Y-%m-%d %H:%M:%f', 'now')"
 	if tx.Dialect().Name() == dialect.MySQL {
 		query = "SELECT DATE_FORMAT(UTC_TIMESTAMP(6), '%Y-%m-%d %H:%i:%s.%f')"

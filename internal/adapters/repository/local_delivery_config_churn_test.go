@@ -2,10 +2,16 @@ package repository_test
 
 import (
 	"bytes"
+	"context"
 	"errors"
+	"fmt"
+	"sync/atomic"
 	"testing"
 	"time"
 
+	"github.com/fiztoz/uptime-phoenix/internal/adapters/auth"
+	"github.com/fiztoz/uptime-phoenix/internal/adapters/probe"
+	"github.com/fiztoz/uptime-phoenix/internal/adapters/repository"
 	"github.com/fiztoz/uptime-phoenix/internal/core/domain"
 	"github.com/fiztoz/uptime-phoenix/internal/core/ports"
 )
@@ -13,7 +19,7 @@ import (
 func TestLocalDeliverySurvivesConfigChurn(t *testing.T) {
 	for _, engine := range []string{"sqlite", "mariadb"} {
 		t.Run(engine, func(t *testing.T) {
-			for _, scenario := range []string{"description", "other monitor", "before refresh", "recovery", "rotated", "rotated restored", "disabled restored", "unlinked", "paused", "corrupt origin"} {
+			for _, scenario := range []string{"description", "other monitor", "before refresh", "recovery", "rotated", "rotated restored", "disabled restored", "unlinked", "paused", "corrupt origin", "corrupt then rotated"} {
 				t.Run(scenario, func(t *testing.T) {
 					p := newReviewPipeline(t, engine, true)
 					p.useProductionAuthority(t)
@@ -28,14 +34,28 @@ func TestLocalDeliverySurvivesConfigChurn(t *testing.T) {
 						t.Fatalf("claim count=%d err=%v", len(claimed), err)
 					}
 					item := claimed[0]
-					refresh := func() {
+					refresh := func() int64 {
 						t.Helper()
-						if active, err := refreshService(t, p.f, p.f.db).Refresh(t.Context()); err != nil || active.Revision <= 1 {
+						active, err := refreshService(t, p.f, p.f.db).Refresh(t.Context())
+						if err != nil || active.Revision <= 1 {
 							t.Fatalf("refresh: active=%v err=%v", active, err)
+						}
+						return active.Revision
+					}
+					corrupt := func(revision int64) {
+						t.Helper()
+						if _, err := p.f.db.ExecContext(t.Context(), "UPDATE probe_config_snapshots SET protected_payload = ? WHERE probe_id = ? AND revision = ?", append([]byte{1}, bytes.Repeat([]byte{0}, 63)...), domain.LocalProbeID, revision); err != nil {
+							t.Fatal(err)
+						}
+					}
+					rotate := func() {
+						t.Helper()
+						if _, err := p.f.db.ExecContext(t.Context(), "UPDATE notifications SET config = ? WHERE id = ?", `{"url":"https://changed.example.test"}`, item.NotificationID); err != nil {
+							t.Fatal(err)
 						}
 					}
 					switch scenario {
-					case "description", "before refresh", "recovery", "corrupt origin":
+					case "description", "before refresh", "recovery", "corrupt origin", "corrupt then rotated":
 						p.monitor.Description = "description only"
 						if err := p.repos.MonitorRepo.Update(t.Context(), p.monitor); err != nil {
 							t.Fatal(err)
@@ -43,9 +63,7 @@ func TestLocalDeliverySurvivesConfigChurn(t *testing.T) {
 					case "other monitor":
 						localMonitor(t, p.f)
 					case "rotated", "rotated restored":
-						if _, err := p.f.db.ExecContext(t.Context(), "UPDATE notifications SET config = ? WHERE id = ?", `{"url":"https://changed.example.test"}`, item.NotificationID); err != nil {
-							t.Fatal(err)
-						}
+						rotate()
 					case "disabled restored":
 						if _, err := p.f.db.ExecContext(t.Context(), "UPDATE notifications SET active = ? WHERE id = ?", false, item.NotificationID); err != nil {
 							t.Fatal(err)
@@ -69,17 +87,20 @@ func TestLocalDeliverySurvivesConfigChurn(t *testing.T) {
 							t.Fatal("source drift discarded work or sent before activation")
 						}
 					}
-					refresh()
+					revision := refresh()
 					if scenario == "rotated restored" || scenario == "disabled restored" {
 						if _, err := p.f.db.ExecContext(t.Context(), "UPDATE notifications SET config = ?, active = ? WHERE id = ?", `{"url":"https://example.com"}`, true, item.NotificationID); err != nil {
 							t.Fatal(err)
 						}
 						refresh()
 					}
-					if scenario == "corrupt origin" {
-						if _, err := p.f.db.ExecContext(t.Context(), "UPDATE probe_config_snapshots SET protected_payload = ? WHERE probe_id = ? AND revision = ?", append([]byte{1}, bytes.Repeat([]byte{0}, 63)...), domain.LocalProbeID, item.NotificationVersion); err != nil {
-							t.Fatal(err)
-						}
+					switch scenario {
+					case "corrupt origin":
+						corrupt(item.NotificationVersion)
+					case "corrupt then rotated": // the channel has changed, whatever that revision said
+						corrupt(revision)
+						rotate()
+						refresh()
 					}
 					processErr := p.consumer.ProcessOne(t.Context(), item)
 					if (processErr != nil) != (scenario == "corrupt origin") {
@@ -100,6 +121,83 @@ func TestLocalDeliverySurvivesConfigChurn(t *testing.T) {
 						t.Fatal("delivery replay identity was rewritten")
 					}
 				})
+			}
+		})
+	}
+}
+
+// countingProtector counts how often a stored revision is opened.
+type countingProtector struct {
+	ports.ProbeConfigProtector
+	opened atomic.Int32
+}
+
+func (p *countingProtector) Open(ctx context.Context, metadata domain.ProbeConfigMetadata, ciphertext []byte) ([]byte, error) {
+	p.opened.Add(1)
+	return p.ProbeConfigProtector.Open(ctx, metadata, ciphertext)
+}
+
+// Settings are saved several times while alerts wait. Both checks before a send compare
+// all revisions since the outage began, and all settings are locked meanwhile. So each
+// check may open a revision only once, not again for every alert.
+func TestLocalDeliveryOpensAppliedRevisionsOnce(t *testing.T) {
+	for _, engine := range []string{"sqlite", "mariadb"} {
+		t.Run(engine, func(t *testing.T) {
+			p := newReviewPipeline(t, engine, true)
+			ctx := t.Context()
+			real, err := auth.NewProbeConfigProtector(bytes.Repeat([]byte{37}, 32))
+			if err != nil {
+				t.Fatal(err)
+			}
+			protector := &countingProtector{ProbeConfigProtector: real}
+			encoder := probe.LocalConfigEncoder{}
+			activation := repository.NewProbeActivationStore(p.f.db, encoder, protector)
+			p.consumer.SetActivationRepository(activation)
+			authority := repository.NewOperativeDeliveryStore(p.f.db, probe.DeliveryCutoverCodec{}, real, nil, encoder, protector)
+			p.consumer.SetProviderAuthority(authority, authority)
+			user := p.f.user(t)
+			for range 2 {
+				if err := p.repos.MonitorNotificationRepo.Attach(ctx, p.monitor.ID, p.f.notification(t, user), true); err != nil {
+					t.Fatal(err)
+				}
+			}
+			origin, err := refreshService(t, p.f, p.f.db).Refresh(ctx)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := p.heartbeats.Record(ctx, p.monitor, ports.CheckResult{Status: domain.StatusDown, Message: "sample", AssignmentGeneration: 1, ConfigRevision: origin.Revision}); err != nil {
+				t.Fatal(err)
+			}
+			current := origin
+			for n := range 5 {
+				p.monitor.Description = fmt.Sprint("save ", n)
+				if err := p.repos.MonitorRepo.Update(ctx, p.monitor); err != nil {
+					t.Fatal(err)
+				}
+				if current, err = refreshService(t, p.f, p.f.db).Refresh(ctx); err != nil {
+					t.Fatal(err)
+				}
+			}
+			p.send(t)
+			if len(p.sender.alerts) != 3 || protector.opened.Load() != 2*6 {
+				t.Fatalf("%d alerts sent, revisions opened %d times; want 3 alerts and 2 checks that open 6 revisions once", len(p.sender.alerts), protector.opened.Load())
+			}
+			// Rows that pass off the first revision as the current one are not trusted, although
+			// the current one is known.
+			links, err := p.repos.MonitorNotificationRepo.ListByMonitor(ctx, p.monitor.ID)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if applied, err := activation.ReadAppliedLocalDelivery(ctx, links[0].NotificationID, origin.Revision); err != nil || applied == nil {
+				t.Fatalf("the unchanged channel is refused: %v", err)
+			}
+			for _, table := range []string{"probe_config_applied_receipts", "probe_config_snapshots"} {
+				if _, err := p.f.db.ExecContext(ctx, "UPDATE "+table+" SET sha256 = ? WHERE probe_id = ? AND revision = ?", current.SHA256, domain.LocalProbeID, origin.Revision); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if applied, err := activation.ReadAppliedLocalDelivery(ctx, links[0].NotificationID, origin.Revision); err == nil || applied != nil {
+				t.Fatal("a revision with the checksum of another one was accepted")
 			}
 		})
 	}

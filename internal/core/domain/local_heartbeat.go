@@ -43,7 +43,7 @@ type LocalHeartbeatCommit struct {
 	Alert           *Alert
 	DeliveryIntents []DeliveryIntent
 	Escalation      *AlertEscalation
-	ThrottleUpdate  bool
+	ThrottleUpdate  bool // Takes effect only when an alert is queued.
 	ThrottleClear   bool
 	LegacyConfig    bool          // Ordinary local runtime has no applied execution contract.
 	ResendInterval  time.Duration // Positive for a still-DOWN resend, reserved atomically.

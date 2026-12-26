@@ -40,6 +40,32 @@ at the bottom.
 
 ### Fixed
 
+- The hub no longer holds back outage alerts for five minutes. This happened on hubs with
+  remote probes set up. If the database ran on another machine whose clock was slightly
+  behind, a new alert could wait. So could one that was due just when somebody saved
+  settings, above all when a script saved many in a row. The same happened to the alerts
+  behind a slow one when many monitors went down together or a channel did not answer. Each
+  channel now gets its alerts one after the other, and no channel waits for another. The
+  optional aggregate alerts (`PROBES_AGGREGATE_PAGING_ENABLED`) still go out one at a time.
+  The hub needs an upgrade to get this fix.
+- An outage that begins while all alert channels of a monitor on the hub or of a folder are
+  turned off, or while such a monitor has none, is alerted once a channel is active, if the
+  outage is still there and nobody has acknowledged it. Before, nobody was told, unless the
+  monitor had reminders or an escalation policy. Monitors on remote probes already worked
+  this way. The hub needs an upgrade to get this fix. An outage that began this way before
+  the upgrade is not alerted later.
+- A certificate alert that no channel accepted is tried again. The hub counted it as sent
+  after the first try. Nobody was told before the next step (14 or 7 days before the
+  expiry), and after the last one not at all. Later checks now try again, after waits that
+  grow to 30 minutes while the channels keep failing. A certificate alert that comes up
+  while no channel is active is sent once one is, on the hub and on remote probes. Both need
+  an upgrade to get this fix. An alert that was missed before the upgrade is not sent later.
+- The hub's delivery history (table `probe_delivery_events`, not shown on any page) now
+  includes the escalation alerts that a remote probe sent to a channel used only in the
+  escalation policy. The hub refused those reports. The hub needs an upgrade to get this
+  fix. Reports that it refused before stay missing.
+- Acknowledging an alert just while its notifications are being sent no longer fails with an
+  internal error on MariaDB. This could happen on hubs with remote probes set up.
 - An outage alert that a maintenance window dropped before it was sent is no longer
   lost. If the monitor is still down after the window, the alert is raised again, once
   any retries have failed. Before, nobody was told unless reminders were on. The same

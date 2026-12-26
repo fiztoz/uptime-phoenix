@@ -1,50 +1,49 @@
 package probe
 
 import (
-	"reflect"
+	"crypto/sha256"
+	"encoding/json"
 
 	"github.com/fiztoz/uptime-phoenix/internal/core/domain"
 	"github.com/fiztoz/uptime-phoenix/internal/core/ports"
 )
 
-var _ ports.LocalProbeConfigChannelComparer = LocalConfigEncoder{}
+var _ ports.LocalProbeConfigChannelReader = LocalConfigEncoder{}
 
-// SameLocalDeliveryChannel compares provider settings and the referenced template,
-// not the probe-wide document revision or unrelated monitor/dependency settings.
-// Neither document supplies current send authority.
-func (e LocalConfigEncoder) SameLocalDeliveryChannel(previous []byte, current domain.LocalProbeConfigDefinition, notificationID int64) (bool, error) {
-	old, err := DecodeLocalConfigSnapshot(previous)
-	if err != nil {
-		return false, domain.ErrValidation
+// LocalDeliveryChannels digests provider settings and the referenced template, not the
+// probe-wide document revision or unrelated monitor/dependency settings. The document
+// supplies no current send authority.
+func (LocalConfigEncoder) LocalDeliveryChannels(document []byte, target domain.ProbeConfigTarget) (map[int64][sha256.Size]byte, error) {
+	snapshot, err := DecodeLocalConfigSnapshot(document)
+	if err != nil || snapshot.HubID != target.HubID || snapshot.ProbeID != target.ProbeID {
+		return nil, domain.ErrValidation
 	}
-	document, err := e.EncodeLocal(current)
-	if err != nil {
-		return false, domain.ErrValidation
+	templates := make(map[int64]*ConfigTemplate, len(snapshot.NotificationTemplates))
+	for _, template := range snapshot.NotificationTemplates {
+		template.Version = 0
+		templates[template.ID] = &template
 	}
-	defer clear(document)
-	next, err := DecodeLocalConfigSnapshot(document)
-	if err != nil || old.HubID != next.HubID || old.ProbeID != next.ProbeID || old.Revision > next.Revision {
-		return false, domain.ErrValidation
-	}
-	find := func(s ConfigSnapshot) (*ConfigChannel, *ConfigTemplate) {
-		for _, channel := range s.NotificationChannels {
-			if channel.ID != notificationID || !channel.Active {
+	digests := make(map[int64][sha256.Size]byte, len(snapshot.NotificationChannels))
+	for _, channel := range snapshot.NotificationChannels {
+		if !channel.Active {
+			continue
+		}
+		var template *ConfigTemplate
+		if channel.TemplateID != nil {
+			if template = templates[*channel.TemplateID]; template == nil {
 				continue
 			}
-			channel.Version = 0
-			if channel.TemplateID == nil {
-				return &channel, nil
-			}
-			for _, template := range s.NotificationTemplates {
-				if template.ID == *channel.TemplateID {
-					template.Version = 0
-					return &channel, &template
-				}
-			}
 		}
-		return nil, nil
+		channel.Version = 0
+		settings, err := json.Marshal(struct {
+			Channel  ConfigChannel
+			Template *ConfigTemplate
+		}{channel, template})
+		if err != nil {
+			return nil, domain.ErrValidation
+		}
+		digests[channel.ID] = sha256.Sum256(settings)
+		clear(settings)
 	}
-	before, beforeTemplate := find(old)
-	after, afterTemplate := find(next)
-	return before != nil && after != nil && reflect.DeepEqual(before, after) && reflect.DeepEqual(beforeTemplate, afterTemplate), nil
+	return digests, nil
 }

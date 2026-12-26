@@ -107,7 +107,9 @@ local-zoned write is wrong on MariaDB even when the DSN says `loc=UTC`.
 
 Keep the probe host, the hub workers, and the database host within that 30
 second bound of each other and of UTC. NTP is the operator's job — the binary
-does not discipline the clock. The database clock authorizes live state; a
+does not discipline the clock. If the clocks of two hub processes on one
+database differ by more, the one that is ahead can send an alert again that the
+other is still sending. The database clock authorizes live state; a
 probe whose wall clock runs ahead of MariaDB can have a valid write rejected.
 S3 checks surface `RequestTimeTooSkewed` as a clock problem, not a bucket
 outage.
@@ -270,10 +272,11 @@ Consequences:
   before the local outcome commits can send a duplicate. That window is
   expected. Do not describe it as exactly-once.
 - Without `PROBE_SECRET_KEY_FILE`, notifications use the in-process path. Its
-  initial DOWN send is recorded on the alert (`initial_notified_at`), and a
-  restarted hub sends a never-attempted one on the next DOWN check. A crash
-  between the DOWN heartbeat commit and the alert row, or a provider failure,
-  is not retried on that path.
+  initial DOWN send is recorded on the alert (`initial_notified_at`). One that
+  was never attempted, because the hub stopped or no channel was active, is sent
+  on the next DOWN check with an active channel. A crash between the DOWN
+  heartbeat commit and the alert row, or a provider failure, is not retried on
+  that path.
 - Provider I/O is outside the database transaction. Shutdown gives in-flight
   provider attempts ten seconds, then stops. It does not wait forever on a
   dead provider.

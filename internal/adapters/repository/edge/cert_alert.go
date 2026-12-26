@@ -27,13 +27,15 @@ type edgeCertAlertRow struct {
 	UpdatedAt      int64
 	AlertThreshold int
 	Version        int64
+	// AlertDueVersion is the version in which the alert is still due.
+	AlertDueVersion int64
 }
 
 func (row edgeCertAlertRow) state() *domain.EdgeCertAlertState {
 	return &domain.EdgeCertAlertState{
 		MonitorID: row.MonitorID, AssignmentGeneration: row.Generation, ConfigRevision: row.ConfigRevision,
 		AlertNotAfter: timeFromMicro(row.AlertNotAfter), UpdatedAt: time.UnixMicro(row.UpdatedAt).UTC(),
-		SourceAlertID: edgeStringOrEmpty(row.SourceAlertID), AlertThreshold: row.AlertThreshold, Version: row.Version,
+		SourceAlertID: edgeStringOrEmpty(row.SourceAlertID), AlertThreshold: row.AlertThreshold, AlertDue: row.AlertDueVersion == row.Version, Version: row.Version,
 	}
 }
 
@@ -83,8 +85,8 @@ func readEdgeCertState(ctx context.Context, db bun.IDB, monitorID, generation in
 
 // applyEdgeCertAlertWork stores the evaluated certificate lifecycle, emits one
 // ordered alert.transition event per transition, records the firing alert's
-// delivery work and advances the fenced cursor. Work without a transition repeats
-// a dropped alert for the incident that is already open. It returns the next free
+// delivery work and advances the fenced cursor. Work without a transition queues
+// a missed alert for the incident that is already open. It returns the next free
 // sequence number. Provider I/O is impossible here: only the pure encoder runs.
 func (s *Store) applyEdgeCertAlertWork(ctx context.Context, tx bun.Tx, o domain.RegionalObservation, before domain.EdgeMonitorEvidence, work *domain.EdgeCertAlertWork, seq int64) (int64, error) {
 	if work == nil {
@@ -136,13 +138,17 @@ func (s *Store) applyEdgeCertAlertWork(ctx context.Context, tx bun.Tx, o domain.
 	} else if len(work.Intents) > 0 {
 		return seq, domain.ErrValidation
 	}
+	var due int64
+	if work.Cursor.AlertDue {
+		due = work.Cursor.Version
+	}
 	if _, err := tx.NewInsert().Model(&edgeCertAlertRow{
 		MonitorID: work.Cursor.MonitorID, Generation: work.Cursor.AssignmentGeneration, ConfigRevision: work.Cursor.ConfigRevision,
 		AlertNotAfter: microFromTime(work.Cursor.AlertNotAfter), SourceAlertID: edgeOptionalString(work.Cursor.SourceAlertID),
-		UpdatedAt: work.Cursor.UpdatedAt.UTC().UnixMicro(), AlertThreshold: work.Cursor.AlertThreshold, Version: work.Cursor.Version,
+		UpdatedAt: work.Cursor.UpdatedAt.UTC().UnixMicro(), AlertThreshold: work.Cursor.AlertThreshold, AlertDueVersion: due, Version: work.Cursor.Version,
 	}).On("CONFLICT (monitor_id, generation) DO UPDATE").
 		Set("config_revision = EXCLUDED.config_revision").Set("alert_threshold = EXCLUDED.alert_threshold").
-		Set("alert_not_after = EXCLUDED.alert_not_after").Set("source_alert_id = EXCLUDED.source_alert_id").
+		Set("alert_not_after = EXCLUDED.alert_not_after").Set("source_alert_id = EXCLUDED.source_alert_id").Set("alert_due_version = EXCLUDED.alert_due_version").
 		Set("updated_at = EXCLUDED.updated_at").Set("version = EXCLUDED.version").Exec(ctx); err != nil {
 		return seq, fmt.Errorf("advance certificate cursor: %w", err)
 	}

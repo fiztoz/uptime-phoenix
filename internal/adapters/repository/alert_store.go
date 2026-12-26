@@ -8,6 +8,7 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/uptrace/bun"
+	"github.com/uptrace/bun/dialect"
 
 	"github.com/fiztoz/uptime-phoenix/internal/core/domain"
 	"github.com/fiztoz/uptime-phoenix/internal/core/ports"
@@ -126,7 +127,9 @@ func (r *AlertStore) Update(ctx context.Context, a *domain.Alert) error {
 	m.UpdatedAt = time.Now().UTC()
 	normalizeAlertTimes(m)
 
-	return r.db.RunInTx(ctx, nil, func(ctx context.Context, tx bun.Tx) error {
+	// Alerts of the incident may be going out right now. The checks before a send lock the
+	// same rows in another order, so this can meet a deadlock.
+	return runAuthorityTx(ctx, r.db, nil, func(ctx context.Context, tx bun.Tx) error {
 		q := tx.NewUpdate().Model(m).WherePK().
 			Where("monitor_id = ? AND probe_id = ? AND assignment_generation = ?", m.MonitorID, m.ProbeID, m.AssignmentGeneration).
 			Where("transition_version < ?", int64(math.MaxInt64))
@@ -156,6 +159,11 @@ func (r *AlertStore) Update(ctx context.Context, a *domain.Alert) error {
 		}
 		stored := new(AlertModel)
 		filterQuery := tx.NewSelect().Model(stored)
+		if tx.Dialect().Name() == dialect.MySQL {
+			// A plain read takes a snapshot. Any result of a send that is stored after it
+			// would end this transaction below (Error 1020).
+			filterQuery = filterQuery.For("UPDATE")
+		}
 		if r.scope.ProbeID != "" {
 			filterQuery = filterQuery.Where("probe_id = ? AND assignment_generation = ?", r.scope.ProbeID, r.scope.Generation)
 		} else {

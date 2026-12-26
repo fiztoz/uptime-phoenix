@@ -1157,7 +1157,7 @@ type repoBundle struct {
 	projections            ports.MonitorHealthProjectionRepository
 	probeInstallation      ports.ProbeInstallationRepository
 	probeActivation        ports.ProbeConfigActivationRepository
-	deliveryOutbox         ports.DeliveryOutboxRepository
+	deliveryOutbox         ports.LocalDeliveryQueue
 	probeIncident          ports.ProbeIncidentRepository
 	probeConfig            ports.ProbeConfigRepository
 	localProbeConfigSource ports.LocalProbeConfigSourceRepository
@@ -1557,9 +1557,7 @@ func deliveryConsumerLoop(ctx context.Context, consumer *services.DeliveryOutbox
 		case <-ctx.Done():
 			return
 		case <-ticker.C:
-			runCtx, cancel := context.WithTimeout(ctx, interval*4)
-			processed, err := consumer.ProcessBatch(runCtx, domain.LocalProbeID, time.Now().UTC(), 50)
-			cancel()
+			processed, err := consumer.ProcessBatch(ctx, domain.LocalProbeID, ticker.C)
 			if err != nil {
 				log.Error("delivery consumer batch failed", "error", err)
 				continue

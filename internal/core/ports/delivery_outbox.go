@@ -23,6 +23,19 @@ type DeliveryOutboxRepository interface {
 	GetDeliveryIntent(ctx context.Context, probeID, deliveryID string) (*domain.QueuedDelivery, error)
 }
 
+// LocalDeliveryQueue is how the hub works through its own queue. Finished intents stay
+// in its table, and a claim has to pass all that are older than the first due one. So
+// look for the start of the due work now and then, and claim from there.
+type LocalDeliveryQueue interface {
+	DeliveryOutboxRepository
+	// OldestDueDelivery returns when the longest due intent became due, or the zero time
+	// if none can be claimed. It passes all older intents, but takes no locks.
+	OldestDueDelivery(ctx context.Context, probeID string, at time.Time) (time.Time, error)
+	// ClaimNextDelivery leases the longest due intent among those that became due at
+	// since or later and are not for a busy channel. It returns nil if there is none.
+	ClaimNextDelivery(ctx context.Context, probeID string, at, since time.Time, lease time.Duration, busy []int64) (*domain.QueuedDelivery, error)
+}
+
 // EscalationOutboxRepository commits a due step without provider I/O. A stale
 // claim cannot enqueue work or advance progress. Retrying after commit is a no-op.
 type EscalationOutboxRepository interface {

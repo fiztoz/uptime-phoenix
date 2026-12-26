@@ -294,10 +294,10 @@ func newAckToken() (string, error) {
 }
 
 // PendingInitialNotification returns the monitor's open alert when it is
-// still firing and its step-zero notification was never attempted. That is
-// the state a process leaves when it stops between opening the alert and
-// calling the providers. It returns nil when nothing is pending, or when the
-// repository cannot record the attempt (so recovery can never repeat).
+// still firing and its step-zero notification was never attempted: no channel
+// was active, or the process stopped between opening the alert and calling the
+// providers. It returns nil when nothing is pending, or when the repository
+// cannot record the attempt (so recovery can never repeat).
 func (s *AlertService) PendingInitialNotification(ctx context.Context, monitorID int64) (*domain.Alert, error) {
 	if s == nil || s.repo == nil {
 		return nil, nil

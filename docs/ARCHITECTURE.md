@@ -2307,6 +2307,13 @@ export const handle: Handle = async ({ event, resolve }) => {
 - `CertificateAlertService` runs in the owning heartbeat worker (not EventBus)
   and alerts once when the cert first enters the most urgent of 30/14/7 days;
   last threshold + NotAfter are persisted inside `tls_info.info_json`.
+- A threshold counts as sent once a channel has accepted the alert. The check sends the
+  first try itself, so a channel that hangs can hold up that check. If the try fails, the
+  next check that still finds the alert due asks for another one, then after waits that
+  grow from 15 seconds to 30 minutes. These later tries run outside of the checks, one at
+  a time and the longest waiting first: a channel that hangs holds up no further check,
+  and an alert for another channel still gets its turn. A later try that is already
+  waiting for its turn still goes out if the monitor is paused in the meantime.
 - Maintenance windows suppress send **and** do not mark the threshold sent.
 - `AlertContext.EventKind = certificate_expiry` so all 11 notifiers render
   cert-specific copy (webhook payload includes event kind + cert fields).

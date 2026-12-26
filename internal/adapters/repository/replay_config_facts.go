@@ -27,7 +27,7 @@ type replayAssignmentFact struct {
 	monitorID  int64
 	generation int64
 	active     bool
-	channels   map[int64]int64
+	channels   map[int64]int64 // every channel this assignment can alert, escalation included
 }
 
 // deriveReplayConfigFacts keeps exactly what replayFacts and
@@ -60,6 +60,17 @@ func deriveReplayConfigFacts(resolved *domain.EdgeResolvedConfig) *replayConfigF
 		for _, link := range a.NotificationLinks {
 			if version, ok := activeChannel(link.NotificationID); ok {
 				fact.channels[link.NotificationID] = version
+			}
+		}
+		if a.EscalationPolicyID != nil {
+			if policy := resolved.Policies[*a.EscalationPolicyID]; policy != nil && policy.Enabled {
+				for _, step := range policy.Steps {
+					for _, id := range step.NotificationIDs {
+						if version, ok := activeChannel(id); ok {
+							fact.channels[id] = version
+						}
+					}
+				}
 			}
 		}
 		if _, seen := f.byMonitor[fact.monitorID]; !seen {

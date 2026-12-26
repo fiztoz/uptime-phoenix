@@ -89,6 +89,7 @@ type OperativeDeliveryStore struct {
 	sync            *RemoteProbeConfigSyncStore
 	encoder         ports.LocalProbeConfigEncoder
 	configProtector ports.ProbeConfigProtector
+	channels        localChannelVersions
 }
 
 var (

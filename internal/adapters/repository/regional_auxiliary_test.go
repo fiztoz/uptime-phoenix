@@ -42,6 +42,7 @@ func boundAuxiliary(t *testing.T, f probeRegistryFixture, probeID string, genera
 type auxiliaryNotifier struct {
 	alerts []domain.AlertContext
 	fail   bool
+	sent   chan struct{} // optional
 }
 
 func (n *auxiliaryNotifier) Dispatch(_ context.Context, _ *domain.Monitor, alert domain.AlertContext) error {
@@ -49,6 +50,9 @@ func (n *auxiliaryNotifier) Dispatch(_ context.Context, _ *domain.Monitor, alert
 		return errors.New("provider unavailable")
 	}
 	n.alerts = append(n.alerts, alert)
+	if n.sent != nil {
+		n.sent <- struct{}{}
+	}
 	return nil
 }
 
@@ -214,12 +218,25 @@ func testRegionalCertificates(t *testing.T, f probeRegistryFixture) {
 	if err != nil || row.LastCertAlertThreshold != 30 {
 		t.Fatal("failed/suppressed delivery advanced threshold")
 	}
-	notifier.fail = false
+	notifier.fail, notifier.sent = false, make(chan struct{}, 1)
 	if err := record(probeRegistryID2, 1, 5, expiry); err != nil {
 		t.Fatal(err)
 	}
-	if len(notifier.alerts) != 7 {
+	select { // The second try runs outside the check.
+	case <-notifier.sent:
+	case <-time.After(10 * time.Second):
 		t.Fatal("unsent threshold did not retry")
+	}
+	for deadline := time.Now().Add(10 * time.Second); ; time.Sleep(10 * time.Millisecond) {
+		if row, err = other.GetByMonitorID(ctx, monitor.ID); err == nil && row.LastCertAlertThreshold == 7 {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("the sent alert was not stored: %+v %v", row, err)
+		}
+	}
+	if len(notifier.alerts) != 7 {
+		t.Fatalf("%d alerts; want 7", len(notifier.alerts))
 	}
 	for _, alert := range notifier.alerts {
 		if alert.ProbeID == "" || alert.AssignmentGeneration < 1 || alert.AlertScope != domain.AlertScopeMonitor {

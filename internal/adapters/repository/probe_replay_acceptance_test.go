@@ -6,6 +6,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -105,7 +106,7 @@ func replayCount(t *testing.T, f probeRegistryFixture, table string) int {
 func TestProbeReplayAcceptance(t *testing.T) {
 	for _, engine := range []string{"sqlite", "mariadb"} {
 		t.Run(engine, func(t *testing.T) {
-			for name, test := range map[string]func(*testing.T, replayFixture){"MixedDurableOutcomes": testReplayMixed, "LateRollback": testReplayRollback, "LeaseAndStreamFences": testReplayFences, "HistoricalAuthority": testReplayHistory, "ExactConfigAndParent": testReplayAuthority, "TimestampPrecision": testReplayPrecision, "ConcurrentDuplicate": testReplayConcurrent, "ConfigDecodedOncePerSnapshot": testReplayConfigDecodedOnce, "LeaseExpiresDuringBatch": testReplayExpiry, "DeletedMonitor": testReplayDeletedMonitor, "AlertsAfterSave": testReplayAlertsAfterSave} {
+			for name, test := range map[string]func(*testing.T, replayFixture){"MixedDurableOutcomes": testReplayMixed, "LateRollback": testReplayRollback, "LeaseAndStreamFences": testReplayFences, "HistoricalAuthority": testReplayHistory, "ExactConfigAndParent": testReplayAuthority, "TimestampPrecision": testReplayPrecision, "ConcurrentDuplicate": testReplayConcurrent, "ConfigDecodedOncePerSnapshot": testReplayConfigDecodedOnce, "LeaseExpiresDuringBatch": testReplayExpiry, "DeletedMonitor": testReplayDeletedMonitor, "AlertsAfterSave": testReplayAlertsAfterSave, "EscalationChannels": testReplayEscalationChannels} {
 				t.Run(name, func(t *testing.T) { test(t, newReplayFixture(t, engine)) })
 			}
 		})
@@ -342,6 +343,57 @@ func testReplayAlertsAfterSave(t *testing.T, r replayFixture) {
 	}
 	if got := replayCount(t, r.f, "probe_delivery_events"); got != 2 {
 		t.Fatalf("alerts in the history=%d; want 2", got)
+	}
+}
+
+// An escalation step can alert a channel that the monitor itself does not use.
+func testReplayEscalationChannels(t *testing.T, r replayFixture) {
+	user := r.f.user(t)
+	step, disabled, foreign := r.f.notification(t, user), r.f.notification(t, user), r.f.notification(t, user)
+	policy := &repository.EscalationPolicyModel{UserID: user, Name: "ladder", Enabled: true, CreatedAt: r.at, UpdatedAt: r.at}
+	insertConfigModel(t, r.f.db, policy)
+	row := &repository.EscalationStepModel{PolicyID: policy.ID, StepOrder: 1}
+	insertConfigModel(t, r.f.db, row)
+	for _, id := range []int64{step, disabled} {
+		insertConfigModel(t, r.f.db, &repository.EscalationStepNotificationModel{StepID: row.ID, NotificationID: id})
+	}
+	insertConfigModel(t, r.f.db, &repository.EscalationPolicyMonitorModel{MonitorID: r.monitor, PolicyID: policy.ID})
+	save := func(revision int64, query string, id int64) {
+		t.Helper()
+		if _, err := r.f.db.ExecContext(t.Context(), query, false, id); err != nil {
+			t.Fatal(err)
+		}
+		// All settings are older than the outage.
+		if active, err := r.syncer.RefreshRemote(t.Context(), syncTarget(), r.at.Add(time.Duration(revision-10)*time.Second)); err != nil || active.Revision != revision {
+			t.Fatalf("save settings: %+v %v", active, err)
+		}
+	}
+	report := func(seq, channel, revision int64) domain.ProbeReplayEvent {
+		e := r.delivery(seq, 2, 1, domain.DeliveryStatusSent)
+		e.Delivery.DeliveryID, e.Delivery.NotificationID, e.Delivery.NotificationVersion = fmt.Sprintf("99999999-9999-4999-8999-%012d", seq), channel, revision
+		return e
+	}
+	save(2, "UPDATE notifications SET active = ? WHERE id = ?", disabled)
+	save(3, "UPDATE escalation_policies SET enabled = ? WHERE id = ?", policy.ID)
+	// The step raises the version of the outage, and its alerts refer to that.
+	opened, stepped, due, first := r.incident(1, 1), r.incident(2, 1), r.at, int64(1)
+	stepped.Incident.TransitionVersion = 2
+	for _, e := range []domain.ProbeReplayEvent{opened, stepped} {
+		e.Incident.ConfigRevision, e.Incident.EscalationPolicyID, e.Incident.EscalationPolicyVersion = 2, policy.ID, 2
+	}
+	opened.Incident.EscalationStatus, opened.Incident.EscalationNextStep, opened.Incident.EscalationNextRunAt = domain.EscalationStatePending, &first, &due
+	stepped.Incident.EscalationStatus = domain.EscalationStateDone
+	result := r.ingest(t, r.batch(opened, stepped, report(3, step, 2), report(4, disabled, 2), report(5, foreign, 2), report(6, step, 3)))
+	refused := make([]string, 0, len(result.Rejected))
+	for _, rejection := range result.Rejected {
+		refused = append(refused, fmt.Sprintf("%d %s", rejection.Seq, rejection.Code))
+	}
+	if want := []string{"4 channel_unauthorized", "5 channel_unauthorized", "6 channel_unauthorized"}; !slices.Equal(refused, want) {
+		t.Fatalf("refused %q; want %q", refused, want)
+	}
+	var history []int64
+	if err := r.f.db.NewRaw("SELECT notification_id FROM probe_delivery_events").Scan(t.Context(), &history); err != nil || !slices.Equal(history, []int64{step}) {
+		t.Fatalf("channels in the history %v, want %d: %v", history, step, err)
 	}
 }
 

@@ -305,6 +305,30 @@ a real hub and probe. Let the first send of an outage alert fail, start a mainte
 window before the retry and end it again. Expect one alert once the monitor's retries have
 failed again, for a monitor on the hub and for one on the probe.
 
+### Late and missing alerts
+
+An alert must not wait for another channel, for the database's clock or for a settings
+save. It must stay due until a channel could be told:
+
+```sh
+go test -race -count=1 ./internal/core/services -run '^Test(DeliveryConsumer|CertificateAlert|GroupAlert)_'
+go test -race -count=1 ./internal/adapters/repository/edge -run '^TestEdgeCertificateAlert'
+
+# Destructive repository fixtures: use ONLY an owned disposable MariaDB database.
+: "${TEST_MARIADB_DSN:?Set an owned disposable MariaDB test database}"
+go test -race -count=1 -v ./internal/adapters/repository -run '^(TestLocalDelivery(WithOtherDatabaseClock|HangingChannelDelaysOnlyItself|BurstLetsSavesIn|AcknowledgedWhileSending|WhileSettings(AreSaved|KeepChanging)|OpensAppliedRevisionsOnce|SurvivesConfigChurn)|TestHubOutageWithoutActiveChannelStaysDue|TestDeliveryOutboxContract|TestDeliveryFinishLockOrder|TestProbeReplayAcceptance)$'
+```
+
+The repository tests need both engines, with no skips. The clock test gives its MariaDB
+sessions a clock that is ten minutes or 200 milliseconds off. When you change this path,
+also run a real hub with remote probes set up. Take down several monitors that share a
+working channel and one that never answers. The working channel must get every alert
+within a few seconds of the check, also while a script adds, changes or deletes another
+monitor or links a channel several times per second. No change or deletion may fail, and
+none may wait for the last alert. Such a script shows two other limits: the hub drops a
+check result if settings are saved during the check, and on MariaDB adding a monitor can
+meet a deadlock.
+
 ### API key last use
 
 ```sh

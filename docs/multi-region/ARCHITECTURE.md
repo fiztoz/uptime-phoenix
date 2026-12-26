@@ -211,9 +211,12 @@ fail closed. Source drift before refresh remains retryable. Final local provider
 authorization repeats the comparison inside its existing configuration-authority
 transaction and still checks current claims, generation, monitor activity, channel
 links, incident lifecycle and source gates. It sends only current authenticated
-settings and does not rewrite the intent's original identity. The encoder/comparer
-and configuration protector are explicit adapter dependencies; without them,
-cross-revision work remains ineligible.
+settings and does not rewrite the intent's original identity. An applied revision
+never changes, so each of the two checks opens it only once and then compares
+digests of its channels. Otherwise every save since the alert was queued would make
+both checks longer, and they lock all settings. The encoder and configuration
+protector are explicit adapter dependencies; without them, cross-revision work
+remains ineligible.
 
 A remote probe applies the same rule to its own queued alerts, and so does the hub
 to its alerts about a probe's connection. The probe walks the snapshots it retained
@@ -248,6 +251,46 @@ the new alert also restarts the monitor's reminder interval. Metadata cleanup on
 probe keeps the newest sent or superseded alert of each channel while its incident is
 open, because it is the only record of whether the alert is due.
 
+The alert for an outage, a capacity problem or a certificate stays due as well if it had no
+active channel to go to. The first check after a channel is active raises it, once, if the
+problem is still there and nobody has acknowledged it. A channel that is turned on after
+another one got the alert receives the next one. There is no queued alert that shows this
+state, so each path keeps its own mark. A hub with remote probes set up
+(`PROBE_SECRET_KEY_FILE`) queues the outage and escalation alerts of monitors; it stores the
+time of the last alert only together with a queued one. A hub without them sends every alert
+right away; it leaves `initial_notified_at` empty. A folder's `last_status` does not change to
+down. On a probe the outage and capacity cursors only move with an alert, and the certificate
+cursor has `alert_due_version`. Two kinds of alerts are different. An escalation step whose
+channels are all off when it is due is used up. And the hub sends probe connection alerts with
+the settings that the probe has applied, so a channel that is turned on while the connection is
+lost only counts once the probe is back.
+
+A hub process sends the queued alerts one after the other for each channel. Channels do not
+wait for each other, so one that hangs delays only its own alerts. A folder alert is not
+queued: it goes to one channel after the other. With several hub processes, a channel can get
+several alerts at the same time. An alert is claimed right before it is sent, for one minute. A
+send ends after 30 seconds at the latest, so the claim outlasts it even for another hub process
+whose clock is [30 seconds ahead](M6_OPERATOR_REQUIREMENTS.md#4-clock-synchronization). The
+hub's clock writes the due time and the end of the claim, and only that clock judges them: the
+database clock is never exactly the same. Probe connection alerts and the optional aggregate
+alerts (`PROBES_AGGREGATE_PAGING_ENABLED`) work differently. They are sent one at a time over
+all channels, and their claims use the database clock.
+
+Only the sends and the storing of their results run side by side. The hub process claims and
+checks one alert at a time. The checks lock all settings, and on MariaDB a save that adds a
+row, such as a channel to a monitor, only gets in while nobody holds these locks. Checks that
+overlap would keep it waiting until the last alert of a burst is sent. The two checks of an
+alert follow each other directly, because the alert starts again if other settings are applied
+in between. If a database call hangs, the next alert waits for five seconds at most.
+
+Between saving settings and applying them, no alert passes the checks before a send
+(`ErrSettingsNotApplied`). This normally takes a moment. The alert keeps its claim and is
+tried again every second, for up to 15 seconds. After that, the hub claims no alerts until
+the settings are applied: every claim counts as one of the five tries of an alert. The
+checks report the same error if they lose against other changes four times in a row.
+MariaDB ends such a transaction whenever it had to wait for somebody who changed settings,
+because a `SERIALIZABLE` transaction takes its snapshot before it waits.
+
 On the hub, new settings do not change an open outage. Its version moves only when the
 outage is acknowledged or ends, because final authorization accepts an alert only for
 the current version. A new version for every settings save would block all alerts of the
@@ -276,8 +319,16 @@ partway through the locking scan. With `innodb_snapshot_isolation` (default ON
 since MariaDB 11.6.2), a row another transaction committed after that view fails
 the scan with Error 1020. No isolation level avoids it: READ COMMITTED's
 statement view and SERIALIZABLE both raise it. A claim is database-only work, so
-it reruns whole, up to four attempts with growing, jittered pauses. Completion checks the token, attempt and lease interval and
-atomically writes the outcome and queue state. Identical completion receipts are
+it reruns whole, up to four attempts with growing, jittered pauses. Finished
+rows stay in the table, and a claim has to pass all that are older than its
+first due row. So the hub looks for the oldest due time once a second, without
+locks (`OldestDueDelivery`). Its claims start there and leave out channels that
+are busy (`ClaimNextDelivery`). Completion checks the token, attempt and lease
+interval and atomically writes the outcome and queue state. On MariaDB it locks
+the probe's registration before the incident, because the outcome refers to
+both. The checks before another send for the same incident use that order, so a
+settings save that waits for the registration cannot close a lock cycle.
+Identical completion receipts are
 idempotent; a stale or conflicting receipt fails. Queue times use UTC microseconds
 on both engines. Retrying results require a later due time and a bounded diagnostic
 code; no raw provider errors or provider credentials are persisted in this queue.
@@ -509,7 +560,7 @@ Use a dedicated edge schema and migration runner under `internal/adapters/reposi
 | `edge_config` | Desired staging snapshot and active snapshot revision/hash, immutable canonical snapshot bytes protected at rest |
 | `edge_assignments` | Materialized active assignment generation and scheduler data |
 | `edge_regional_state` | Last evaluated state, counts, certificate/condition state, source incident IDs |
-| `edge_cert_alert_state` | Source-owned certificate cursor: delivered threshold, its exact expiry, the one open certificate incident, and a fence version |
+| `edge_cert_alert_state` | Source-owned certificate cursor: delivered threshold, its exact expiry, the one open certificate incident, whether its alert is still due, and a fence version |
 | `edge_telemetry_outbox` | Ordered durable events with stream/seq, serialized size, class, observed time, send status |
 | `edge_delivery_outbox` | Durable provider intents, attempts, next retry, incident state and channel version |
 | `edge_alerts` | Regional/watchdog incident lifecycle, acknowledgement and escalation progress |

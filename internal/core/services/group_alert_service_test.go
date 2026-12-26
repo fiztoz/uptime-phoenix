@@ -3,6 +3,8 @@ package services
 import (
 	"context"
 	"errors"
+	"fmt"
+	"slices"
 	"sync"
 	"testing"
 	"time"
@@ -270,6 +272,68 @@ func TestGroupAlert_RecoveryAlertsOnce(t *testing.T) {
 	h.beat(t, api, domain.StatusUp)
 	if got := h.sender.count(); got != 2 {
 		t.Errorf("steady-UP folder alerted again (total %d)", got)
+	}
+}
+
+// A folder whose only provider is off or was removed has told nobody about its outage.
+func TestGroupAlert_OutageWithoutActiveProviderStaysDue(t *testing.T) {
+	const down, up = domain.StatusDown, domain.StatusUp
+	for _, tc := range []struct {
+		name        string
+		before, off []domain.Status // with the provider on, then off
+		after       domain.Status   // with the provider on again
+		want        []domain.Status
+	}{
+		{"turned on during the outage", []domain.Status{up}, []domain.Status{down, down}, down, []domain.Status{down}},
+		{"first check ever", nil, []domain.Status{down}, down, []domain.Status{down}},
+		{"recovered first", []domain.Status{up}, []domain.Status{down, up}, up, nil},
+		{"alerted before", []domain.Status{down}, []domain.Status{down}, down, []domain.Status{down}},
+		{"down again", []domain.Status{down}, []domain.Status{up, down}, down, []domain.Status{down, down}},
+		{"recovered after an alert", []domain.Status{down}, []domain.Status{up}, up, []domain.Status{down}},
+	} {
+		for _, removed := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s/removed=%t", tc.name, removed), func(t *testing.T) {
+				h := newGalertHarness(t)
+				g := h.addGroup(t, "payments", domain.GroupConditionWorstOfChildren, nil)
+				h.addProvider(t, "pager", g.ID)
+				api := h.addMonitor(1, g.ID)
+				turn := func(on bool) {
+					provider, err := h.notifs.GetByID(t.Context(), 1)
+					if err != nil {
+						t.Fatal(err)
+					}
+					switch {
+					case removed && on:
+						err = h.groupNotif.Attach(t.Context(), g.ID, provider.ID)
+					case removed:
+						err = h.groupNotif.Detach(t.Context(), g.ID, provider.ID)
+					default:
+						provider.Active = on
+						err = h.notifs.Update(t.Context(), provider)
+					}
+					if err != nil {
+						t.Fatal(err)
+					}
+				}
+				for _, status := range tc.before {
+					h.beat(t, api, status)
+				}
+				turn(false)
+				for _, status := range tc.off {
+					h.beat(t, api, status)
+				}
+				turn(true)
+				h.beat(t, api, tc.after)
+				h.beat(t, api, tc.after)
+				got := make([]domain.Status, 0, len(h.sender.sent))
+				for _, alert := range h.sender.sent {
+					got = append(got, alert.Status)
+				}
+				if !slices.Equal(got, tc.want) {
+					t.Fatalf("sent %v; want %v", got, tc.want)
+				}
+			})
+		}
 	}
 }
 

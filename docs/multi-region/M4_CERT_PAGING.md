@@ -26,6 +26,14 @@ certificate's history. A `version` column fences every cursor write the same way
 the state sequence fences retry state — a record built against a superseded
 cursor returns `ErrStaleLocalState` and is re-evaluated rather than applied.
 
+When a threshold is crossed while no channel is active, the incident opens and
+`alert_due_version` is set to the new `version` of the row. The next check with an active
+channel then queues the alert for the same incident. Every change raises `version`, so the
+mark never outlives a new threshold or a renewed certificate, even if an older probe build
+that does not know the column makes the change.
+Migration `019` adds the column without setting it for incidents that are already open:
+nothing shows whether their alert was sent.
+
 Incidents and the cursor are source-owned. The cursor never crosses the wire: the
 hub sees `alert.transition` events carrying the immutable certificate subject
 (threshold plus exact expiry) and `delivery.result` events with event kind
