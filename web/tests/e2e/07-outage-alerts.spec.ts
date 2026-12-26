@@ -93,10 +93,8 @@ class Hub {
     id: number;
     report: (status: "up" | "down") => Promise<void>;
   }> {
-    const monitor = await this.call<{
-      id: number;
-      config: { push_token: string };
-    }>("POST", "/monitors", {
+    const pushToken = crypto.randomUUID();
+    const { id } = await this.call<{ id: number }>("POST", "/monitors", {
       name: uniqueName("Outage"),
       type: "push",
       active: true,
@@ -105,20 +103,19 @@ class Hub {
       retry_interval: 3600,
       max_retries: 0,
       resend_interval: 0,
-      config: {},
+      config: { push_token: pushToken },
     });
     return {
-      id: monitor.id,
+      id,
       // A hub with remote probes takes results only once the saved settings are applied.
       report: (status) =>
         expect
           .poll(
             async () =>
               (
-                await this.request.post(
-                  `${API_BASE}/api/push/${monitor.config.push_token}`,
-                  { data: { status, msg: `reported ${status}` } },
-                )
+                await this.request.post(`${API_BASE}/api/push/${pushToken}`, {
+                  data: { status, msg: `reported ${status}` },
+                })
               ).status(),
             { timeout: 30_000, message: `the hub should store ${status}` },
           )
