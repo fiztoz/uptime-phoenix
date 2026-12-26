@@ -54,7 +54,6 @@ func TestLocalDeliveryDroppedAlertIsRaisedAgain(t *testing.T) {
 					if err := p.heartbeats.Record(ctx, p.monitor, ports.CheckResult{Status: status, Message: "refused", AssignmentGeneration: 1, ConfigRevision: revision}); err != nil {
 						t.Fatal(err)
 					}
-					time.Sleep(20 * time.Millisecond) // the last check before sending uses the database clock
 				}
 				now := time.Now().UTC()
 				if tc.name == "maintenance, one of two channels" || tc.name == "channel edited while another one waits" {

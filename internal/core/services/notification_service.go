@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -287,14 +288,20 @@ func (s *NotificationService) tagsForMonitor(ctx context.Context, monitorID int6
 	return tags
 }
 
+// errNoActiveChannel means that an alert had nobody to go to.
+var errNoActiveChannel = errors.New("notification service: no active channel")
+
 // Dispatch sends a pre-built AlertContext to every active notification attached
-// to the monitor. Used by status-change Notify and by CertificateAlertService
-// (certificate_expiry). Provider failures are logged; they do not fail the
-// overall call or the heartbeat path that invoked it.
+// to the monitor. Used by status-change Notify. Provider failures are logged; they
+// do not fail the overall call or the heartbeat path that invoked it. Without an
+// active channel it returns errNoActiveChannel.
 func (s *NotificationService) Dispatch(ctx context.Context, monitor *domain.Monitor, alert domain.AlertContext) error {
 	notifications, err := s.repo.GetByMonitorID(ctx, monitor.ID)
 	if err != nil {
 		return fmt.Errorf("notification service: get by monitor: %w", err)
+	}
+	if !slices.ContainsFunc(notifications, func(n *domain.Notification) bool { return n.Active }) {
+		return errNoActiveChannel
 	}
 	includeByID := s.includeTargetByNotification(ctx, monitor.ID)
 

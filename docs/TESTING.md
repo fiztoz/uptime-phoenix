@@ -305,6 +305,30 @@ a real hub and probe. Let the first send of an outage alert fail, start a mainte
 window before the retry and end it again. Expect one alert once the monitor's retries have
 failed again, for a monitor on the hub and for one on the probe.
 
+### Late and missing alerts
+
+An alert must not wait for another channel, for the database's clock or for a settings
+save. It must stay due until a channel could be told:
+
+```sh
+go test -race -count=1 ./internal/core/services -run '^Test(DeliveryConsumer|CertificateAlert|GroupAlert)_'
+go test -race -count=1 ./internal/adapters/repository/edge -run '^TestEdgeCertificateAlert'
+
+# Destructive repository fixtures: use ONLY an owned disposable MariaDB database.
+: "${TEST_MARIADB_DSN:?Set an owned disposable MariaDB test database}"
+go test -race -count=1 -v ./internal/adapters/repository -run '^(TestLocalDelivery(WithOtherDatabaseClock|HangingChannelDelaysOnlyItself|BurstLetsSavesIn|AcknowledgedWhileSending|WhileSettings(AreSaved|KeepChanging)|OpensAppliedRevisionsOnce|SurvivesConfigChurn)|TestHubOutageWithoutActiveChannelStaysDue|TestDeliveryOutboxContract|TestDeliveryFinishLockOrder|TestProbeReplayAcceptance)$'
+```
+
+The repository tests need both engines, with no skips. The clock test gives its MariaDB
+sessions a clock that is ten minutes or 200 milliseconds off. When you change this path,
+also run a real hub with remote probes set up. Take down several monitors that share a
+working channel and one that never answers. The working channel must get every alert
+within a few seconds of the check, also while a script adds, changes or deletes another
+monitor or links a channel several times per second. No change or deletion may fail, and
+none may wait for the last alert. Such a script shows two other limits: the hub drops a
+check result if settings are saved during the check, and on MariaDB adding a monitor can
+meet a deadlock.
+
 ### API key last use
 
 ```sh
@@ -1591,7 +1615,10 @@ The expensive `internal/adapters/repository` package exceeded the former single
 example and fuzz-seed names, sorts them, and distributes whole parents round-robin
 across six runners (`--count 6`, the script default; five until shard 0 reached the 50-minute job limit). Every selected parent runs **all** its subtests with `-race`,
 `-count=1` and the unchanged `-timeout 40m` per shard (while unsharded full-suite runs in `make gate-full` and `scripts/m6_dual_engine_gate.py` use `-timeout 3600s`; avoid running an unsharded `Operative|Cutover|AggregateStandby|AlertDeliveryGate|Delivery|Preparation|Probe` mega-regex with `-timeout 40m`, as it selects 92 of 236 top-level parents and can hit the 40m ceiling during `TestLocalDeliveryConfigContract` (#224)). Do not split assertions or skip slow
-cases to meet the budget. The `backend` check still builds, vets, lints, scans
+cases to meet the budget. With `-race`, applying every migration again took several
+seconds for each SQLite case, which was most of the time of these jobs.
+`newProbeRegistryFixture` therefore migrates SQLite once per test binary and gives
+every test its own copy of that file. Use it for new tests. The `backend` check still builds, vets, lints, scans
 vulnerabilities and runs every other Go package, including repository subpackages.
 Shard 0 also runs all current/future repository subpackages with the disposable
 MariaDB configuration, preserving the original actual-engine contract surface.

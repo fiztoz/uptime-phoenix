@@ -49,7 +49,7 @@ type reviewPipeline struct {
 	monitor    *domain.Monitor
 	heartbeats *services.HeartbeatService
 	consumer   *services.DeliveryOutboxConsumer
-	outbox     ports.DeliveryOutboxRepository
+	outbox     ports.LocalDeliveryQueue
 	sender     *reviewSender
 	active     ports.ProbeConfigActivationRepository
 }
@@ -175,7 +175,7 @@ func newReviewPipeline(t *testing.T, engine string, activate bool) reviewPipelin
 		heartbeats.SetMonitorNotificationRepo(repos.MonitorNotificationRepo)
 	}
 	heartbeats.SetDispatcher(dispatcher)
-	outbox := f.commits.(ports.DeliveryOutboxRepository)
+	outbox := f.commits.(ports.LocalDeliveryQueue)
 	consumer := services.NewDeliveryOutboxConsumer(outbox, repos.NotificationRepo, services.DefaultDeliveryConsumerConfig())
 	consumer.SetAssignmentRepository(f.assignments)
 	consumer.SetActivationRepository(active)
@@ -210,7 +210,7 @@ func (p reviewPipeline) record(t *testing.T, status domain.Status) {
 }
 func (p reviewPipeline) send(t *testing.T) {
 	t.Helper()
-	if _, err := p.consumer.ProcessBatch(context.Background(), domain.LocalProbeID, time.Now().UTC(), 50); err != nil {
+	if _, err := p.consumer.ProcessBatch(context.Background(), domain.LocalProbeID, nil); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -963,7 +963,6 @@ func testLocalDeliveryCompleteEscalationBehavior(t *testing.T, engine, saved str
 			t.Fatal(err)
 		}
 	}
-	time.Sleep(20 * time.Millisecond) // the last check before sending uses the database clock
 	p.send(t)
 	if len(p.sender.alerts) != want {
 		t.Fatalf("expected total %d alerts, got %d", want, len(p.sender.alerts))
@@ -1243,7 +1242,7 @@ func testLocalDeliveryAckURLMustIncludePublicURL(t *testing.T, engine string) {
 	}); err != nil {
 		t.Fatalf("record status: %v", err)
 	}
-	if _, err := consumer.ProcessBatch(ctx, domain.LocalProbeID, time.Now().UTC(), 50); err != nil {
+	if _, err := consumer.ProcessBatch(ctx, domain.LocalProbeID, nil); err != nil {
 		t.Fatal(err)
 	}
 	if len(p.sender.alerts) != 1 {

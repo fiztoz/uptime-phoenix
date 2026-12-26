@@ -1,22 +1,31 @@
 package services
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
+	"maps"
+	"slices"
+	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/fiztoz/uptime-phoenix/internal/core/domain"
 	"github.com/fiztoz/uptime-phoenix/internal/core/ports"
 )
 
-// fakeDeliveryOutboxRepo implements ports.DeliveryOutboxRepository in-memory for testing.
+// fakeDeliveryOutboxRepo implements ports.LocalDeliveryQueue in-memory for testing,
+// without ClaimDeliveries.
 type fakeDeliveryOutboxRepo struct {
+	ports.LocalDeliveryQueue
 	mu         sync.Mutex
 	intents    map[string]*domain.QueuedDelivery
 	finishLogs []domain.DeliveryResult
+	looks      int // for the longest due alert
 }
 
 func newFakeDeliveryOutboxRepo() *fakeDeliveryOutboxRepo {
@@ -25,34 +34,49 @@ func newFakeDeliveryOutboxRepo() *fakeDeliveryOutboxRepo {
 	}
 }
 
-func (r *fakeDeliveryOutboxRepo) ClaimDeliveries(_ context.Context, probeID string, at time.Time, lease time.Duration, limit int) ([]domain.QueuedDelivery, error) {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-
-	var claimed []domain.QueuedDelivery
-	until := at.Add(lease)
+// due returns what can be claimed, the longest due first.
+func (r *fakeDeliveryOutboxRepo) due(probeID string, at time.Time) []*domain.QueuedDelivery {
+	var due []*domain.QueuedDelivery
 	for _, intent := range r.intents {
-		if intent.ProbeID != probeID {
-			continue
-		}
-		if intent.Status == domain.DeliveryStatusPending ||
+		if intent.ProbeID == probeID && !at.Before(intent.AvailableAt) && (intent.Status == domain.DeliveryStatusPending ||
 			intent.Status == domain.DeliveryStatusRetrying ||
-			(intent.Status == domain.DeliveryStatusLeased && intent.LeaseUntil != nil && at.After(*intent.LeaseUntil)) {
-			if at.Before(intent.AvailableAt) {
-				continue
-			}
-			intent.Status = domain.DeliveryStatusLeased
-			intent.Attempt++
-			intent.LeaseToken = fmt.Sprintf("token-%d", intent.Attempt)
-			intent.LeasedAt = &at
-			intent.LeaseUntil = &until
-			claimed = append(claimed, *intent)
-			if len(claimed) >= limit {
-				break
-			}
+			(intent.Status == domain.DeliveryStatusLeased && intent.LeaseUntil != nil && at.After(*intent.LeaseUntil))) {
+			due = append(due, intent)
 		}
 	}
-	return claimed, nil
+	slices.SortFunc(due, func(a, b *domain.QueuedDelivery) int {
+		return cmp.Or(a.AvailableAt.Compare(b.AvailableAt), cmp.Compare(a.DeliveryID, b.DeliveryID))
+	})
+	return due
+}
+
+func (r *fakeDeliveryOutboxRepo) OldestDueDelivery(_ context.Context, probeID string, at time.Time) (time.Time, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.looks++
+	if due := r.due(probeID, at); len(due) > 0 {
+		return due[0].AvailableAt, nil
+	}
+	return time.Time{}, nil
+}
+
+func (r *fakeDeliveryOutboxRepo) ClaimNextDelivery(_ context.Context, probeID string, at, since time.Time, lease time.Duration, busy []int64) (*domain.QueuedDelivery, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	for _, intent := range r.due(probeID, at) {
+		if intent.AvailableAt.Before(since) || slices.Contains(busy, intent.NotificationID) {
+			continue
+		}
+		until := at.Add(lease)
+		intent.Status = domain.DeliveryStatusLeased
+		intent.Attempt++
+		intent.LeaseToken = fmt.Sprintf("token-%d", intent.Attempt)
+		intent.LeasedAt = &at
+		intent.LeaseUntil = &until
+		claimed := *intent
+		return &claimed, nil
+	}
+	return nil, nil
 }
 
 func (r *fakeDeliveryOutboxRepo) FinishDelivery(_ context.Context, claim domain.DeliveryClaim, result domain.DeliveryResult) error {
@@ -699,6 +723,7 @@ func TestDeliveryConsumer_T26_ProviderAcceptsThenProbeCrashes(t *testing.T) {
 			ProbeID:        domain.LocalProbeID,
 			NotificationID: notif.ID,
 			EventKind:      domain.DeliveryEventStatusChange,
+			AvailableAt:    now,
 		},
 		MonitorID:            1,
 		AssignmentGeneration: 1,
@@ -728,7 +753,7 @@ func TestDeliveryConsumer_T26_ProviderAcceptsThenProbeCrashes(t *testing.T) {
 	reclaimTime := until.Add(1 * time.Second)
 	consumer2.now = func() time.Time { return reclaimTime }
 
-	processed, err := consumer2.ProcessBatch(ctx, domain.LocalProbeID, reclaimTime, 10)
+	processed, err := consumer2.ProcessBatch(ctx, domain.LocalProbeID, nil)
 	if err != nil {
 		t.Fatalf("ProcessBatch: %v", err)
 	}
@@ -749,6 +774,353 @@ func TestDeliveryConsumer_T26_ProviderAcceptsThenProbeCrashes(t *testing.T) {
 	if finalIntent.Attempt != 2 {
 		t.Errorf("attempt = %d; want 2", finalIntent.Attempt)
 	}
+}
+
+// channelLogSender needs 300 ms per alert. The channel "hanging" never answers.
+type channelLogSender struct {
+	mu    sync.Mutex
+	start time.Time
+	sent  map[string][]string // by channel: the alert and when its send began
+}
+
+func (s *channelLogSender) Type() string                  { return "mock" }
+func (s *channelLogSender) Validate(map[string]any) error { return nil }
+func (s *channelLogSender) Send(ctx context.Context, config map[string]any, alert domain.AlertContext) error {
+	channel := config["name"].(string)
+	s.mu.Lock()
+	s.sent[channel] = append(s.sent[channel], fmt.Sprintf("%d at %s", alert.MonitorID, time.Since(s.start)))
+	s.mu.Unlock()
+	if channel == "hanging" {
+		<-ctx.Done()
+		return ctx.Err()
+	}
+	time.Sleep(300 * time.Millisecond)
+	return nil
+}
+
+// sendLoop is a consumer with an empty queue and a few channels.
+type sendLoop struct {
+	*DeliveryOutboxConsumer
+	queued   *fakeDeliveryOutboxRepo
+	sender   *channelLogSender
+	channels map[string]int64
+}
+
+func newSendLoop(t *testing.T, outbox ports.LocalDeliveryQueue, queued *fakeDeliveryOutboxRepo, channels ...string) *sendLoop {
+	t.Helper()
+	notifs := newFakeNotifRepo()
+	l := &sendLoop{NewDeliveryOutboxConsumer(outbox, notifs, DefaultDeliveryConsumerConfig()), queued,
+		&channelLogSender{start: time.Now(), sent: map[string][]string{}}, map[string]int64{}}
+	l.RegisterSender(l.sender)
+	for _, name := range channels {
+		n := &domain.Notification{Name: name, Type: "mock", Active: true, Config: map[string]any{"name": name}}
+		if err := notifs.Create(t.Context(), n); err != nil {
+			t.Fatal(err)
+		}
+		l.channels[name] = n.ID
+	}
+	return l
+}
+
+func (l *sendLoop) queue(channel string, monitorID int64) {
+	l.queued.mu.Lock()
+	defer l.queued.mu.Unlock()
+	id := fmt.Sprintf("%s-%03d", channel, monitorID)
+	l.queued.intents[id] = &domain.QueuedDelivery{
+		DeliveryIntent: domain.DeliveryIntent{DeliveryID: id, ProbeID: domain.LocalProbeID, NotificationID: l.channels[channel], EventKind: domain.DeliveryEventStatusChange, AvailableAt: time.Now()},
+		MonitorID:      monitorID, AssignmentGeneration: 1, CheckStatus: domain.StatusDown, Status: domain.DeliveryStatusPending,
+	}
+}
+
+// Many alerts can wait at once, for example when a whole site is down. None of
+// them may be cut off or wait for a channel that is not its own.
+func TestDeliveryConsumer_ChannelsDoNotWaitForEachOther(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		outbox := newFakeDeliveryOutboxRepo()
+		l := newSendLoop(t, outbox, outbox, "hanging", "busy")
+		l.queue("hanging", 1)
+		l.queue("hanging", 2)
+		for monitorID := range int64(20) {
+			l.queue("busy", monitorID+1)
+		}
+		go func() {
+			time.Sleep(7500 * time.Millisecond)
+			if waiting, err := outbox.GetDeliveryIntent(t.Context(), domain.LocalProbeID, "hanging-002"); err != nil || waiting.Status != domain.DeliveryStatusPending {
+				t.Errorf("an alert is %+v while it waits for its channel: %v", waiting, err)
+			}
+			l.queue("busy", 21) // Only the hanging channel is in use now.
+		}()
+
+		ticker := time.NewTicker(time.Second)
+		defer ticker.Stop()
+		processed, err := l.ProcessBatch(t.Context(), domain.LocalProbeID, ticker.C)
+		if err != nil || processed != 23 {
+			t.Fatalf("processed %d alerts, %v; want 23", processed, err)
+		}
+		want := map[string][]string{"hanging": {"1 at 0s", "2 at 10s"}}
+		for n := range 20 {
+			want["busy"] = append(want["busy"], fmt.Sprintf("%d at %s", n+1, time.Duration(n)*300*time.Millisecond))
+		}
+		want["busy"] = append(want["busy"], "21 at 8s")
+		for channel := range want {
+			if !slices.Equal(l.sender.sent[channel], want[channel]) {
+				t.Errorf("channel %s got %q; want %q", channel, l.sender.sent[channel], want[channel])
+			}
+		}
+		for id, intent := range outbox.intents {
+			status := domain.DeliveryStatusSent
+			if intent.NotificationID == l.channels["hanging"] {
+				status = domain.DeliveryStatusRetrying
+			}
+			if intent.Status != status || intent.Attempt != 1 {
+				t.Errorf("%s is %s after %d attempts; want %s after one", id, intent.Status, intent.Attempt, status)
+			}
+		}
+	})
+}
+
+// The queue keeps finished alerts, so the look for the longest due one gets slower with
+// every alert that was ever sent. A burst must not need one for each of its alerts.
+func TestDeliveryConsumer_LooksForTheStartOnceASecond(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		outbox := newFakeDeliveryOutboxRepo()
+		l := newSendLoop(t, outbox, outbox, "busy", "other")
+		for _, channel := range []string{"busy", "other"} {
+			for monitorID := range int64(5) {
+				l.queue(channel, monitorID+1)
+				time.Sleep(time.Second)
+			}
+		}
+		processed, err := l.ProcessBatch(t.Context(), domain.LocalProbeID, nil)
+		if err != nil || processed != 10 || outbox.looks != 1 {
+			t.Fatalf("processed %d alerts with %d looks, %v; want 10 with one", processed, outbox.looks, err)
+		}
+
+		// Older alerts can become free later, for example when the leases of a hub
+		// process that has stopped end. The oldest is for a channel that is always busy.
+		until := time.Now().Add(2500 * time.Millisecond)
+		for _, channel := range []string{"busy", "other"} {
+			l.queue(channel, 6)
+			older := outbox.intents[channel+"-006"]
+			older.Status, older.LeaseUntil = domain.DeliveryStatusLeased, &until
+			time.Sleep(500 * time.Millisecond)
+		}
+		for monitorID := range int64(23) {
+			l.queue("busy", monitorID+7)
+		}
+		outbox.looks = 0
+		ticker := time.NewTicker(time.Second)
+		defer ticker.Stop()
+		processed, err = l.ProcessBatch(t.Context(), domain.LocalProbeID, ticker.C)
+		if err != nil || processed != 25 || outbox.looks != 8 {
+			t.Fatalf("processed %d alerts with %d looks in 7.2 seconds, %v; want 25 with 8", processed, outbox.looks, err)
+		}
+		// Their leases end after 14s, and the next tick is at 14.5s.
+		for channel, want := range map[string]string{"other": "6 at 14.5s", "busy": "6 at 14.6s"} {
+			if sent := l.sender.sent[channel]; !slices.Contains(sent, want) {
+				t.Errorf("channel %s got %q; want %q", channel, sent, want)
+			}
+		}
+	})
+}
+
+// A shutdown ends the running sends instead of waiting for the providers.
+func TestDeliveryConsumer_StopsWithItsContext(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		outbox := newFakeDeliveryOutboxRepo()
+		l := newSendLoop(t, outbox, outbox, "hanging")
+		l.queue("hanging", 1)
+		ctx, cancel := context.WithTimeout(t.Context(), 2*time.Second)
+		defer cancel()
+		if _, err := l.ProcessBatch(ctx, domain.LocalProbeID, nil); time.Since(l.sender.start) != 2*time.Second {
+			t.Fatalf("stopped after %s: %v; want 2s", time.Since(l.sender.start), err)
+		}
+	})
+}
+
+// stuckOutbox does not answer the first claim and the first lookup.
+type stuckOutbox struct {
+	*fakeDeliveryOutboxRepo
+	claimed, lookedUp atomic.Bool
+}
+
+func (r *stuckOutbox) ClaimNextDelivery(ctx context.Context, probeID string, at, since time.Time, lease time.Duration, busy []int64) (*domain.QueuedDelivery, error) {
+	if !r.claimed.Swap(true) {
+		<-ctx.Done()
+		return nil, ctx.Err()
+	}
+	return r.fakeDeliveryOutboxRepo.ClaimNextDelivery(ctx, probeID, at, since, lease, busy)
+}
+
+func (r *stuckOutbox) GetDeliveryIntent(ctx context.Context, probeID, id string) (*domain.QueuedDelivery, error) {
+	if !r.lookedUp.Swap(true) {
+		<-ctx.Done()
+		return nil, ctx.Err()
+	}
+	return r.fakeDeliveryOutboxRepo.GetDeliveryIntent(ctx, probeID, id)
+}
+
+func TestDeliveryConsumer_StuckDatabaseCallEnds(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		outbox := &stuckOutbox{fakeDeliveryOutboxRepo: newFakeDeliveryOutboxRepo()}
+		l := newSendLoop(t, outbox, outbox.fakeDeliveryOutboxRepo, "busy", "other")
+		l.queue("busy", 1)
+		l.queue("busy", 2)
+		if _, err := l.ProcessBatch(t.Context(), domain.LocalProbeID, nil); err == nil || time.Since(l.sender.start) != 5*time.Second {
+			t.Fatalf("stuck claim ended after %s: %v; want 5s", time.Since(l.sender.start), err)
+		}
+		// The turn of the stuck alert ends after five seconds.
+		go func() {
+			time.Sleep(1500 * time.Millisecond)
+			l.queue("other", 3)
+		}()
+		ticker := time.NewTicker(time.Second)
+		defer ticker.Stop()
+		if _, err := l.ProcessBatch(t.Context(), domain.LocalProbeID, ticker.C); err != nil {
+			t.Fatal(err)
+		}
+		if want := map[string][]string{"busy": {"2 at 35s"}, "other": {"3 at 10s"}}; !maps.EqualFunc(l.sender.sent, want, slices.Equal) {
+			t.Fatalf("sent %q; want %q", l.sender.sent, want)
+		}
+		if first := outbox.intents["busy-001"]; first.Status != domain.DeliveryStatusLeased || time.Until(*first.LeaseUntil) <= 0 {
+			t.Fatalf("the stuck alert is %+v; its lease has to outlast the try", first)
+		}
+	})
+}
+
+// savedSettings are applied only at a certain time.
+type savedSettings struct {
+	consumerTestActivationRepo
+	applied time.Time
+	err     error // until then
+	looks   int   // before a claim
+	config  domain.LocalProbeConfigDefinition
+}
+
+// settings links the monitors 1 to count to every channel.
+func (l *sendLoop) settings(count int64) savedSettings {
+	s := savedSettings{config: domain.LocalProbeConfigDefinition{Revision: 1},
+		consumerTestActivationRepo: consumerTestActivationRepo{active: map[string]*domain.ProbeActiveConfig{domain.LocalProbeID: {Revision: 1}}}}
+	for name, id := range l.channels {
+		s.config.Notifications = append(s.config.Notifications, &domain.Notification{ID: id, Type: "mock", Active: true, Config: map[string]any{"name": name}})
+	}
+	for monitorID := range count {
+		a := domain.ProbeConfigAssignment{Generation: 1, Monitor: &domain.Monitor{ID: monitorID + 1, Active: true}}
+		for _, id := range l.channels {
+			a.NotificationLinks = append(a.NotificationLinks, domain.MonitorNotification{MonitorID: monitorID + 1, NotificationID: id})
+		}
+		s.config.Assignments = append(s.config.Assignments, a)
+	}
+	return s
+}
+
+func (r *savedSettings) ReadAppliedLocal(ctx context.Context) (*domain.LocalProbeConfigDefinition, error) {
+	r.looks++
+	return r.ReadAppliedLocalDelivery(ctx, 0, 0)
+}
+
+func (r *savedSettings) ReadAppliedLocalDelivery(context.Context, int64, int64) (*domain.LocalProbeConfigDefinition, error) {
+	if time.Now().Before(r.applied) {
+		return nil, r.err
+	}
+	return &r.config, nil
+}
+
+func TestDeliveryConsumer_WaitsForSavedSettings(t *testing.T) {
+	for _, tc := range []struct {
+		name         string
+		appliedAfter time.Duration
+		err          error
+		sent         []string
+		tries        [2]int64 // of each alert
+	}{
+		{"applied", 0, ports.ErrSettingsNotApplied, []string{"1 at 0s", "2 at 300ms"}, [2]int64{1, 1}},
+		{"applied later", 2500 * time.Millisecond, ports.ErrSettingsNotApplied, []string{"1 at 3s", "2 at 3.3s"}, [2]int64{1, 1}},
+		// The first alert gave up. Its lease ends after a minute.
+		{"applied after 20 seconds", 20 * time.Second, ports.ErrSettingsNotApplied, []string{"2 at 20s", "1 at 1m1s"}, [2]int64{2, 1}},
+		{"applied after 10 minutes", 10 * time.Minute, ports.ErrSettingsNotApplied, []string{"1 at 10m0s", "2 at 10m0.3s"}, [2]int64{2, 1}},
+		{"another conflict", time.Second, ports.ErrConflict, []string{"1 at 1m1s", "2 at 1m1.3s"}, [2]int64{2, 2}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				outbox := newFakeDeliveryOutboxRepo()
+				l := newSendLoop(t, outbox, outbox, "busy")
+				l.queue("busy", 1)
+				l.queue("busy", 2)
+				settings := l.settings(2)
+				settings.applied, settings.err = time.Now().Add(tc.appliedAfter), tc.err
+				l.SetActivationRepository(&settings)
+				for second := range 900 {
+					time.Sleep(time.Until(l.sender.start.Add(time.Duration(second) * time.Second)))
+					if _, err := l.ProcessBatch(t.Context(), domain.LocalProbeID, nil); err != nil {
+						t.Fatal(err)
+					}
+				}
+				tries := [2]int64{outbox.intents["busy-001"].Attempt, outbox.intents["busy-002"].Attempt}
+				if !slices.Equal(l.sender.sent["busy"], tc.sent) || tries != tc.tries {
+					t.Fatalf("sent %q after %d tries; want %q after %d", l.sender.sent["busy"], tries, tc.sent, tc.tries)
+				}
+				// A look costs a lot on a large hub. The last one finds the settings applied.
+				if settings.looks > int(tc.appliedAfter/time.Second)+1 {
+					t.Fatalf("%d looks at settings that were applied after %s", settings.looks, tc.appliedAfter)
+				}
+			})
+		})
+	}
+}
+
+// slowChecks needs 50 ms for each of the two checks before a send.
+type slowChecks struct {
+	savedSettings
+	queued *fakeDeliveryOutboxRepo
+}
+
+func (c *slowChecks) ReadAppliedLocalDelivery(ctx context.Context, notificationID, revision int64) (*domain.LocalProbeConfigDefinition, error) {
+	time.Sleep(50 * time.Millisecond)
+	return c.savedSettings.ReadAppliedLocalDelivery(ctx, notificationID, revision)
+}
+
+func (c *slowChecks) AuthorizeLocalDelivery(ctx context.Context, claim domain.DeliveryClaim, _ domain.ProbeActiveConfig, _ time.Duration) (*domain.LocalProviderGrant, error) {
+	time.Sleep(50 * time.Millisecond)
+	delivery, err := c.queued.GetDeliveryIntent(ctx, claim.ProbeID, claim.DeliveryID)
+	if err != nil {
+		return nil, err
+	}
+	return &domain.LocalProviderGrant{AttemptID: claim.DeliveryID, Delivery: *delivery, Config: &c.config}, nil
+}
+
+func (*slowChecks) FinishSourceProviderAttempt(context.Context, string, domain.ProviderAttemptState) error {
+	return nil
+}
+
+// Checks that overlap keep out every save that adds a row. And if other alerts came
+// between the two checks of one, somebody who saves settings regularly could stop all.
+func TestDeliveryConsumer_ChecksOneAlertAtATime(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		outbox := newFakeDeliveryOutboxRepo()
+		l := newSendLoop(t, outbox, outbox, "a", "b")
+		checks := &slowChecks{l.settings(2), outbox}
+		l.SetActivationRepository(checks)
+		l.SetProviderAuthority(checks, checks)
+		for monitorID := range int64(2) {
+			l.queue("a", monitorID+1)
+			l.queue("b", monitorID+1)
+		}
+		if processed, err := l.ProcessBatch(t.Context(), domain.LocalProbeID, nil); err != nil || processed != 4 {
+			t.Fatalf("processed %d alerts, %v; want 4", processed, err)
+		}
+		// A send takes 300 ms. The checks for the other channel don't wait for it.
+		var begun []string
+		for _, sent := range l.sender.sent {
+			for _, alert := range sent {
+				begun = append(begun, strings.Fields(alert)[2])
+			}
+		}
+		slices.Sort(begun)
+		if want := []string{"100ms", "200ms", "500ms", "600ms"}; !slices.Equal(begun, want) {
+			t.Fatalf("sends began at %q; want %q", begun, want)
+		}
+	})
 }
 
 // The atomic recorder owns availability lifecycle and escalation registration.

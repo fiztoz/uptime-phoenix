@@ -43,6 +43,7 @@ type ProbeActivationStore struct {
 	db        *bun.DB
 	encoder   ports.LocalProbeConfigEncoder
 	protector ports.ProbeConfigProtector
+	channels  localChannelVersions
 }
 
 // NewProbeActivationStore constructs a store instance for MariaDB or SQLite.
@@ -327,7 +328,9 @@ func (r *ProbeActivationStore) ReadAppliedLocal(ctx context.Context) (*domain.Lo
 
 func readAppliedLocalTx(ctx context.Context, tx bun.Tx, encoder ports.LocalProbeConfigEncoder) (*domain.LocalProbeConfigDefinition, error) {
 	if tx.Dialect().Name() == dialect.SQLite {
-		if _, err := tx.NewUpdate().Table("probes").Set("id = id").Where("id = ?", domain.LocalProbeID).Exec(ctx); err != nil {
+		// Takes the write lock. Setting the id would make SQLite look at every stored
+		// alert, because each one refers to its probe.
+		if _, err := tx.NewUpdate().Table("probes").Set("revision = revision").Where("id = ?", domain.LocalProbeID).Exec(ctx); err != nil {
 			return nil, err
 		}
 	}
@@ -379,7 +382,7 @@ func readAppliedLocalTx(ctx context.Context, tx bun.Tx, encoder ports.LocalProbe
 	}
 	defer clear(document)
 	if fmt.Sprintf("%x", sha256.Sum256(document)) != active.SHA256 {
-		return nil, ports.ErrConflict
+		return nil, ports.ErrSettingsNotApplied
 	}
 	if err := readLocalRegionalApplicationsTx(ctx, tx, &resolved, active.SHA256); err != nil {
 		return nil, err
@@ -397,9 +400,16 @@ func runConfigAuthorityTx(ctx context.Context, db *bun.DB, fn func(context.Conte
 func runAuthorityTx(ctx context.Context, db *bun.DB, options *sql.TxOptions, fn func(context.Context, bun.Tx) error) error {
 	for attempt := 0; ; attempt++ {
 		err := db.RunInTx(ctx, options, fn)
-		var conflict *mysql.MySQLError
-		if attempt >= 3 || ctx.Err() != nil || !errors.As(err, &conflict) || (conflict.Number != 1020 && conflict.Number != 1213) {
+		if attempt >= 3 || ctx.Err() != nil || !lostToWriter(err) {
 			return err
 		}
 	}
+}
+
+// lostToWriter reports whether MariaDB rolled a transaction back because of another one.
+// A SERIALIZABLE transaction takes its snapshot before it waits for a lock. So whenever
+// it waits for somebody who is changing settings, their change is newer and ends it.
+func lostToWriter(err error) bool {
+	var conflict *mysql.MySQLError
+	return errors.As(err, &conflict) && (conflict.Number == 1020 || conflict.Number == 1213)
 }

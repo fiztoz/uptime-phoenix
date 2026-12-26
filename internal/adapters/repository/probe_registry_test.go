@@ -43,13 +43,41 @@ type probeRegistryFixture struct {
 	dsn            string
 }
 
+// migratedSQLite is an empty database with all migrations applied. Every test gets
+// its own copy: with the race detector, all migrations together take several seconds.
+var migratedSQLite = sync.OnceValues(func() ([]byte, error) {
+	dir, err := os.MkdirTemp("", "phoenix-migrated-")
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = os.RemoveAll(dir) }()
+	path := filepath.Join(dir, "migrated.db")
+	db, err := sqlite.NewDB("file:" + path)
+	if err != nil {
+		return nil, err
+	}
+	// Closing the last connection moves everything from the WAL into the file.
+	if err := errors.Join(repository.RunMigrations(db.DB, "sqlite"), db.Close()); err != nil {
+		return nil, err
+	}
+	return os.ReadFile(path)
+})
+
 func newProbeRegistryFixture(t *testing.T, engine string) probeRegistryFixture {
 	t.Helper()
 	var db *bun.DB
 	var err error
 	dsn := os.Getenv("TEST_MARIADB_DSN")
 	if engine == "sqlite" {
-		dsn = "file:" + filepath.Join(t.TempDir(), "probes.db") + "?_pragma=foreign_keys(1)&_pragma=busy_timeout(10000)"
+		migrated, migrateErr := migratedSQLite()
+		if migrateErr != nil {
+			t.Fatal(migrateErr)
+		}
+		path := filepath.Join(t.TempDir(), "probes.db")
+		if err := os.WriteFile(path, migrated, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		dsn = "file:" + path + "?_pragma=foreign_keys(1)&_pragma=busy_timeout(10000)"
 		db, err = sqlite.NewDB(dsn)
 	} else {
 		if dsn == "" {

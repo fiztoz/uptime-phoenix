@@ -134,7 +134,10 @@ type EdgeCertAlertState struct {
 	UpdatedAt            time.Time
 	SourceAlertID        string
 	AlertThreshold       int
-	Version              int64
+	// AlertDue means that no channel was active when AlertThreshold was crossed, so
+	// nobody was told. The first check with an active channel sends the alert.
+	AlertDue bool
+	Version  int64
 }
 
 // ValidEdgeCertAlertState enforces the cursor's pairing invariant. A threshold
@@ -146,7 +149,7 @@ func ValidEdgeCertAlertState(state *EdgeCertAlertState) bool {
 	}
 	switch {
 	case state.AlertThreshold == 0:
-		return state.AlertNotAfter == nil && state.SourceAlertID == ""
+		return state.AlertNotAfter == nil && state.SourceAlertID == "" && !state.AlertDue
 	case state.SourceAlertID == "":
 		return false
 	default:

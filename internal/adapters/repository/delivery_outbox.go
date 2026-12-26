@@ -52,7 +52,7 @@ type deliveryIntentModel struct {
 	CreatedAt               time.Time  `bun:"created_at"`
 }
 
-var _ ports.DeliveryOutboxRepository = (*RegionalCommitStore)(nil)
+var _ ports.LocalDeliveryQueue = (*RegionalCommitStore)(nil)
 
 func copyCommitIncident(incident *domain.RegionalIncident) *domain.RegionalIncident {
 	if incident == nil {
@@ -408,7 +408,8 @@ func commitLifecycleAndDeliveriesTx(ctx context.Context, tx bun.Tx, obs domain.R
 		}
 	}
 
-	if commit.ThrottleUpdate {
+	// Without an active channel nobody is told, so the outage alert stays due.
+	if commit.ThrottleUpdate && len(commit.DeliveryIntents) > 0 {
 		throttle := &notificationThrottleModel{
 			MonitorID:            obs.MonitorID,
 			ProbeID:              obs.ProbeID,
@@ -499,6 +500,39 @@ func (r *RegionalCommitStore) GetDeliveryIntent(ctx context.Context, probeID, de
 // ClaimDeliveries reserves bounded due work without holding locks during I/O.
 // MariaDB locks selected rows; SQLite obtains the writer lock before reading.
 func (r *RegionalCommitStore) ClaimDeliveries(ctx context.Context, probeID string, at time.Time, lease time.Duration, limit int) ([]domain.QueuedDelivery, error) {
+	return r.claimDeliveries(ctx, probeID, at, time.Time{}, lease, limit, nil)
+}
+
+// ClaimNextDelivery is ClaimDeliveries for one intent that became due at since or later,
+// without those for busy channels.
+func (r *RegionalCommitStore) ClaimNextDelivery(ctx context.Context, probeID string, at, since time.Time, lease time.Duration, busy []int64) (*domain.QueuedDelivery, error) {
+	claimed, err := r.claimDeliveries(ctx, probeID, at, since, lease, 1, busy)
+	if err != nil || len(claimed) == 0 {
+		return nil, err
+	}
+	return &claimed[0], nil
+}
+
+// OldestDueDelivery takes no locks, because it passes all finished intents on its way.
+func (r *RegionalCommitStore) OldestDueDelivery(ctx context.Context, probeID string, at time.Time) (time.Time, error) {
+	if err := validateOutboxProbe(probeID); err != nil {
+		return time.Time{}, err
+	}
+	dbNow, err := replayDatabaseTime(ctx, r.db)
+	if err != nil {
+		return time.Time{}, fmt.Errorf("oldest due delivery: %w", err)
+	}
+	var rows []deliveryIntentModel
+	if err := dueDeliveries(r.db.NewSelect().Model(&rows).Column("available_at"), probeID, outboxTime(at), dbNow).Limit(1).Scan(ctx); err != nil {
+		return time.Time{}, fmt.Errorf("oldest due delivery: %w", err)
+	}
+	if len(rows) == 0 {
+		return time.Time{}, nil
+	}
+	return rows[0].AvailableAt.UTC(), nil
+}
+
+func (r *RegionalCommitStore) claimDeliveries(ctx context.Context, probeID string, at, since time.Time, lease time.Duration, limit int, busy []int64) ([]domain.QueuedDelivery, error) {
 	if err := validateOutboxProbe(probeID); err != nil {
 		return nil, err
 	}
@@ -511,7 +545,7 @@ func (r *RegionalCommitStore) ClaimDeliveries(ctx context.Context, probeID strin
 	err := retryOutboxClaim(ctx, func() error {
 		return r.db.RunInTx(ctx, nil, func(ctx context.Context, tx bun.Tx) error {
 			claimed = nil // a retried attempt starts over
-			return claimDeliveriesTx(ctx, tx, probeID, at, until, lease, limit, &claimed)
+			return claimDeliveriesTx(ctx, tx, probeID, at, until, since, lease, limit, busy, &claimed)
 		})
 	})
 	if err != nil {
@@ -520,17 +554,9 @@ func (r *RegionalCommitStore) ClaimDeliveries(ctx context.Context, probeID strin
 	return claimed, nil
 }
 
-// claimDeliveriesTx is one claim attempt. retryOutboxClaim may rerun it whole.
-func claimDeliveriesTx(ctx context.Context, tx bun.Tx, probeID string, at, until time.Time, lease time.Duration, limit int, claimed *[]domain.QueuedDelivery) error {
-	if err := lockSQLiteOutbox(ctx, tx); err != nil {
-		return err
-	}
-	dbNow, err := replayDatabaseTime(ctx, tx)
-	if err != nil {
-		return err
-	}
-	var rows []deliveryIntentModel
-	q := tx.NewSelect().Model(&rows).
+// dueDeliveries selects the intents of a probe that can be claimed, the longest due first.
+func dueDeliveries(q *bun.SelectQuery, probeID string, at, dbNow time.Time) *bun.SelectQuery {
+	return q.
 		Where("intent.probe_id = ?", probeID).
 		Where("(intent.event_kind = ? AND intent.available_at <= ?) OR (intent.event_kind <> ? AND intent.available_at <= ?)", domain.DeliveryEventProbeConnection, dbNow, domain.DeliveryEventProbeConnection, at).
 		Where("intent.attempt < ?", int64(math.MaxInt64)).
@@ -541,7 +567,26 @@ func claimDeliveriesTx(ctx context.Context, tx bun.Tx, probeID string, at, until
  OR (intent.event_kind <> 'probe_connection' AND intent.assignment_generation = (SELECT assignment.generation FROM monitor_probe_assignments AS assignment
  WHERE assignment.monitor_id = intent.monitor_id AND assignment.probe_id = intent.probe_id
  AND assignment.active = ?)))`, true, true).
-		OrderExpr("intent.available_at ASC, intent.created_at ASC, intent.delivery_id ASC").Limit(int64(limit))
+		OrderExpr("intent.available_at ASC, intent.created_at ASC, intent.delivery_id ASC")
+}
+
+// claimDeliveriesTx is one claim attempt. retryOutboxClaim may rerun it whole.
+func claimDeliveriesTx(ctx context.Context, tx bun.Tx, probeID string, at, until, since time.Time, lease time.Duration, limit int, busy []int64, claimed *[]domain.QueuedDelivery) error {
+	if err := lockSQLiteOutbox(ctx, tx); err != nil {
+		return err
+	}
+	dbNow, err := replayDatabaseTime(ctx, tx)
+	if err != nil {
+		return err
+	}
+	var rows []deliveryIntentModel
+	q := dueDeliveries(tx.NewSelect().Model(&rows), probeID, at, dbNow).Limit(int64(limit))
+	if !since.IsZero() {
+		q = q.Where("intent.available_at >= ?", outboxTime(since))
+	}
+	if len(busy) > 0 {
+		q = q.Where("intent.notification_id NOT IN (?)", bun.List(busy))
+	}
 	if tx.Dialect().Name() == dialect.MySQL {
 		q = q.For("UPDATE SKIP LOCKED")
 	}
@@ -599,6 +644,15 @@ func (r *RegionalCommitStore) FinishDelivery(ctx context.Context, claim domain.D
 		return probeRegistryError(err)
 	}
 	return r.db.RunInTx(ctx, nil, func(ctx context.Context, tx bun.Tx) error {
+		if tx.Dialect().Name() == dialect.MySQL {
+			// The outcome below refers to the registration. Another send for the same
+			// incident locks the registration before the incident, so do the same here.
+			// Otherwise a save that waits for the registration closes a lock cycle.
+			var probeID string
+			if err := tx.NewRaw("SELECT id FROM probes WHERE id = ? LOCK IN SHARE MODE", claim.ProbeID).Scan(ctx, &probeID); err != nil {
+				return probeRegistryError(err)
+			}
+		}
 		if _, err := lockDeliveryIncident(ctx, tx, sourceAlertID); err != nil {
 			return err
 		}

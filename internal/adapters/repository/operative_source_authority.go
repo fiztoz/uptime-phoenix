@@ -277,7 +277,7 @@ func (r *OperativeDeliveryStore) AuthorizeLocalDelivery(ctx context.Context, cla
 			!active.AppliedAt.Equal(config.AppliedAt) || active.AssignmentCount != config.AssignmentCount ||
 			len(definition.Assignments) != config.AssignmentCount || definition.Revision != config.Revision ||
 			receipt.HubID != active.HubID || receipt.SHA256 != active.SHA256 || receipt.AssignmentCount != active.AssignmentCount || !receipt.AppliedAt.Equal(active.AppliedAt) {
-			return ports.ErrConflict
+			return ports.ErrSettingsNotApplied // The caller read them before the last change.
 		}
 		var errGrant error
 		grant, errGrant = r.grantLocalAttemptTx(ctx, tx, claim, config, definition, budget)
@@ -289,6 +289,9 @@ func (r *OperativeDeliveryStore) AuthorizeLocalDelivery(ctx context.Context, cla
 		}
 		if errors.Is(err, sql.ErrNoRows) {
 			return nil, ports.ErrNotFound
+		}
+		if lostToWriter(err) {
+			return nil, ports.ErrSettingsNotApplied // Nothing was granted.
 		}
 		return nil, err // Typed conflicts keep their bounded context; callers use errors.Is.
 	}

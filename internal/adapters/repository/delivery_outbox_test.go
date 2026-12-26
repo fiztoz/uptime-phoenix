@@ -13,6 +13,7 @@ import (
 
 	"github.com/uptrace/bun"
 
+	"github.com/fiztoz/uptime-phoenix/internal/adapters/repository/mariadb"
 	"github.com/fiztoz/uptime-phoenix/internal/core/domain"
 	"github.com/fiztoz/uptime-phoenix/internal/core/ports"
 )
@@ -25,6 +26,7 @@ func TestDeliveryOutboxContract(t *testing.T) {
 				"LeaseRestartAndRetry": testOutboxLeaseRestart,
 				"CompletionRollback":   testOutboxCompletionRollback,
 				"ConcurrentClaims":     testOutboxConcurrentClaims,
+				"ClaimNext":            testOutboxClaimNext,
 				"RegionalScope":        testOutboxRegionalScope,
 				"SnapshotAndMigration": testOutboxSnapshotMigration,
 				"Validation":           testOutboxValidation,
@@ -35,8 +37,8 @@ func TestDeliveryOutboxContract(t *testing.T) {
 	}
 }
 
-func outbox(f probeRegistryFixture) ports.DeliveryOutboxRepository {
-	return f.localHeartbeat.(ports.DeliveryOutboxRepository)
+func outbox(f probeRegistryFixture) ports.LocalDeliveryQueue {
+	return f.localHeartbeat.(ports.LocalDeliveryQueue)
 }
 
 func queuedLocalCommit(id int64) domain.LocalHeartbeatCommit {
@@ -288,6 +290,127 @@ func testOutboxConcurrentClaims(t *testing.T, f probeRegistryFixture) {
 	}
 	if len(seen) != 16 {
 		t.Fatalf("claimed %d of 16 due intents", len(seen))
+	}
+}
+
+func testOutboxClaimNext(t *testing.T, f probeRegistryFixture) {
+	t.Helper()
+	c := queuedLocalCommit(localMonitor(t, f))
+	c.DeliveryIntents = nil
+	due := func(channel int64) time.Time { return c.Heartbeat.Time.Add(time.Duration(channel) * time.Second) }
+	for channel := range int64(3) {
+		intent := intentFor(c.Incident, fmt.Sprintf("abcddcba-1234-4567-8901-%012d", channel), due(channel+1))
+		intent.NotificationID = channel + 1
+		c.DeliveryIntents = append(c.DeliveryIntents, intent)
+	}
+	if _, err := f.localHeartbeat.CommitLocalHeartbeat(t.Context(), c); err != nil {
+		t.Fatal(err)
+	}
+	// Channel 0 stands for no alert at all.
+	oldest := func(at time.Time, channel int64) {
+		t.Helper()
+		got, err := outbox(f).OldestDueDelivery(t.Context(), domain.LocalProbeID, at)
+		if err != nil || got.IsZero() != (channel == 0) || channel != 0 && !got.Equal(due(channel)) {
+			t.Fatalf("the oldest alert due at %s is from %s, %v; want that of channel %d", at, got, err, channel)
+		}
+	}
+	claim := func(since time.Time, channel int64, busy ...int64) domain.QueuedDelivery {
+		t.Helper()
+		work, err := outbox(f).ClaimNextDelivery(t.Context(), domain.LocalProbeID, due(3), since, time.Minute, busy)
+		if err != nil || (work == nil) != (channel == 0) || work != nil && work.NotificationID != channel {
+			t.Fatalf("claimed %+v, %v; want the alert of channel %d", work, err, channel)
+		}
+		if work == nil {
+			return domain.QueuedDelivery{}
+		}
+		return *work
+	}
+	oldest(due(1).Add(-time.Microsecond), 0)
+	oldest(due(3), 1)
+	claim(due(3).Add(time.Microsecond), 0)
+	claim(due(3), 3)
+	claim(due(2), 0, 2)
+	claim(due(1), 2, 1, 3)
+	oldest(due(3), 1)
+	first := claim(due(1), 1)
+	oldest(due(3), 0)
+	oldest(due(3).Add(time.Minute), 1) // Their leases have ended.
+	if err := outbox(f).FinishDelivery(t.Context(), receipt(first), domain.DeliveryResult{Status: domain.DeliveryStatusSent, At: due(4)}); err != nil {
+		t.Fatal(err)
+	}
+	oldest(due(3).Add(time.Minute), 2)
+}
+
+// Two channels can get the alert of one incident at the same time while somebody
+// saves a monitor. The three transactions must not end up in a deadlock: MariaDB
+// would mostly end the save.
+func TestDeliveryFinishLockOrder(t *testing.T) {
+	t.Run("mariadb", func(t *testing.T) { testOutboxFinishLockOrder(t, newProbeRegistryFixture(t, "mariadb")) })
+}
+
+func testOutboxFinishLockOrder(t *testing.T, f probeRegistryFixture) {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(t.Context(), 20*time.Second)
+	defer cancel()
+	c := queuedLocalCommit(localMonitor(t, f))
+	if _, err := f.localHeartbeat.CommitLocalHeartbeat(ctx, c); err != nil {
+		t.Fatal(err)
+	}
+	work := claimOne(t, outbox(f), c.Heartbeat.Time)
+	monitors := mariadb.NewMonitorRepo(f.db)
+	monitor, err := monitors.GetByID(ctx, c.Heartbeat.MonitorID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	monitor.UserID = f.user(t)
+	hook := &historyReplayLockHook{}
+	attachInPlaceQueryHook(f.db, hook)
+
+	// The send on the other channel has read the registration, but not the incident.
+	other, err := f.db.BeginTx(ctx, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer other.Rollback() //nolint:errcheck // after the commit there is nothing to roll back
+	lock := func(table, column, id string) {
+		t.Helper()
+		if _, err := other.ExecContext(ctx, "SELECT 1 FROM "+table+" WHERE "+column+" = ? LOCK IN SHARE MODE", id); err != nil {
+			t.Fatal(err)
+		}
+	}
+	done := make(chan error, 2)
+	wait := func(want int) {
+		t.Helper()
+		// MariaDB only updates this table when nobody has read it for 100 ms.
+		for blocked := 0; blocked < want; time.Sleep(150 * time.Millisecond) {
+			select {
+			case err := <-done:
+				t.Fatalf("a transaction did not wait: %v", err)
+			default:
+			}
+			if err := f.db.NewRaw("SELECT COUNT(*) FROM information_schema.innodb_trx AS trx JOIN information_schema.processlist AS p ON p.id = trx.trx_mysql_thread_id WHERE trx.trx_state = 'LOCK WAIT' AND p.db = DATABASE()").Scan(ctx, &blocked); err != nil {
+				t.Fatalf("%d transactions wait; want %d: %v", blocked, want, err)
+			}
+		}
+	}
+	lock("probes", "id", domain.LocalProbeID)
+	go func() { done <- monitors.Update(ctx, monitor) }()
+	wait(1)
+	go func() {
+		done <- outbox(f).FinishDelivery(ctx, receipt(work), domain.DeliveryResult{Status: domain.DeliveryStatusSent, At: c.Heartbeat.Time.Add(time.Second)})
+	}()
+	wait(2)
+	lock("probe_incidents", "source_alert_id", work.SourceAlertID)
+	if err := other.Commit(); err != nil {
+		t.Fatal(err)
+	}
+	for range cap(done) {
+		if err := <-done; err != nil {
+			t.Error(err)
+		}
+	}
+	if n := hook.deadlocks.Load(); n != 0 {
+		t.Fatalf("%d transactions ended in a deadlock", n)
 	}
 }
 

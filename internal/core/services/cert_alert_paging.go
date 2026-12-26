@@ -35,6 +35,7 @@ type CertAlertPagingInput struct {
 //   - exact certificate NotAfter required; rounded days never identify a cert
 //   - thresholds 30/14/7, firing the most urgent crossed threshold once
 //   - an alert that was dropped before it was sent is raised again
+//   - without an active channel the alert stays due until there is one
 //   - a renewed certificate resets the cursor and retires the stale incident
 //   - maintenance sends nothing, retires nothing and marks nothing as sent
 //   - a failed check with retries left changes nothing either
@@ -104,7 +105,7 @@ func EvaluateCertAlertPaging(in CertAlertPagingInput) (*domain.EdgeCertAlertWork
 		retire = !sameCertificate || !crossed || threshold < in.Prior.AlertThreshold || in.Prior.AlertThreshold == 0
 	}
 	fire := crossed && (delivered == 0 || threshold < delivered)
-	repeat := openIncident && !retire && !fire && len(in.DroppedChannels[in.Prior.SourceAlertID]) > 0
+	repeat := openIncident && !retire && !fire && (in.Prior.AlertDue || len(in.DroppedChannels[in.Prior.SourceAlertID]) > 0)
 	if !retire && !fire && !repeat {
 		return nil, nil
 	}
@@ -126,7 +127,11 @@ func EvaluateCertAlertPaging(in CertAlertPagingInput) (*domain.EdgeCertAlertWork
 	days := max(0, int(evidence.DaysRemaining))
 	if repeat {
 		// The threshold is unchanged, so the alert belongs to the open incident.
-		intents, err := alertIntents(in.Config, droppedLinks(in.Assignment.NotificationLinks, in.DroppedChannels[in.Prior.SourceAlertID]), in.PriorCursor, domain.DeliveryEventCertificateExpiry, now, in.NewID)
+		links := in.Assignment.NotificationLinks
+		if !in.Prior.AlertDue {
+			links = droppedLinks(links, in.DroppedChannels[in.Prior.SourceAlertID])
+		}
+		intents, err := alertIntents(in.Config, links, in.PriorCursor, domain.DeliveryEventCertificateExpiry, now, in.NewID)
 		if err != nil || len(intents) == 0 {
 			return nil, err
 		}
@@ -180,6 +185,7 @@ func EvaluateCertAlertPaging(in CertAlertPagingInput) (*domain.EdgeCertAlertWork
 	if err != nil {
 		return nil, err
 	}
+	work.Cursor.AlertDue = len(work.Intents) == 0
 	return work, nil
 }
 

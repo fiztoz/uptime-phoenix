@@ -3,6 +3,7 @@ package services
 import (
 	"context"
 	"log/slog"
+	"slices"
 	"time"
 
 	"github.com/fiztoz/uptime-phoenix/internal/core/domain"
@@ -158,14 +159,14 @@ func (s *GroupAlertService) evaluateMonitors(ctx context.Context, monitors []*do
 			}
 			seen[g.ID] = true
 			// Cheap guard first: a folder with no providers attached can never alert,
-			// so don't pay for its rollup. Its last_status stays untouched, which is
-			// harmless — nothing reads it but this path.
-			links, err := s.groupNotif.ListByGroup(ctx, g.ID)
+			// so don't pay for its rollup. One that is stored as DOWN still has to
+			// recover, or its next outage would pass for the old one.
+			providers, err := s.groupNotif.ListNotificationsByGroup(ctx, g.ID)
 			if err != nil {
 				slog.Error("group alert: list group notifications failed", "group_id", g.ID, "error", err)
 				continue
 			}
-			if len(links) == 0 {
+			if len(providers) == 0 && (g.LastStatus == nil || *g.LastStatus != domain.StatusDown) {
 				continue
 			}
 
@@ -174,6 +175,10 @@ func (s *GroupAlertService) evaluateMonitors(ctx context.Context, monitors []*do
 				// No derived status: an "ignore" folder, or one with no children that
 				// have a status yet. It has nothing to alert about — by design, an
 				// ignore folder never alerts even with providers attached.
+				continue
+			}
+			// While no provider is active nobody is told, so the outage stays due.
+			if status == domain.StatusDown && !slices.ContainsFunc(providers, func(n *domain.Notification) bool { return n.Active }) {
 				continue
 			}
 			s.claimAndAlert(ctx, g, status)

@@ -2,6 +2,7 @@ package services
 
 import (
 	"context"
+	"errors"
 	"log/slog"
 	"strings"
 	"sync"
@@ -129,6 +130,7 @@ type NotificationDispatcher struct {
 
 	mu           sync.Mutex
 	lastNotified map[domain.NotificationThrottleKey]time.Time
+	escalated    map[int64]int64  // by monitor: the last alert whose escalation was started
 	now          func() time.Time // injectable clock for tests
 }
 
@@ -139,6 +141,7 @@ func NewNotificationDispatcher(notifier alertNotifier, maintenance maintenanceCh
 		notifier:     notifier,
 		maintenance:  maintenance,
 		lastNotified: make(map[domain.NotificationThrottleKey]time.Time),
+		escalated:    make(map[int64]int64),
 		now:          time.Now,
 	}
 }
@@ -283,8 +286,9 @@ func (d *NotificationDispatcher) OnHeartbeat(ctx context.Context, monitor *domai
 		// by a policy (docs/F2.3-ESCALATION-CONTRACTS.md, contract 2).
 		if !d.outboxDelivery {
 			startedAt, duration := alertLifecycleTiming(alert, now)
-			d.dispatch(ctx, monitor, cur, prev, ackURL, checkOutput, startedAt, duration)
-			d.markInitialNotified(ctx, lifecycle, monitor, alert)
+			if d.dispatch(ctx, monitor, cur, prev, ackURL, checkOutput, startedAt, duration) {
+				d.markInitialNotified(ctx, lifecycle, monitor, alert)
+			}
 		}
 		d.startEscalation(ctx, monitor, alert)
 	case cur == domain.StatusUp && prev == domain.StatusDown:
@@ -300,7 +304,7 @@ func (d *NotificationDispatcher) OnHeartbeat(ctx context.Context, monitor *domai
 		if d.outboxDelivery {
 			return
 		}
-		if d.sendLostInitial(ctx, lifecycle, key, monitor, checkOutput, now) {
+		if d.sendLostInitial(ctx, lifecycle, key, monitor, hb, now) {
 			return
 		}
 		// Still down — re-alert only once per ResendInterval (minutes), and never
@@ -318,11 +322,12 @@ func (d *NotificationDispatcher) OnHeartbeat(ctx context.Context, monitor *domai
 			alert, ackURL := d.openAlertForResend(ctx, lifecycle, monitor, now)
 			if !d.outboxDelivery {
 				startedAt, duration := alertLifecycleTiming(alert, now)
-				d.dispatch(ctx, monitor, cur, prev, ackURL, checkOutput, startedAt, duration)
 				// The resend can open the alert itself (it went DOWN inside a
 				// maintenance window), so this may be its initial attempt.
 				// The mark keeps the first time, so an older alert is unchanged.
-				d.markInitialNotified(ctx, lifecycle, monitor, alert)
+				if d.dispatch(ctx, monitor, cur, prev, ackURL, checkOutput, startedAt, duration) {
+					d.markInitialNotified(ctx, lifecycle, monitor, alert)
+				}
 			}
 		}
 	}
@@ -357,7 +362,11 @@ func (d *NotificationDispatcher) startEscalation(ctx context.Context, monitor *d
 	if err := d.escalation.StartForAlert(ctx, alert, monitor); err != nil {
 		slog.Error("notification dispatcher: start escalation failed",
 			"monitor_id", monitor.ID, "alert_id", alert.ID, "error", err)
+		return
 	}
+	d.mu.Lock()
+	d.escalated[monitor.ID] = alert.ID
+	d.mu.Unlock()
 }
 
 func (d *NotificationDispatcher) resolveAlert(ctx context.Context, lifecycle alertLifecycle, monitorID int64, now time.Time) *domain.Alert {
@@ -420,6 +429,8 @@ func (d *NotificationDispatcher) buildAckURL(a *domain.Alert, now time.Time) str
 	return d.publicURL + "/ack/" + a.AckToken
 }
 
+// dispatch reports whether the alert was tried on at least one channel. A failed
+// send counts; an alert that had no active channel to go to does not.
 func (d *NotificationDispatcher) dispatch(
 	ctx context.Context,
 	monitor *domain.Monitor,
@@ -427,7 +438,7 @@ func (d *NotificationDispatcher) dispatch(
 	ackURL, checkOutput string,
 	startedAt time.Time,
 	duration time.Duration,
-) {
+) bool {
 	// Prefer the richest supported contract so lifecycle timing, checkOutput,
 	// and the optional ackURL all reach AlertContext on the same delivery.
 	var err error
@@ -440,10 +451,11 @@ func (d *NotificationDispatcher) dispatch(
 	} else {
 		err = d.notifier.Notify(ctx, monitor, status, prev)
 	}
-	if err != nil {
+	if err != nil && !errors.Is(err, errNoActiveChannel) {
 		slog.Error("notification dispatcher: notify failed",
 			"monitor_id", monitor.ID, "status", status.String(), "error", err)
 	}
+	return err == nil
 }
 
 // resolveStatusPage closes auto-resolve incidents when recovery evidence is
@@ -521,13 +533,13 @@ func (d *NotificationDispatcher) forget(ctx context.Context, key domain.Notifica
 	d.mu.Unlock()
 }
 
-// sendLostInitial sends a step-zero DOWN that a previous process opened but
-// never attempted: it stopped after the heartbeat and alert committed and
-// before the providers were called. The restarted process only sees DOWN
+// sendLostInitial sends a step-zero DOWN that was never attempted: no channel was
+// active until now, or a previous process stopped after the heartbeat and alert
+// committed and before the providers were called. Later checks only see DOWN
 // after DOWN, so without this the outage is never announced. The send is
 // at-least-once: a crash after the provider accepts and before the mark
 // commits sends it again on the next check.
-func (d *NotificationDispatcher) sendLostInitial(ctx context.Context, lifecycle alertLifecycle, key domain.NotificationThrottleKey, monitor *domain.Monitor, checkOutput string, now time.Time) bool {
+func (d *NotificationDispatcher) sendLostInitial(ctx context.Context, lifecycle alertLifecycle, key domain.NotificationThrottleKey, monitor *domain.Monitor, hb *domain.Heartbeat, now time.Time) bool {
 	initial, ok := lifecycle.(alertInitialDelivery)
 	if !ok {
 		return false
@@ -544,13 +556,22 @@ func (d *NotificationDispatcher) sendLostInitial(ctx context.Context, lifecycle 
 	if !d.reserveAttempt(ctx, key, now, 0) {
 		return true
 	}
-	slog.Warn("notification dispatcher: sending initial DOWN alert that was never attempted",
-		"monitor_id", monitor.ID, "alert_id", alert.ID, "fired_at", alert.FiredAt)
 	startedAt, duration := alertLifecycleTiming(alert, now)
 	alert, ackURL := d.prepareAckURL(ctx, lifecycle, alert, now)
-	d.dispatch(ctx, monitor, domain.StatusDown, domain.StatusUp, ackURL, checkOutput, startedAt, duration)
-	d.markInitialNotified(ctx, lifecycle, monitor, alert)
-	d.startEscalation(ctx, monitor, alert)
+	if d.dispatch(ctx, monitor, domain.StatusDown, domain.StatusUp, ackURL, hb.Msg, startedAt, duration) {
+		slog.Warn("notification dispatcher: sent an initial DOWN alert that was never attempted before",
+			"monitor_id", monitor.ID, "alert_id", alert.ID, "fired_at", alert.FiredAt)
+		d.markInitialNotified(ctx, lifecycle, monitor, alert)
+	}
+	// An escalation has its own channels, so it doesn't wait for this alert. It starts
+	// with the outage: this alert must not start a policy that was assigned later. If a
+	// process stopped in between, the first check after the start makes up for it.
+	d.mu.Lock()
+	started := d.escalated[monitor.ID] == alert.ID
+	d.mu.Unlock()
+	if !started && hb.DownCount <= monitor.MaxRetries+2 {
+		d.startEscalation(ctx, monitor, alert)
+	}
 	return true
 }
 

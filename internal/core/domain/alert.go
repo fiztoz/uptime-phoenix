@@ -47,9 +47,10 @@ type Alert struct {
 	// once resolved. See the uniqueness note above.
 	OpenMonitorID *int64
 	// InitialNotifiedAt is when the step-zero DOWN notification was attempted
-	// on the legacy in-process path. Nil on an open alert means the process
-	// stopped between opening the alert and calling the providers, so the next
-	// DOWN check sends it (at-least-once). Durable outbox delivery leaves it nil.
+	// on the legacy in-process path. Nil on an open alert means that no channel
+	// was active, or that the process stopped between opening the alert and calling
+	// the providers. The next DOWN check with an active channel sends it
+	// (at-least-once). Durable outbox delivery leaves it nil.
 	InitialNotifiedAt *time.Time
 	CreatedAt         time.Time
 	UpdatedAt         time.Time

@@ -1,6 +1,7 @@
 package probe
 
 import (
+	"crypto/sha256"
 	"testing"
 
 	"github.com/fiztoz/uptime-phoenix/internal/core/domain"
@@ -28,17 +29,27 @@ func TestLocalDeliveryChannelComparison(t *testing.T) {
 		{"ack URL", func(d *domain.LocalProbeConfigDefinition) { d.Notifications[1].IncludeAckURL = false }, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			encoder := LocalConfigEncoder{}
-			before, err := encoder.EncodeLocal(localDefinitionFixture())
-			if err != nil {
-				t.Fatal(err)
+			digest := func(d domain.LocalProbeConfigDefinition) ([sha256.Size]byte, bool) {
+				document, err := LocalConfigEncoder{}.EncodeLocal(d)
+				if err != nil {
+					t.Fatal(err)
+				}
+				channels, err := LocalConfigEncoder{}.LocalDeliveryChannels(document, d.Target)
+				if err != nil {
+					t.Fatal(err)
+				}
+				channel, active := channels[101]
+				return channel, active
+			}
+			before, active := digest(localDefinitionFixture())
+			if !active {
+				t.Fatal("the channel has no digest")
 			}
 			next := localDefinitionFixture()
 			next.Revision++
 			tc.change(&next)
-			match, err := encoder.SameLocalDeliveryChannel(before, next, 101)
-			if err != nil || match != tc.match {
-				t.Fatalf("match=%v err=%v; want %v", match, err, tc.match)
+			if after, active := digest(next); (active && after == before) != tc.match {
+				t.Fatalf("same digest: %v, active: %v; want a match: %v", after == before, active, tc.match)
 			}
 		})
 	}

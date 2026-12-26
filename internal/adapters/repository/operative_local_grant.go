@@ -30,23 +30,22 @@ func (r *OperativeDeliveryStore) grantLocalAttemptTx(ctx context.Context, tx bun
 	if err != nil {
 		return nil, err
 	}
-	// Exact stored claim identity; the stored lease must cover the whole
-	// provider budget (authorization plus provider I/O share one deadline).
-	// The stored lease (attempt + claim proof + deadline) must cover the whole
-	// provider budget. The lease window may have been written by the caller's
-	// claim clock, so only the DB-clock budget bound is compared here; a mixed
-	// lower bound would silently shift the window under clock skew.
-	if now.Before(row.AvailableAt.UTC()) {
+	// The hub's clock wrote available_at and lease_until, so only that clock can
+	// judge them. With a database clock slightly behind, a new alert looked not due
+	// yet and waited for the end of its lease. With one far ahead, no alert passed.
+	if time.Now().UTC().Before(row.AvailableAt.UTC()) {
 		return nil, ports.ErrConflict
 	}
+	// Exact stored claim identity; the stored lease must cover the whole
+	// provider budget (authorization plus provider I/O share one deadline).
 	if row.Attempt != claim.Attempt || row.LeaseToken == nil || *row.LeaseToken != claim.LeaseToken || row.Status != domain.DeliveryStatusLeased ||
-		row.LeaseUntil == nil || !now.Add(budget).Before(row.LeaseUntil.UTC()) {
+		row.LeaseUntil == nil || !time.Now().UTC().Add(budget).Before(row.LeaseUntil.UTC()) {
 		return nil, fmt.Errorf("local claim lease fence: %w", ports.ErrConflict)
 	}
 	if row.StreamID != domain.LocalStreamID || row.NotificationVersion != row.ConfigRevision {
 		return nil, fmt.Errorf("local claim document binding: %w", ports.ErrConflict)
 	}
-	unchanged, err := localDeliveryChannelMatchesTx(ctx, tx, r.encoder, r.configProtector, definition, row.NotificationID, row.NotificationVersion)
+	unchanged, err := r.channels.unchangedTx(ctx, tx, r.encoder, r.configProtector, definition, row.NotificationID, row.NotificationVersion)
 	if err != nil {
 		return nil, err
 	}
@@ -146,7 +145,7 @@ func (r *OperativeDeliveryStore) grantLocalAttemptTx(ctx context.Context, tx bun
 	if err != nil {
 		return nil, err
 	}
-	if finalNow.Before(now) || !finalNow.Add(budget).Before(row.LeaseUntil.UTC()) {
+	if finalNow.Before(now) || !time.Now().UTC().Add(budget).Before(row.LeaseUntil.UTC()) {
 		return nil, ports.ErrConflict
 	}
 	now = finalNow

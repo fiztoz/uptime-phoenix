@@ -2,7 +2,10 @@
 // No implementations, no external imports — only stdlib and domain types.
 package ports
 
-import "errors"
+import (
+	"errors"
+	"fmt"
+)
 
 // Storage-level error sentinels.
 //
@@ -18,6 +21,10 @@ var (
 	// ErrConflict is returned by repository writes that violate a
 	// uniqueness constraint (e.g. duplicate username, slug, or domain).
 	ErrConflict = errors.New("conflict")
+	// ErrSettingsNotApplied is the ErrConflict between saving settings and applying
+	// them, or with somebody who is changing them right now. That takes moments, so
+	// the caller can try again.
+	ErrSettingsNotApplied = fmt.Errorf("saved settings are not applied yet: %w", ErrConflict)
 	// ErrStaleLocalState means another check committed after retry evaluation.
 	// No part of the rejected check has been persisted.
 	ErrStaleLocalState = errors.New("local regional state changed")

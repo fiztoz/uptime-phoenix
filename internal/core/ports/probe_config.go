@@ -2,6 +2,7 @@ package ports
 
 import (
 	"context"
+	"crypto/sha256"
 
 	"github.com/fiztoz/uptime-phoenix/internal/core/domain"
 )
@@ -44,12 +45,14 @@ type LocalProbeConfigEncoder interface {
 	EncodeLocal(definition domain.LocalProbeConfigDefinition) ([]byte, error)
 }
 
-// LocalProbeConfigChannelComparer compares a queued notification and its
-// referenced template with a current definition, excluding document-wide versions.
-// The caller must authenticate the retained bytes and enforce current authority.
-// Implementations must not expose confidential settings in errors.
-type LocalProbeConfigChannelComparer interface {
-	SameLocalDeliveryChannel(previous []byte, current domain.LocalProbeConfigDefinition, notificationID int64) (bool, error)
+// LocalProbeConfigChannelReader returns a digest for each active notification in a
+// stored definition. It covers the provider settings and the referenced template, but
+// no document-wide versions. Two definitions treat a notification alike exactly if both
+// have the same digest for it. The caller must authenticate the retained bytes and
+// enforce current authority. Implementations must not expose confidential settings in
+// errors.
+type LocalProbeConfigChannelReader interface {
+	LocalDeliveryChannels(document []byte, target domain.ProbeConfigTarget) (map[int64][sha256.Size]byte, error)
 }
 
 // LocalProbeConfigValidator checks complete local snapshots against installed

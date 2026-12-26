@@ -5,27 +5,44 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"maps"
+	"slices"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/fiztoz/uptime-phoenix/internal/core/domain"
 	"github.com/fiztoz/uptime-phoenix/internal/core/ports"
 )
 
+const (
+	deliveryClaimTimeout = 5 * time.Second
+	// deliveryTurnTimeout is when the next alert stops waiting for one whose database
+	// call hangs.
+	deliveryTurnTimeout = 5 * time.Second
+	// deliveryTimeout covers the checks before a send, the provider (10 seconds) and
+	// storing the result. It ends 30 seconds before the lease, because the clock of
+	// another hub process may be that far ahead.
+	deliveryTimeout = 30 * time.Second
+	// settingsTimeout is how long an alert waits for saved settings to be applied. That
+	// takes a moment, or a few seconds if the hub has to try again. The provider still
+	// has its full time afterwards.
+	settingsTimeout = 15 * time.Second
+)
+
 // DeliveryConsumerConfig holds tunable parameters for outbox delivery processing.
 type DeliveryConsumerConfig struct {
-	LeaseDuration time.Duration // default 5m (bounded between 1s and 15m)
+	LeaseDuration time.Duration // default 1m (bounded between 1s and 15m)
 	MaxAttempts   int64         // default 5
-	BatchLimit    int           // default 50
 	PublicURL     string        // optional, for AckURL
 }
 
 // DefaultDeliveryConsumerConfig returns safe default settings.
 func DefaultDeliveryConsumerConfig() DeliveryConsumerConfig {
 	return DeliveryConsumerConfig{
-		LeaseDuration: 5 * time.Minute,
+		LeaseDuration: time.Minute,
 		MaxAttempts:   5,
-		BatchLimit:    50,
 	}
 }
 
@@ -49,7 +66,7 @@ type ReconciliationDecision struct {
 // DeliveryOutboxConsumer processes due delivery intents from the regional outbox.
 // It executes pre-send reconciliation immediately before calling provider I/O.
 type DeliveryOutboxConsumer struct {
-	outbox        ports.DeliveryOutboxRepository
+	outbox        ports.LocalDeliveryQueue
 	assignments   ports.MonitorProbeAssignmentRepository
 	activations   ports.ProbeConfigActivationRepository
 	incidents     ports.ProbeIncidentRepository
@@ -67,6 +84,8 @@ type DeliveryOutboxConsumer struct {
 	cfg           DeliveryConsumerConfig
 	now           func() time.Time
 	outboundTrust OutboundTrustResolver // optional: unset means restricted
+	unapplied     atomic.Bool           // an alert waited in vain for saved settings
+	turn          chan struct{}         // see takeTurn
 }
 
 // SetOutboundTrustResolver decides each delivery's outbound reach from the
@@ -77,18 +96,15 @@ func (c *DeliveryOutboxConsumer) SetOutboundTrustResolver(r OutboundTrustResolve
 
 // NewDeliveryOutboxConsumer creates a new outbox delivery consumer.
 func NewDeliveryOutboxConsumer(
-	outbox ports.DeliveryOutboxRepository,
+	outbox ports.LocalDeliveryQueue,
 	notifs ports.NotificationRepository,
 	cfg DeliveryConsumerConfig,
 ) *DeliveryOutboxConsumer {
 	if cfg.LeaseDuration < time.Second || cfg.LeaseDuration > 15*time.Minute {
-		cfg.LeaseDuration = 5 * time.Minute
+		cfg.LeaseDuration = time.Minute
 	}
 	if cfg.MaxAttempts < 1 {
 		cfg.MaxAttempts = 5
-	}
-	if cfg.BatchLimit < 1 || cfg.BatchLimit > 100 {
-		cfg.BatchLimit = 50
 	}
 	return &DeliveryOutboxConsumer{
 		outbox:  outbox,
@@ -96,6 +112,7 @@ func NewDeliveryOutboxConsumer(
 		senders: make(map[string]ports.NotificationSender),
 		cfg:     cfg,
 		now:     time.Now,
+		turn:    make(chan struct{}, 1),
 	}
 }
 
@@ -160,32 +177,139 @@ func (c *DeliveryOutboxConsumer) RegisterSender(sender ports.NotificationSender)
 	c.senders[sender.Type()] = sender
 }
 
-// ProcessBatch claims due deliveries for probeID and reconciles/sends each.
-// Returns the count of processed deliveries.
-func (c *DeliveryOutboxConsumer) ProcessBatch(ctx context.Context, probeID string, at time.Time, limit int) (int, error) {
-	if limit <= 0 || limit > c.cfg.BatchLimit {
-		limit = c.cfg.BatchLimit
-	}
-	claimed, err := c.outbox.ClaimDeliveries(ctx, probeID, at, c.cfg.LeaseDuration, limit)
-	if err != nil {
-		return 0, fmt.Errorf("delivery consumer claim: %w", err)
-	}
+// ProcessBatch handles every due delivery of probeID and returns their count. Each
+// channel gets one alert at a time, in order, and no channel waits for another, so
+// one that hangs delays only its own alerts. An alert is claimed right before it is
+// sent: its lease never runs while it waits for the alerts before it. As long as
+// something is being sent, each tick looks for new work. A nil tick is allowed.
+// Several hub processes don't wait for each other, so together they can send a
+// channel several alerts at the same time.
+//
+// Only every tick looks for the start of the due alerts, because that has to pass all
+// alerts ever sent. It counts those of busy channels too. Otherwise an older alert of a
+// channel that is always busy, for example after its lease ended, would have to wait
+// for all newer ones.
+func (c *DeliveryOutboxConsumer) ProcessBatch(ctx context.Context, probeID string, tick <-chan time.Time) (int, error) {
 	processed := 0
-	for _, delivery := range claimed {
-		if err := c.ProcessOne(ctx, delivery); err != nil {
-			slog.Error("delivery consumer process error",
-				"delivery_id", delivery.DeliveryID,
-				"monitor_id", delivery.MonitorID,
-				"error", err)
+	busy := map[int64]bool{}
+	finished := make(chan int64)
+	var since time.Time // where claims start; zero if that is not known yet
+	for {
+		delivery, err := c.claimNext(ctx, probeID, &since, slices.Collect(maps.Keys(busy)))
+		if delivery != nil {
+			processed++
+			busy[delivery.NotificationID] = true
+			go func() {
+				defer func() { finished <- delivery.NotificationID }()
+				ctx, cancel := context.WithTimeout(ctx, deliveryTimeout)
+				defer cancel()
+				if err := c.deliver(ctx, *delivery); err != nil {
+					slog.Error("delivery consumer process error",
+						"delivery_id", delivery.DeliveryID,
+						"monitor_id", delivery.MonitorID,
+						"error", err)
+				}
+			}()
+			continue
 		}
-		processed++
+		if len(busy) == 0 {
+			return processed, err
+		}
+		if err != nil && ctx.Err() == nil {
+			slog.Error("delivery consumer claim failed while sending", "error", err)
+		}
+		select {
+		case channel := <-finished:
+			delete(busy, channel)
+		case <-tick:
+			since = time.Time{}
+		}
 	}
-	return processed, nil
+}
+
+// claimNext claims the longest due alert that is not for a busy channel. It returns nil
+// if there is none.
+func (c *DeliveryOutboxConsumer) claimNext(ctx context.Context, probeID string, since *time.Time, busy []int64) (*domain.QueuedDelivery, error) {
+	done, err := c.takeTurn(ctx)
+	if err != nil {
+		return nil, fmt.Errorf("delivery consumer claim: %w", err)
+	}
+	defer done()
+	ctx, cancel := context.WithTimeout(ctx, deliveryClaimTimeout)
+	defer cancel()
+	if c.unapplied.Load() {
+		if settings, ok := c.activations.(ports.LocalAppliedConfigReader); ok {
+			if _, err := settings.ReadAppliedLocal(ctx); errors.Is(err, ports.ErrSettingsNotApplied) {
+				return nil, nil
+			}
+		}
+		c.unapplied.Store(false)
+	}
+	now := c.now().UTC()
+	if since.IsZero() {
+		oldest, err := c.outbox.OldestDueDelivery(ctx, probeID, now)
+		if err != nil {
+			return nil, fmt.Errorf("delivery consumer look: %w", err)
+		}
+		if oldest.IsZero() {
+			*since = now // New alerts are due from now on.
+			return nil, nil
+		}
+		*since = oldest
+	}
+	delivery, err := c.outbox.ClaimNextDelivery(ctx, probeID, now, *since, c.cfg.LeaseDuration, busy)
+	if err != nil {
+		return nil, fmt.Errorf("delivery consumer claim: %w", err)
+	}
+	return delivery, nil
+}
+
+// takeTurn waits until no other alert is being claimed or checked. The checks before a
+// send lock all settings. On MariaDB a save that adds a row, such as a channel to a
+// monitor, only gets in while nobody holds such a lock. Checks that overlap would keep it
+// waiting until the last alert of a burst is sent. Claims take turns too, so that an alert
+// doesn't use up its lease in a queue.
+func (c *DeliveryOutboxConsumer) takeTurn(ctx context.Context) (done func(), err error) {
+	select {
+	case c.turn <- struct{}{}:
+		release := sync.OnceFunc(func() { <-c.turn })
+		expiry := time.AfterFunc(deliveryTurnTimeout, release)
+		return func() { expiry.Stop(); release() }, nil
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	}
+}
+
+// deliver tries again while saved settings are not applied yet. Until then the checks
+// before a send refuse every alert, and it would wait for the end of its lease. If that
+// takes too long, no other alert is claimed before they are applied: every claim counts
+// as a try, and an alert has only a few.
+func (c *DeliveryOutboxConsumer) deliver(ctx context.Context, delivery domain.QueuedDelivery) error {
+	for deadline := time.Now().Add(settingsTimeout); ; {
+		err := c.ProcessOne(ctx, delivery)
+		if !errors.Is(err, ports.ErrSettingsNotApplied) {
+			return err
+		}
+		if !time.Now().Before(deadline) {
+			c.unapplied.Store(true)
+			return err
+		}
+		select {
+		case <-ctx.Done():
+			return err
+		case <-time.After(time.Second):
+		}
+	}
 }
 
 // ProcessOne performs pre-send reconciliation, executes provider I/O if valid,
 // and atomically records the final outcome via FinishDelivery.
 func (c *DeliveryOutboxConsumer) ProcessOne(ctx context.Context, delivery domain.QueuedDelivery) error {
+	checked, err := c.takeTurn(ctx)
+	if err != nil {
+		return err
+	}
+	defer checked()
 	now := c.now().UTC()
 	claim := domain.DeliveryClaim{
 		DeliveryID: delivery.DeliveryID,
@@ -231,7 +355,7 @@ func (c *DeliveryOutboxConsumer) ProcessOne(ctx context.Context, delivery domain
 
 	case ReconcileSendNormal:
 		// Proceed to provider I/O.
-		return c.executeSendAndFinish(ctx, claim, delivery, notif, monitor, decision.Config)
+		return c.executeSendAndFinish(ctx, claim, delivery, notif, monitor, decision.Config, checked)
 	}
 
 	return nil
@@ -505,6 +629,7 @@ func (c *DeliveryOutboxConsumer) executeSendAndFinish(
 	notif *domain.Notification,
 	monitor *domain.Monitor,
 	applied *domain.LocalProbeConfigDefinition,
+	checked func(),
 ) error {
 	now := c.now().UTC()
 
@@ -548,7 +673,7 @@ func (c *DeliveryOutboxConsumer) executeSendAndFinish(
 			return err
 		}
 		if active == nil || applied == nil || active.Revision != applied.Revision {
-			return ports.ErrConflict
+			return ports.ErrSettingsNotApplied
 		}
 		grant, err := c.authorizer.AuthorizeLocalDelivery(sendCtx, claim, *active, 10*time.Second)
 		if err != nil {
@@ -596,6 +721,7 @@ func (c *DeliveryOutboxConsumer) executeSendAndFinish(
 			return err
 		}
 	}
+	checked() // The next alert doesn't wait for the provider.
 	sendErr := sender.Send(notificationSendContext(sendCtx, c.outboundTrust, notif), notif.Config, alertContext)
 	cancel()
 	if err := finishProviderAttempt(ctx, c.journal, providerAttemptID, sendErr); err != nil {

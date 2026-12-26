@@ -2,6 +2,7 @@ package repository_test
 
 import (
 	"context"
+	"errors"
 	"testing"
 	"time"
 
@@ -76,7 +77,7 @@ func TestProbeActivationLocksSourceThroughCommit(t *testing.T) {
 					t.Fatalf("source edit after commit: %v", err)
 				}
 				reader := repository.NewProbeActivationStore(f.db, probe.LocalConfigEncoder{})
-				if _, err := reader.ReadAppliedLocal(ctx); err != ports.ErrConflict {
+				if _, err := reader.ReadAppliedLocal(ctx); !errors.Is(err, ports.ErrSettingsNotApplied) {
 					t.Fatalf("edited source remained executable: %v", err)
 				}
 			})

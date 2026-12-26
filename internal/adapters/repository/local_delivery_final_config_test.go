@@ -2,6 +2,7 @@ package repository_test
 
 import (
 	"bytes"
+	"crypto/sha256"
 	"errors"
 	"testing"
 	"time"
@@ -14,8 +15,8 @@ import (
 
 type rejectedLocalChannelEncoder struct{ probe.LocalConfigEncoder }
 
-func (rejectedLocalChannelEncoder) SameLocalDeliveryChannel([]byte, domain.LocalProbeConfigDefinition, int64) (bool, error) {
-	return false, errors.New("private decoder diagnostic")
+func (rejectedLocalChannelEncoder) LocalDeliveryChannels([]byte, domain.ProbeConfigTarget) (map[int64][sha256.Size]byte, error) {
+	return nil, errors.New("private decoder diagnostic")
 }
 
 func TestLocalDeliveryConfigFinalFence(t *testing.T) {

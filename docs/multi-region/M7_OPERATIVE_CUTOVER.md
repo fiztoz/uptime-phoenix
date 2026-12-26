@@ -360,8 +360,10 @@ replacement incident. #216 addresses it with the bounded
 not weaken session, source-hold or final provider fences. All task-owned cloud resources
 were removed; scope and timing limits are recorded in the linked report.
 
-The local final grant also proves its stored availability deadline against the
-DB clock, so a caller clock ahead cannot authorize future queued work.
+The local final grant also checks that the alert is due and that its lease covers
+the send. Both times were written with the hub's clock, so that clock judges them. The
+DB clock was used at first: when it was slightly behind, a new alert looked not due
+yet and waited for its lease to end.
 Migration 082 conservatively observes already-attempted legacy local availability
 work as ambiguous when completion cannot be proven. Migration timestamps describe
 that observation, not reconstructed past provider start/finish times.
