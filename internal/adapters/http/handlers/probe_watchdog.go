@@ -116,7 +116,7 @@ func (h *ProbeWatchdogHandlers) Replace(c echo.Context) error {
 	}
 	invalid := func() error {
 		return fleetError(c, http.StatusBadRequest, "invalid_watchdog_settings",
-			"watchdog settings need one JSON object with expected_revision, enabled and notification_ids, and optionally lost_after_seconds, recover_after_seconds and resend_interval (defaults 90, 30 and 0); positive lost/recover seconds, a non-negative resend interval, and unique existing notification IDs")
+			"watchdog settings need one JSON object with expected_revision, enabled and notification_ids, and optionally lost_after_seconds, recover_after_seconds and resend_interval (defaults 90, 30 and 0); at least 30 lost seconds, positive recover seconds, a non-negative resend interval, and unique existing notification IDs")
 	}
 	raw, err := io.ReadAll(io.LimitReader(c.Request().Body, probeWatchdogMaxBodyBytes+1))
 	if err != nil {
@@ -187,7 +187,7 @@ func decodeProbeWatchdogSettings(raw []byte) (domain.ProbeWatchdogSettings, int6
 			return domain.ProbeWatchdogSettings{}, 0, false
 		}
 	}
-	if domain.ValidateProbeWatchdogSettings(desired) != nil {
+	if domain.ValidateProbeWatchdogInput(desired) != nil {
 		return domain.ProbeWatchdogSettings{}, 0, false
 	}
 	return desired, expected, true

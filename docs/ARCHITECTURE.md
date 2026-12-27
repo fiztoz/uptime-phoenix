@@ -1213,7 +1213,8 @@ Link button; other providers append `Acknowledge: …` to the message. Group
 alerts, recovery alerts, and channels with the toggle off leave it empty.
 Every acknowledgement capability expires 24 hours after issuance, independent
 of the outage lifetime. A later escalation step that carries an acknowledgement
-link atomically rotates the token and starts a fresh 24-hour window; unknown,
+link atomically rotates the token and starts a fresh 24-hour window, and so does a
+reminder that is sent after the link has expired; unknown,
 replaced, expired, and resolved tokens all return the same not-found response.
 The monitor target shown in sender layouts and `{{ monitor.target }}` is gated
 by the per-link `include_target` flag on `monitor_notification` (on by default).

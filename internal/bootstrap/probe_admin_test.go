@@ -35,7 +35,7 @@ func TestProbeAdminWatchdogSettingsRejectTruncationAndAmbiguity(t *testing.T) {
 		lost, recovery, resend int64
 		channels               string
 	}{
-		{1<<32 + 90, 30, 0, ""}, {90, -1, 0, ""}, {90, 30, 1 << 32, ""}, {90, 30, 153722868, ""},
+		{1<<32 + 90, 30, 0, ""}, {29, 30, 0, ""}, {90, -1, 0, ""}, {90, 30, 1 << 32, ""}, {90, 30, 153722868, ""},
 		{90, 30, 0, "1,1"}, {90, 30, 0, "01"}, {90, 30, 0, "1,"}, {90, 30, 0, "-1"},
 	} {
 		if _, err := probeAdminWatchdogSettings(true, test.lost, test.recovery, test.resend, test.channels); !errors.Is(err, domain.ErrValidation) {

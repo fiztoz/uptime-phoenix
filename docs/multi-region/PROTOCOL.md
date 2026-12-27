@@ -104,6 +104,11 @@ Owner recovery, scheduling/storage delays and delivery latency can make detectio
 or paging later. Recovery still requires healthy samples spanning
 `recover_after_seconds`; reconnect alone supplies no health proof.
 
+The settings API and `phoenix-probe-admin` accept a `lost_after_seconds` of at least
+30, two health frames. A shorter interval would end between two frames that arrive in
+time. Snapshots can still carry a shorter one from an earlier version. It stays
+valid on the wire, and the runtime uses 30 seconds.
+
 ## 3. Configuration snapshots
 
 ### 3.1 Transfer and activation

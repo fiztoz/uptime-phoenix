@@ -112,6 +112,7 @@ func TestProbeWatchdogSettingsOverHTTP(t *testing.T) {
 		}{
 			{"all omitted", `{"expected_revision":"0","enabled":true,"notification_ids":[3]}`, 90, 30, 0},
 			{"only lost given", `{"expected_revision":"0","enabled":true,"notification_ids":[3],"lost_after_seconds":120}`, 120, 30, 0},
+			{"shortest lost interval", `{"expected_revision":"0","enabled":true,"notification_ids":[3],"lost_after_seconds":30}`, 30, 30, 0},
 			{"only resend given", `{"expected_revision":"0","enabled":false,"notification_ids":[],"resend_interval":15}`, 90, 30, 15},
 		} {
 			t.Run(tc.name, func(t *testing.T) {
@@ -154,6 +155,7 @@ func TestProbeWatchdogSettingsOverHTTP(t *testing.T) {
 		{"channels must be explicit", `{"expected_revision":"0","enabled":true,"lost_after_seconds":90,"recover_after_seconds":30,"resend_interval":0}`, &watchdogStoreFake{}, true, "/api/probes/p1/watchdog", 400, "invalid_watchdog_settings"},
 		{"channels null is omitted", `{"expected_revision":"0","enabled":true,"lost_after_seconds":90,"recover_after_seconds":30,"resend_interval":0,"notification_ids":null}`, &watchdogStoreFake{}, true, "/api/probes/p1/watchdog", 400, "invalid_watchdog_settings"},
 		{"duplicate channels", `{"expected_revision":"0","enabled":true,"lost_after_seconds":90,"recover_after_seconds":30,"resend_interval":0,"notification_ids":[3,3]}`, &watchdogStoreFake{}, true, "/api/probes/p1/watchdog", 400, "invalid_watchdog_settings"},
+		{"lost seconds below two health frames", `{"expected_revision":"0","enabled":true,"lost_after_seconds":29,"notification_ids":[3]}`, &watchdogStoreFake{}, true, "/api/probes/p1/watchdog", 400, "invalid_watchdog_settings"},
 		{"non-positive timing", `{"expected_revision":"0","enabled":true,"lost_after_seconds":0,"recover_after_seconds":30,"resend_interval":0,"notification_ids":[3]}`, &watchdogStoreFake{}, true, "/api/probes/p1/watchdog", 400, "invalid_watchdog_settings"},
 		{"negative resend", `{"expected_revision":"0","enabled":true,"lost_after_seconds":90,"recover_after_seconds":30,"resend_interval":-1,"notification_ids":[3]}`, &watchdogStoreFake{}, true, "/api/probes/p1/watchdog", 400, "invalid_watchdog_settings"},
 		{"unknown field", `{"expected_revision":"0","enabled":true,"lost_after_seconds":90,"recover_after_seconds":30,"resend_interval":0,"notification_ids":[3],"bogus":1}`, &watchdogStoreFake{}, true, "/api/probes/p1/watchdog", 400, "invalid_watchdog_settings"},

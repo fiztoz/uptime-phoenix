@@ -32,5 +32,13 @@ func ValidateConfig(monitorType string, config map[string]any) error {
 	if !ok {
 		return domain.ErrValidation
 	}
-	return c.Validate(config)
+	if err := c.Validate(config); err != nil {
+		return err
+	}
+	if stricter, ok := c.(interface {
+		ValidateNew(config map[string]any) error
+	}); ok {
+		return stricter.ValidateNew(config)
+	}
+	return nil
 }

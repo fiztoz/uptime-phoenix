@@ -34,3 +34,16 @@ test("login renders the hydrated dashboard", async ({ page }) => {
     .poll(() => new URL(page.url()).searchParams.get("status_order"))
     .toBe("up,down,unknown,pending,maintenance,paused");
 });
+
+test("browser controls follow the theme", async ({ page }) => {
+  await page.goto("/login");
+  for (const theme of ["light", "dark"]) {
+    await page.evaluate(
+      (value) => localStorage.setItem("phoenix_theme", value),
+      theme,
+    );
+    await page.reload();
+    // The browser draws unticked checkboxes, select menus and scrollbars in this scheme.
+    await expect(page.locator("html")).toHaveCSS("color-scheme", theme);
+  }
+});

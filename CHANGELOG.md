@@ -11,6 +11,35 @@ at the bottom.
 
 ## [Unreleased]
 
+### Changed
+
+- A probe's connection alert needs a `lost_after_seconds` of at least 30. The API and
+  `phoenix-probe-admin watchdog` refuse less. Shorter values that are already saved
+  count as 30, on a remote probe only after its upgrade.
+- `storage_max_gb` and the capacity thresholds of a database monitor must be finite
+  numbers. A saved "Inf" counts as not set, so the capacity check says that the limit is
+  unknown.
+
+### Fixed
+
+- Connection alerts of remote probes with a `lost_after_seconds` of 15 or less went out
+  although the probe was healthy. With 30 or less, they could stay open after the
+  connection was back.
+- Reminders about an outage of more than 24 hours have an acknowledge link again on hubs
+  with remote probes.
+- An outage that began without an active channel is announced once a channel is active,
+  also if remote probes were set up in the meantime.
+- A certificate alert is not sent again if its state could not be stored, or if a check
+  overwrote it.
+- A remote probe discarded every result of a monitor if the certificate's issuer or a
+  database error contained a NUL byte, or if a capacity number was infinite. The hub lost
+  results with such text too.
+- On a remote probe, an escalation step that could not be stored, for example because the
+  queue was full, held up all other alerts.
+- Aggregated alerts (`PROBES_AGGREGATE_PAGING_ENABLED`) lost their retry after a temporary
+  error if the hub's clock was behind that of the database.
+- Unticked checkboxes, select menus and date pickers no longer look dark in the light theme.
+
 ## [0.7.0] — 2026-12-27
 
 Read the [upgrade notes](#upgrade-notes-for-070) first: Prometheus keys need the

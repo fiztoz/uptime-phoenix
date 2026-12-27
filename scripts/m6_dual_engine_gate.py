@@ -434,6 +434,18 @@ REQUIRED |= {
 
 REQUIRED |= {"TestOperativeAggregateBoundedRetry/mariadb"}
 
+# The hub's clock may differ from that of the database, which judges the lease of an alert.
+REQUIRED |= {
+    f"TestOperativeAggregateHubClock/mariadb/{case}"
+    for case in ("behind", "far_behind", "ahead", "lease_expired")
+}
+
+# An outage nobody was told about is still due after a hub got its first remote probes.
+REQUIRED |= {
+    f"TestHubOutageBeforeProbesWereSetUp/{case}/mariadb"
+    for case in ("no_active_channel_yet", "no_linked_channel_yet", "already_alerted", "provider_failed")
+}
+
 # Aggregate claims must survive MariaDB 11.6.2+ snapshot isolation and
 # concurrent hub workers: churn on deliveries a claim never takes must not
 # abort it, a stale choice carries no authority, and replicas claim distinct rows.
