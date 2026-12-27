@@ -88,8 +88,12 @@ class Hub {
     return this.call("DELETE", `/notifications/${channel}/monitor/${monitor}`);
   }
 
-  /** A monitor whose results come from the test. */
-  async monitor(): Promise<{
+  /**
+   * A monitor whose results come from the test. It stays paused until its channels and
+   * its policy are saved. A hub with remote probes takes no results before it has applied
+   * settings in which the monitor is active, and those hold all earlier saves as well.
+   */
+  async monitor(setUp: (id: number) => Promise<unknown>): Promise<{
     id: number;
     report: (status: "up" | "down") => Promise<void>;
   }> {
@@ -97,7 +101,7 @@ class Hub {
     const { id } = await this.call<{ id: number }>("POST", "/monitors", {
       name: uniqueName("Outage"),
       type: "push",
-      active: true,
+      active: false,
       interval: 3600,
       timeout: 5,
       retry_interval: 3600,
@@ -111,9 +115,11 @@ class Hub {
       `/monitors/${id}/notifications`,
     );
     for (const other of linked) await this.unlink(other.id, id);
+    await setUp(id);
+    await this.call("PUT", `/monitors/${id}`, { active: true });
     return {
       id,
-      // A hub with remote probes takes results only once the saved settings are applied.
+      // A hub with remote probes takes results only once the active monitor is applied.
       report: (status) =>
         expect
           .poll(
@@ -196,8 +202,7 @@ outage(
   "a repair during maintenance is announced afterwards",
   async ({ hub }) => {
     const { id: channel, receiver } = await hub.channel();
-    const monitor = await hub.monitor();
-    await hub.link(channel, monitor.id);
+    const monitor = await hub.monitor((id) => hub.link(channel, id));
     await monitor.report("up");
     await monitor.report("down");
     await expectAlerts(receiver, 15_000, "DOWN");
@@ -215,8 +220,7 @@ outage(
   "an outage after a repair during maintenance is a new one",
   async ({ hub }) => {
     const { id: channel, receiver } = await hub.channel();
-    const monitor = await hub.monitor();
-    await hub.link(channel, monitor.id);
+    const monitor = await hub.monitor((id) => hub.link(channel, id));
     await monitor.report("up");
     await monitor.report("down");
     await expectAlerts(receiver, 15_000, "DOWN");
@@ -244,8 +248,7 @@ outage(
   "an acknowledged outage is not announced again after maintenance",
   async ({ hub }) => {
     const { id: channel, receiver } = await hub.channel();
-    const monitor = await hub.monitor();
-    await hub.link(channel, monitor.id);
+    const monitor = await hub.monitor((id) => hub.link(channel, id));
     await monitor.report("up");
     await monitor.report("down");
     await expectAlerts(receiver, 15_000, "DOWN");
@@ -270,12 +273,9 @@ outage(
     const working = await hub.channel();
     const blocked = [];
     for (let i = 0; i < 6; i++) {
-      const monitor = await hub.monitor();
-      await hub.policy(monitor.id, silent.id);
-      blocked.push(monitor);
+      blocked.push(await hub.monitor((id) => hub.policy(id, silent.id)));
     }
-    const monitor = await hub.monitor();
-    await hub.policy(monitor.id, working.id);
+    const monitor = await hub.monitor((id) => hub.policy(id, working.id));
     for (const other of blocked) await other.report("down");
     await monitor.report("down");
     await expectAlerts(working.receiver, 15_000, "DOWN");
@@ -287,8 +287,7 @@ outage("a new channel hears about an outage nobody knows", async ({ hub }) => {
   outage.setTimeout(120_000);
   const old = await hub.channel();
   old.receiver.mode = "refuse";
-  const monitor = await hub.monitor();
-  await hub.link(old.id, monitor.id);
+  const monitor = await hub.monitor((id) => hub.link(old.id, id));
   await monitor.report("up");
   await monitor.report("down");
   await expect
@@ -317,8 +316,7 @@ outage(
     outage.skip(!queued, "alerts wait in a queue only with remote probes");
     outage.setTimeout(120_000);
     const { id: channel, receiver } = await hub.channel();
-    const monitor = await hub.monitor();
-    await hub.link(channel, monitor.id);
+    const monitor = await hub.monitor((id) => hub.link(channel, id));
     await monitor.report("up");
     await monitor.report("down");
     await expectAlerts(receiver, 15_000, "DOWN");
