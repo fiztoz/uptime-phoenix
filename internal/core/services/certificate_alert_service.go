@@ -30,6 +30,12 @@ type unsentCertAlert struct {
 	retry     func() error // set while the alert is in line for another try
 }
 
+// certObserver is a monitor together with the probe that checks it.
+type certObserver struct {
+	monitorID int64
+	probeID   string
+}
+
 // sentCertAlert is the last alert that a channel accepted.
 type sentCertAlert struct {
 	generation int64
@@ -53,8 +59,8 @@ type CertificateAlertService struct {
 	mu       sync.Mutex
 	sending  map[int64]bool             // monitors whose alert is being sent
 	unsent   map[int64]*unsentCertAlert // by monitor
-	sent     map[int64]sentCertAlert    // by monitor
-	retrying bool                       // retryUnsent is running
+	sent     map[certObserver]sentCertAlert
+	retrying bool // retryUnsent is running
 }
 
 // NewCertificateAlertService creates a certificate-expiry alert evaluator.
@@ -70,7 +76,7 @@ func NewCertificateAlertService(
 		now:         time.Now,
 		sending:     map[int64]bool{},
 		unsent:      map[int64]*unsentCertAlert{},
-		sent:        map[int64]sentCertAlert{},
+		sent:        map[certObserver]sentCertAlert{},
 	}
 }
 
@@ -125,10 +131,10 @@ func (s *CertificateAlertService) tried(monitorID int64, threshold int, notAfter
 }
 
 // sentThreshold returns the threshold that this process sent for a certificate, or zero.
-func (s *CertificateAlertService) sentThreshold(monitorID, generation int64, notAfter time.Time) int {
+func (s *CertificateAlertService) sentThreshold(observer certObserver, generation int64, notAfter time.Time) int {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	sent, ok := s.sent[monitorID]
+	sent, ok := s.sent[observer]
 	if !ok || sent.generation != generation || !sent.notAfter.Equal(notAfter) {
 		return 0
 	}
@@ -315,7 +321,8 @@ func (s *CertificateAlertService) send(ctx context.Context, repo ports.TLSInfoRe
 
 	// The stored threshold can be missing although the alert was sent: the write failed, or
 	// a check that ran at the same time stored the certificate as it was before the alert.
-	unstored := s.sentThreshold(monitor.ID, alert.AssignmentGeneration, notAfter)
+	observer := certObserver{monitorID: monitor.ID, probeID: alert.ProbeID}
+	unstored := s.sentThreshold(observer, alert.AssignmentGeneration, notAfter)
 	if lastThreshold > 0 && unstored >= lastThreshold {
 		unstored = 0
 	} else if unstored > 0 {
@@ -365,7 +372,7 @@ func (s *CertificateAlertService) send(ctx context.Context, repo ports.TLSInfoRe
 	}
 
 	s.mu.Lock()
-	s.sent[monitor.ID] = sentCertAlert{generation: alert.AssignmentGeneration, threshold: threshold, notAfter: notAfter}
+	s.sent[observer] = sentCertAlert{generation: alert.AssignmentGeneration, threshold: threshold, notAfter: notAfter}
 	s.mu.Unlock()
 
 	// Persist threshold state on top of the current cert metadata.

@@ -136,15 +136,22 @@ func TestCertificateAlert_StoredThresholdIsLost(t *testing.T) {
 		checks.SetCertAlert(alerts)
 		repo.readErr = nil
 		// Even a new process still finds it.
-		alerts.sent = map[int64]sentCertAlert{}
+		alerts.sent = map[certObserver]sentCertAlert{}
 		record(t, checks)
 		want(t, repo, notifier)
 	})
-	t.Run("another assignment or certificate is alerted again", func(t *testing.T) {
+	t.Run("another probe, assignment or certificate is alerted again", func(t *testing.T) {
 		_, notifier, alerts, _ := setup()
 		alerts.OnCheck(t.Context(), testMonitor(true), metadata)
-		if alerts.sentThreshold(1, 2, expiry.Truncate(time.Second)) != 0 {
+		local, sent := certObserver{monitorID: 1, probeID: domain.LocalProbeID}, expiry.Truncate(time.Second)
+		if alerts.sentThreshold(local, 0, sent) != 30 {
+			t.Error("the alert was not remembered")
+		}
+		if alerts.sentThreshold(local, 2, sent) != 0 {
 			t.Error("the alert of an earlier assignment counts for the new one")
+		}
+		if alerts.sentThreshold(certObserver{monitorID: 1, probeID: "another"}, 0, sent) != 0 {
+			t.Error("the alert of one probe counts for another one")
 		}
 		alerts.OnCheck(t.Context(), testMonitor(true), certMeta(20, expiry.Add(time.Hour), "CN=Test"))
 		if notifier.count() != 2 {
