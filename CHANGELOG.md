@@ -11,7 +11,7 @@ at the bottom.
 
 ## [Unreleased]
 
-## [0.7.0]
+## [0.7.0] — 2026-12-27
 
 Read the [upgrade notes](#upgrade-notes-for-070) first: Prometheus keys need the
 `metrics` scope, and the hub now uses each monitor's retry interval. Remote probes
