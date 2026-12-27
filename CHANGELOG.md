@@ -11,6 +11,12 @@ at the bottom.
 
 ## [Unreleased]
 
+## [0.7.0] — 2026-12-27
+
+Read the [upgrade notes](#upgrade-notes-for-070) first: Prometheus keys need the
+`metrics` scope, and the hub now uses each monitor's retry interval. Remote probes
+need this version too to get all fixes.
+
 ### Added
 
 - Monitor response-time charts accept a fixed date and time range of up to
@@ -28,6 +34,35 @@ at the bottom.
   Admins set it on the probe's page, through the API or with
   `phoenix-probe-admin alert-channels`. Probes without a list are unchanged, and
   older probes need no upgrade.
+- MCP clients can read monitor health, checks, alerts and maintenance at
+  `POST /api/mcp`, with the current permissions of the signed-in user or the owner
+  of the API key. Keys need the new `mcp:read` or `mcp` scope. A full `mcp` key of an
+  administrator can also acknowledge alerts, pause and resume monitors, create
+  maintenance windows and change extension access. See the
+  [MCP guide](docs/guides/mcp.md) (#354).
+- MCP apps can connect through sign-in with OAuth instead of an API key. An operator
+  registers each app, access is read-only, and users disconnect an app under
+  **Settings → Connected apps**. Off by default (`MCP_OAUTH_ENABLED`, or `mcpOAuth`
+  in Helm) (#411).
+- Read endpoints under `/api/automation/v1`, with matching MCP tools: health summary
+  and changes, investigation, timeline, availability, comparison and overlapping
+  failures (#362, #364, #365, #366, #367, #368, #369, #371). With probes enabled, the
+  `regional:read` scope adds regional health without probe names or locations (#386).
+- Administrators can let users create their own API keys, which expire after at most
+  90 days (`API_KEY_MAX_AGE_DAYS`), and can set access for each extension. Users who
+  could view extensions keep view access to all of them (#351).
+- The API key list shows when a key was last used, to the minute. Use before the
+  upgrade was not recorded (#408).
+- Registered extensions can offer their REST API and MCP endpoint through Phoenix, and
+  Kafka and ECS dashboards can open with
+  [one-time launch tickets](docs/reference/extension-launch-tickets.md) (#354).
+  `/api/mcp` can include read-only ECS and Kafka summaries (#372, #373, #375). All of
+  this is off by default and needs a compatible extension image.
+- Early preview, off by default (`MCP_AUTOMATION_ENABLED`): a specially enrolled key can
+  prepare a new HTTP monitor over MCP or REST. It is created paused, and only after the
+  key's owner approves it with a passkey (#410, #417, #418, #424).
+- Custom frontend builds with `VITE_WEBMCP_ENABLED=true` can let a browser assistant
+  read the open monitor after the user agrees. Published builds don't include it (#363).
 
 ### Changed
 
@@ -37,6 +72,18 @@ at the bottom.
   interval confirms an outage sooner or later than before.
 - A failed HTTP check that is rate limited (429, or 503 with `Retry-After`)
   pauses fast retries and waits up to twice the monitor's interval (#378).
+- `/metrics` accepts only API keys with the `metrics` scope. Any active key worked
+  before (#351).
+- An API key whose owner is not an administrator works only while the owner may create
+  API keys and the key has an expiry date. Scopes for administrators are ignored. This
+  affects keys of former administrators (#351).
+
+### Security
+
+- Go 1.27.5 fixes standard library vulnerabilities that govulncheck reported as
+  reachable, and `golang.org/x/net` moves past the version affected by GO-2026-7051
+  (#360).
+- Update the locked semver version to 7.8.6 for GHSA-rfgr-cjwv-66j6 (#383).
 
 ### Fixed
 
@@ -173,6 +220,35 @@ at the bottom.
 - Status history for monitors with remote probes names the regions that were
   down and why, instead of showing a dash, and shows readable text instead of
   codes such as `unconfirmed_checks` (#381).
+- In split mode with network policies on, the Helm chart lets workers reach the API while
+  they start. They waited forever unless the split web tier or the Cloudflare tunnel was
+  on (#391).
+- Claiming an alert to send no longer fails on MariaDB 11.6.2 or later because another
+  transaction changed the queue at the same moment. The alert was sent later (#405, #409).
+
+<a id="upgrade-notes-for-070"></a>
+
+### Upgrade notes
+
+- **Prometheus:** check that its API key has the `metrics` scope. If not, create a key
+  with it and switch Prometheus over before the upgrade.
+- **Retry interval:** look for monitors on the hub that have retries and whose retry
+  interval differs from their interval. They confirm an outage at another time than
+  before. A retry interval of 0 keeps the old timing.
+- Hub migrations 100–112 on MariaDB (101–113 on SQLite) and probe migrations 018–019 run at
+  startup. Back up the full database and stop the hub and its workers first. v0.6.10
+  refuses to start on an upgraded database, so going back means restoring the backup.
+- Upgrade the hub first, then one remote probe, then the rest. v0.6.10 probes keep working
+  with a 0.7.0 hub.
+- `helm upgrade --reuse-values` keeps the old chart's pins for probes installed over SSH.
+  Pass your values file instead, or use `--reset-then-reuse-values`.
+- An alert that was dropped before the upgrade can be sent after it if its problem is
+  still there.
+
+## [0.6.10] — 2026-12-06
+
+### Fixed
+
 - Hub-local regional webhook pages and escalations now include the stored
   `source_alert_id`, so receivers can correlate pages for the same incident.
 - Monitor details show completed metrics and chart requests while history and
