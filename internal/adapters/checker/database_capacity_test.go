@@ -3,6 +3,7 @@ package checker
 import (
 	"encoding/json"
 	"errors"
+	"math"
 	"strings"
 	"testing"
 
@@ -462,5 +463,34 @@ func TestCapacityMongoDBNameFromURI(t *testing.T) {
 	}
 	if got := mongoDBNameFromURI("mongodb://host:27017/"); got != "admin" {
 		t.Fatalf("got %q", got)
+	}
+}
+
+func TestCapacityNumbersThatCannotBeStored(t *testing.T) {
+	// Validate also runs on a probe for settings that were saved before. It must not refuse
+	// what it accepted then: the probe would not apply any of its settings.
+	for _, config := range []map[string]any{
+		{"storage_max_gb": "Inf"}, {"storage_max_gb": 1e300}, {"storage_threshold": "NaN"}, {"session_pool_threshold": math.NaN()},
+	} {
+		config["engine"], config["connection_string"] = "postgres", "postgres://db"
+		if err := (DatabaseChecker{}).Validate(config); err != nil {
+			t.Errorf("Validate(%v) = %v", config, err)
+		}
+		if err := ValidateConfig("database", config); err == nil {
+			t.Errorf("%v can be saved", config)
+		}
+		if opts := parseDBCapacityOpts(config); opts.HasStorageMaxGB || opts.StorageThreshold != defaultCapacityThreshold || opts.SessionPoolThreshold != defaultCapacityThreshold {
+			t.Errorf("%v is used: %+v", config, opts)
+		}
+	}
+	valid := map[string]any{"engine": "postgres", "connection_string": "postgres://db", "storage_max_gb": 10, "storage_threshold": "80"}
+	if err := ValidateConfig("database", valid); err != nil {
+		t.Errorf("valid settings: %v", err)
+	}
+	for _, u := range []usage{{Used: math.Inf(1), Max: 1}, {Used: 1, Max: math.Inf(1)}, {Used: math.NaN(), Max: 1}, {Used: -1, Max: 1}, {Used: math.MaxFloat64, Max: math.SmallestNonzeroFloat64}} {
+		got, _ := evaluateStorage(&u, nil, dbCapacityOpts{StorageThreshold: 80})
+		if got.State != domain.ConditionStateError || got.Used != nil || got.Limit != nil || got.Percent != nil {
+			t.Errorf("usage %+v: %+v", u, got)
+		}
 	}
 }

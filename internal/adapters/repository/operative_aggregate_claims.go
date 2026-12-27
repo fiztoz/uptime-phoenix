@@ -423,8 +423,20 @@ func (r *OperativeDeliveryStore) FinishAggregateDelivery(ctx context.Context, cl
 			}
 			return ports.ErrConflict
 		}
-		if row.LeasedAt == nil || row.LeaseUntil == nil || result.At.Before(row.LeasedAt.UTC()) || !result.At.Before(row.LeaseUntil.UTC()) {
+		// The database clock wrote the lease, so only that clock can judge it. By the clock
+		// of a hub that is a second behind, the claim had not begun yet, and an alert with a
+		// temporary error lost its retry.
+		now, err := replayDatabaseTime(ctx, tx)
+		if err != nil {
+			return err
+		}
+		if row.LeasedAt == nil || row.LeaseUntil == nil || now.Before(row.LeasedAt.UTC()) || !now.Before(row.LeaseUntil.UTC()) {
 			return ports.ErrConflict
+		}
+		// Claims compare the retry time with the database clock too.
+		available := now
+		if result.Status == domain.DeliveryStatusRetrying {
+			available = now.Add(result.RetryAt.Sub(result.At))
 		}
 		outcomeAt := result.At
 		if _, err := tx.NewUpdate().Model((*operativeAggregateDeliveryModel)(nil)).
@@ -432,7 +444,7 @@ func (r *OperativeDeliveryStore) FinishAggregateDelivery(ctx context.Context, cl
 			Set("outcome_at = ?", outcomeAt).
 			Set("error_code = ?", result.ErrorCode).
 			Set("lease_until = NULL").
-			Set("available_at = ?", availableAtFor(result)).
+			Set("available_at = ?", outboxTime(available)).
 			Where("delivery_id = ? AND attempt = ?", row.DeliveryID, row.Attempt).Exec(ctx); err != nil {
 			return err
 		}
@@ -456,22 +468,15 @@ func (r *OperativeDeliveryStore) FinishAggregateDelivery(ctx context.Context, cl
 		if reason != "" {
 			q = q.Set("reason = ?", reason)
 		}
-		_, err := q.Where("intent_id = ? AND status = ?", row.IntentID, "pending").Exec(ctx)
+		_, err = q.Where("intent_id = ? AND status = ?", row.IntentID, "pending").Exec(ctx)
 		return err
 	}))
 }
 
-func availableAtFor(result domain.DeliveryResult) time.Time {
-	if result.Status == domain.DeliveryStatusRetrying {
-		return outboxTime(result.RetryAt)
-	}
-	return outboxTime(result.At)
-}
-
 // operativeSameResult reports whether a completed receipt is an identical
-// retry, which must be a no-op instead of a conflict.
+// retry, which must be a no-op instead of a conflict. The stored retry time is
+// not the one of the result: it is by the database clock.
 func operativeSameResult(row operativeAggregateDeliveryModel, result domain.DeliveryResult) bool {
 	return row.Status == result.Status && row.ErrorCode == result.ErrorCode &&
-		row.OutcomeAt != nil && row.OutcomeAt.Equal(result.At) &&
-		(result.Status != domain.DeliveryStatusRetrying || row.AvailableAt.Equal(outboxTime(result.RetryAt)))
+		row.OutcomeAt != nil && row.OutcomeAt.Equal(result.At)
 }

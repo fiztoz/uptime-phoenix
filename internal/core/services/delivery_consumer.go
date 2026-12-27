@@ -664,7 +664,7 @@ func (c *DeliveryOutboxConsumer) executeSendAndFinish(
 		return c.outbox.FinishDelivery(ctx, claim, result)
 	}
 
-	ackURL := c.resolveAckURL(ctx, delivery)
+	ackURL := c.resolveAckURL(ctx, delivery, notif)
 	alertContext := c.buildAlertContext(ctx, delivery, notif, monitor, ackURL, delivery.EventKind, applied)
 
 	// NOTE on crash window:
@@ -724,7 +724,7 @@ func (c *DeliveryOutboxConsumer) executeSendAndFinish(
 			}
 			return c.outbox.FinishDelivery(ctx, claim, domain.DeliveryResult{Status: domain.DeliveryStatusFailed, At: c.now().UTC(), ErrorCode: domain.ErrCodeUnknownSenderType})
 		}
-		ackURL = c.resolveAckURL(sendCtx, delivery)
+		ackURL = c.resolveAckURL(sendCtx, delivery, notif)
 		alertContext = c.buildAlertContext(sendCtx, delivery, notif, monitor, ackURL, delivery.EventKind, applied)
 		if err := sendCtx.Err(); err != nil {
 			if finishErr := finishProviderAttemptState(ctx, c.journal, providerAttemptID, domain.ProviderAttemptNotStarted); finishErr != nil {
@@ -930,15 +930,36 @@ func (c *DeliveryOutboxConsumer) buildAlertContext(
 	return alert
 }
 
-func (c *DeliveryOutboxConsumer) resolveAckURL(ctx context.Context, delivery domain.QueuedDelivery) string {
+// resolveAckURL returns the acknowledge link of the open outage. A link is valid for a day,
+// so a reminder about a longer outage gets a new one.
+func (c *DeliveryOutboxConsumer) resolveAckURL(ctx context.Context, delivery domain.QueuedDelivery, notif *domain.Notification) string {
 	if c.cfg.PublicURL == "" || delivery.ProbeID != domain.LocalProbeID || c.alerts == nil {
 		return ""
 	}
-	alert, err := c.alerts.GetOpenByMonitorID(ctx, delivery.MonitorID)
-	if err == nil && alert != nil && alert.AckToken != "" && !alert.AckTokenExpiresAt.IsZero() && c.now().UTC().Before(alert.AckTokenExpiresAt.UTC()) {
-		return strings.TrimRight(c.cfg.PublicURL, "/") + "/ack/" + alert.AckToken
+	now := c.now().UTC()
+	valid := func(alert *domain.Alert) bool {
+		return alert != nil && alert.AckToken != "" && !alert.AckTokenExpiresAt.IsZero() && now.Before(alert.AckTokenExpiresAt.UTC())
 	}
-	return ""
+	alert, err := c.alerts.GetOpenByMonitorID(ctx, delivery.MonitorID)
+	if err != nil || alert == nil {
+		return ""
+	}
+	if !valid(alert) {
+		if delivery.CheckStatus != domain.StatusDown || alert.Status != domain.AlertStatusFiring || alert.AckToken == "" ||
+			notif == nil || !notif.IncludeAckURL {
+			return ""
+		}
+		alert, err = rotateAlertAckToken(ctx, c.alerts, alert, now)
+		if errors.Is(err, ports.ErrConflict) {
+			// The same reminder for another channel was faster. Both get its link.
+			alert, err = c.alerts.GetOpenByMonitorID(ctx, delivery.MonitorID)
+		}
+		if err != nil || !valid(alert) {
+			slog.Error("delivery consumer: renew acknowledge link failed", "monitor_id", delivery.MonitorID, "error", err)
+			return ""
+		}
+	}
+	return strings.TrimRight(c.cfg.PublicURL, "/") + "/ack/" + alert.AckToken
 }
 
 // CalculateBackoff returns bounded exponential backoff for delivery retry attempts.

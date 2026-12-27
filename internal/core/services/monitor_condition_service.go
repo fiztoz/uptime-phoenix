@@ -16,6 +16,9 @@ import (
 const (
 	conditionTransitionSamples = 2
 	conditionHysteresisPoints  = 5.0
+	// A database can answer with a long error. A probe refuses to store more than 4096
+	// bytes, and an alert adds the monitor's name to the message.
+	maxConditionMessage = 2048
 )
 
 type conditionNotifier interface {

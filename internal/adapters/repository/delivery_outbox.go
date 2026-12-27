@@ -89,7 +89,7 @@ func generateAckToken() (string, error) {
 func commitLifecycleAndDeliveriesTx(ctx context.Context, tx bun.Tx, obs domain.RegionalObservation, commit *domain.LocalHeartbeatCommit) error {
 	// Resolve the incident identity before allocating a new UUID. Maintenance and
 	// retries do not close an outage, and an acknowledgement must survive either.
-	existingOpen := false
+	existingOpen, neverTold := false, false
 	if commit.Incident != nil && commit.Incident.SourceAlertID == "" {
 		open := new(AlertModel)
 		q := tx.NewSelect().Model(open).Where("open_monitor_id = ? AND probe_id = ? AND assignment_generation = ?", obs.MonitorID, obs.ProbeID, obs.AssignmentGeneration)
@@ -101,7 +101,9 @@ func commitLifecycleAndDeliveriesTx(ctx context.Context, tx bun.Tx, obs domain.R
 			return err
 		}
 		if err == nil {
-			existingOpen = true
+			// The queue never sets this mark. An alert without it may also come from a hub
+			// that sent its alerts during the check and had no active channel.
+			existingOpen, neverTold = true, open.InitialNotifiedAt == nil
 			requested := commit.Incident.Status
 			inc := new(probeIncidentModel)
 			err = tx.NewSelect().Model(inc).Where("source_alert_id = ?", open.SourceAlertID).Scan(ctx)
@@ -150,7 +152,7 @@ func commitLifecycleAndDeliveriesTx(ctx context.Context, tx bun.Tx, obs domain.R
 		}
 		if err == nil && throttle.LastAttemptAt != nil && (commit.Incident == nil || !throttle.LastAttemptAt.Truncate(time.Microsecond).Before(commit.Incident.StartedAt.Truncate(time.Microsecond))) {
 			if commit.ResendInterval <= 0 || obs.ObservedAt.Sub(*throttle.LastAttemptAt) < commit.ResendInterval {
-				commit.DeliveryIntents, err = droppedDeliveriesTx(ctx, tx, obs, commit.Incident, commit.DeliveryIntents)
+				commit.DeliveryIntents, err = droppedDeliveriesTx(ctx, tx, obs, commit.Incident, commit.DeliveryIntents, neverTold)
 				if err != nil || len(commit.DeliveryIntents) == 0 {
 					return err
 				}
@@ -464,7 +466,9 @@ func commitLifecycleAndDeliveriesTx(ctx context.Context, tx bun.Tx, obs domain.R
 // Nobody was told there, so the alert is due again while the monitor still fails. If that
 // is true of every channel, it is due for all of them: the dropped ones may have been
 // replaced. Escalation steps don't count for that, because they have their own channels.
-func droppedDeliveriesTx(ctx context.Context, tx bun.Tx, obs domain.RegionalObservation, incident *domain.RegionalIncident, intents []domain.DeliveryIntent) ([]domain.DeliveryIntent, error) {
+// neverTold says that the alert was not sent during a check, before the hub had remote
+// probes. If the queue has nothing about the outage either, the alert is due for all channels.
+func droppedDeliveriesTx(ctx context.Context, tx bun.Tx, obs domain.RegionalObservation, incident *domain.RegionalIncident, intents []domain.DeliveryIntent, neverTold bool) ([]domain.DeliveryIntent, error) {
 	// After the clock was set back, an alert would seem older than its outage and
 	// every check would raise another one. Wait until the clock has caught up.
 	if incident == nil || len(intents) == 0 || obs.ObservedAt.Before(incident.StartedAt) {
@@ -478,7 +482,18 @@ func droppedDeliveriesTx(ctx context.Context, tx bun.Tx, obs domain.RegionalObse
 		return nil, fmt.Errorf("read dropped deliveries: %w", err)
 	}
 	if len(channels) == 0 {
-		return nil, nil
+		if !neverTold {
+			return nil, nil
+		}
+		queued, err := tx.NewSelect().TableExpr("probe_delivery_intents").
+			Where("probe_id = ? AND source_alert_id = ?", obs.ProbeID, incident.SourceAlertID).Exists(ctx)
+		if err != nil {
+			return nil, fmt.Errorf("read deliveries of the outage: %w", err)
+		}
+		if queued {
+			return nil, nil
+		}
+		return intents, nil
 	}
 	told, err := tx.NewSelect().TableExpr("probe_delivery_intents").
 		Where("probe_id = ? AND source_alert_id = ? AND escalation_step = 0 AND status <> ?", obs.ProbeID, incident.SourceAlertID, domain.DeliveryStatusSuperseded).

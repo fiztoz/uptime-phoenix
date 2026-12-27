@@ -110,7 +110,7 @@ func RunProbeAdmin(ctx context.Context, cfg Config, args []string, out, stderr i
 	f.StringVar(&hiddenTargetIDs, "hide-target", "", "alert channels that omit the monitor target")
 	f.BoolVar(&enabled, "enabled", false, "enable connection watchdog")
 	watchdogDefaults := domain.DefaultProbeWatchdogSettings() // shared with the settings API
-	f.Int64Var(&lostSeconds, "lost-after-seconds", int64(watchdogDefaults.LostAfterSeconds), "seconds since the last healthy application-health frame, not disconnect")
+	f.Int64Var(&lostSeconds, "lost-after-seconds", int64(watchdogDefaults.LostAfterSeconds), "seconds since the last healthy application-health frame, not disconnect (at least 30)")
 	f.Int64Var(&recoverSeconds, "recover-after-seconds", int64(watchdogDefaults.RecoverAfterSeconds), "stable recovery interval")
 	f.Int64Var(&resendMinutes, "resend-interval", int64(watchdogDefaults.ResendInterval), "reminder interval in minutes")
 	f.StringVar(&endpoint, "endpoint", "", "pinned runtime endpoint")
@@ -352,7 +352,7 @@ func RunProbeAdmin(ctx context.Context, cfg Config, args []string, out, stderr i
 		f.Visit(func(option *flag.Flag) { explicitEnabled = explicitEnabled || option.Name == "enabled" })
 		settings, err := probeAdminWatchdogSettings(enabled, lostSeconds, recoverSeconds, resendMinutes, channelIDs)
 		if err != nil || !explicitEnabled {
-			return fail("Complete watchdog settings require explicit --enabled=true|false, bounded positive seconds and unique notification IDs")
+			return fail("Complete watchdog settings require explicit --enabled=true|false, at least 30 lost seconds, bounded positive seconds and unique notification IDs")
 		}
 		saved, err := repository.NewProbeWatchdogSettingsStore(db).Replace(ctx, probeID, revision, settings)
 		if err != nil {
@@ -490,7 +490,7 @@ func probeAdminWatchdogSettings(enabled bool, lost, recoverAfter, resend int64, 
 		return s, err
 	}
 	s.NotificationIDs = ids
-	return s, domain.ValidateProbeWatchdogSettings(s)
+	return s, domain.ValidateProbeWatchdogInput(s)
 }
 
 // probeAdminNotificationIDs parses a comma-separated ID list. Empty means none.

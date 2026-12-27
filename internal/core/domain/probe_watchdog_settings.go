@@ -25,6 +25,21 @@ func DefaultProbeWatchdogSettings() ProbeWatchdogSettings {
 	return ProbeWatchdogSettings{LostAfterSeconds: 90, RecoverAfterSeconds: 30, NotificationIDs: []int64{}}
 }
 
+// MinProbeLostAfterSeconds is the shortest loss interval, two health frames. A healthy
+// peer sends one every 15 seconds, so a shorter interval ends between two frames that
+// arrive in time.
+const MinProbeLostAfterSeconds = 30
+
+// ValidateProbeWatchdogInput checks settings that somebody wants to save. Stored ones can
+// have a shorter loss interval, because it was allowed before. They stay valid, and Timing
+// uses the minimum.
+func ValidateProbeWatchdogInput(s ProbeWatchdogSettings) error {
+	if s.LostAfterSeconds < MinProbeLostAfterSeconds {
+		return ErrValidation
+	}
+	return ValidateProbeWatchdogSettings(s)
+}
+
 // ValidateProbeWatchdogSettings checks the same bounds as the V1 wire contract.
 // Disabled settings retain their dependencies for a later explicit enable.
 func ValidateProbeWatchdogSettings(s ProbeWatchdogSettings) error {
@@ -42,13 +57,14 @@ func ValidateProbeWatchdogSettings(s ProbeWatchdogSettings) error {
 	return nil
 }
 
-// Timing retains the default suspect threshold and permits every positive loss
-// interval in V1. Short custom intervals become suspect halfway to loss.
+// Timing retains the default suspect threshold. Short custom intervals become suspect
+// halfway to loss, but never between two health frames that arrive in time: every frame
+// would then start the recovery anew, and the alert would never be resolved.
 func (s ProbeWatchdogSettings) Timing() ProbeWatchdogTiming {
-	lost := time.Duration(s.LostAfterSeconds) * time.Second
+	lost := time.Duration(max(s.LostAfterSeconds, MinProbeLostAfterSeconds)) * time.Second
 	suspect := 45 * time.Second
 	if lost <= suspect {
-		suspect = lost / 2
+		suspect = max(lost/2, 20*time.Second)
 	}
 	return ProbeWatchdogTiming{SuspectAfter: suspect, LostAfter: lost, RecoverAfter: time.Duration(s.RecoverAfterSeconds) * time.Second}
 }

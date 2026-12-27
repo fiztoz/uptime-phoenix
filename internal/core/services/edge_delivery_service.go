@@ -22,7 +22,12 @@ type EdgeDeliveryService struct {
 	sender   func(string) (ports.NotificationSender, bool)
 	now      func() time.Time
 	logger   *slog.Logger
+
+	escalateAfter time.Time // no escalation step before this time
 }
+
+// escalationRetryTime is the wait after an escalation step could not be stored.
+const escalationRetryTime = 5 * time.Second
 
 // NewEdgeDeliveryService wires immutable config reads and actual provider lookup.
 func NewEdgeDeliveryService(outbox ports.EdgeDeliveryRepository, configs ports.EdgeConfigReader, checks ports.EdgeCheckRepository, cron ports.CronEvaluator, sender func(string) (ports.NotificationSender, bool)) *EdgeDeliveryService {
@@ -43,10 +48,17 @@ func (s *EdgeDeliveryService) SetWatchdog(watchdog *ProbeWatchdogDeliveryService
 
 // ProcessNext claims one delivery so work cannot expire while waiting behind a
 // batch of slow sends. Failed persistence is returned, never reported as sent.
+// Due escalation steps come first. If one can't be stored, for example because the queue
+// is full, the alerts that wait already are sent before the next try.
 func (s *EdgeDeliveryService) ProcessNext(ctx context.Context, probeID string) (bool, error) {
-	advanced, err := s.advanceDueEscalation(ctx, probeID)
-	if err != nil || advanced {
-		return advanced, err
+	if now := s.now(); !now.Before(s.escalateAfter) {
+		advanced, err := s.advanceDueEscalations(ctx, probeID)
+		if err != nil {
+			s.escalateAfter = now.Add(escalationRetryTime)
+		}
+		if err != nil || advanced {
+			return advanced, err
+		}
 	}
 	items, err := s.outbox.ClaimDeliveries(ctx, probeID, s.now().UTC(), time.Minute, 1)
 	if err != nil || len(items) == 0 {
@@ -55,15 +67,15 @@ func (s *EdgeDeliveryService) ProcessNext(ctx context.Context, probeID string) (
 	return true, s.process(ctx, items[0])
 }
 
-// advanceDueEscalation commits at most one due rung. The following loop claims
-// the intents it queued. A stale version means a check or acknowledgement won
-// the race; the next pass reads the committed incident.
-func (s *EdgeDeliveryService) advanceDueEscalation(ctx context.Context, probeID string) (bool, error) {
+// advanceDueEscalations commits the due rung of every incident. The following loop
+// claims the intents they queued. One that fails doesn't hold up the others; the first
+// error is returned.
+func (s *EdgeDeliveryService) advanceDueEscalations(ctx context.Context, probeID string) (bool, error) {
 	if s.checks == nil {
 		return false, nil
 	}
 	now := s.now().UTC()
-	due, err := s.checks.ListDueEscalations(ctx, now, 1)
+	due, err := s.checks.ListDueEscalations(ctx, now, 100)
 	if err != nil || len(due) == 0 {
 		return false, err
 	}
@@ -74,7 +86,23 @@ func (s *EdgeDeliveryService) advanceDueEscalation(ctx context.Context, probeID 
 	if config == nil || config.Metadata.ProbeID != probeID {
 		return false, domain.ErrValidation
 	}
-	current := due[0]
+	advanced := false
+	for _, incident := range due {
+		done, stepErr := s.advanceEscalation(ctx, probeID, config, incident, now)
+		if ctx.Err() != nil {
+			return advanced, ctx.Err()
+		}
+		if stepErr != nil && err == nil {
+			err = fmt.Errorf("escalation step of monitor %d: %w", incident.MonitorID, stepErr)
+		}
+		advanced = advanced || done
+	}
+	return advanced, err
+}
+
+// advanceEscalation commits one due rung. A stale version means a check or
+// acknowledgement won the race; the next pass reads the committed incident.
+func (s *EdgeDeliveryService) advanceEscalation(ctx context.Context, probeID string, config *domain.EdgeResolvedConfig, current domain.RegionalIncident, now time.Time) (bool, error) {
 	expected := current.TransitionVersion
 	var assignment *domain.EdgeResolvedAssignment
 	for n := range config.Assignments {
@@ -108,7 +136,7 @@ func (s *EdgeDeliveryService) advanceDueEscalation(ctx context.Context, probeID 
 			intents = append(intents, domain.DeliveryIntent{DeliveryID: deliveryID, SourceAlertID: current.SourceAlertID, SourceTransitionVersion: current.TransitionVersion, ProbeID: probeID, NotificationID: id, NotificationVersion: channel.Version, EventKind: domain.DeliveryEventStatusChange, AvailableAt: now, EscalationPolicyID: current.EscalationPolicyID, EscalationStep: step.StepOrder})
 		}
 	}
-	err = s.checks.CommitEscalationAdvance(ctx, expected, current, intents, message, now)
+	err := s.checks.CommitEscalationAdvance(ctx, expected, current, intents, message, now)
 	if errors.Is(err, ports.ErrStaleLocalState) {
 		return false, nil
 	}

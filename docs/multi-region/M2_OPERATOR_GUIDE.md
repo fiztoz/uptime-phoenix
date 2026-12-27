@@ -329,8 +329,8 @@ last healthy application-health frame. Before the first healthy frame, it uses
 the startup or restore baseline. With 15-second health frames and 5-second idle
 checks, a cut is usually detected 75–95 seconds later at the 90-second default.
 A frame received 13 seconds before the cut leaves 77 seconds until the deadline.
-Scheduling and storage delays can extend detection time. Choose a loss interval
-comfortably above 20 seconds. [Watchdog deadline rules](PROTOCOL.md)
+Scheduling and storage delays can extend detection time. The shortest loss interval is
+30 seconds; a shorter one from an earlier version counts as 30. [Watchdog deadline rules](PROTOCOL.md)
 
 Dial or handshake failures back off for 1, 2, 4, 8, 16, then 30 seconds, with
 jitter capped at 30 seconds. A validated, authenticated application-health frame

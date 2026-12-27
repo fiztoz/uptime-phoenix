@@ -106,7 +106,12 @@
   scrollbar-color: oklch(1 0 0 / 0.12) transparent;
 }
 
+/* The browser draws unticked checkboxes, select menus and date pickers in this scheme. */
 html {
+  color-scheme: light;
+}
+
+html.dark {
   color-scheme: dark;
 }
 

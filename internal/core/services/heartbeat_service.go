@@ -7,6 +7,7 @@ import (
 	"log/slog"
 	"math"
 	"math/rand/v2"
+	"slices"
 	"sort"
 	"strconv"
 	"sync"
@@ -151,6 +152,7 @@ func (s *HeartbeatService) Record(ctx context.Context, monitor *domain.Monitor, 
 // retry confirmation and maintenance. Schedulers use it to pace the next check.
 // The status is only meaningful when the error is nil.
 func (s *HeartbeatService) RecordCheck(ctx context.Context, monitor *domain.Monitor, result ports.CheckResult) (domain.Status, error) {
+	result = storableResult(result)
 	latency := clampLatencyMs(result.LatencyMs)
 	duration := clampLatencyMs(result.DurationMs)
 	if duration == 0 {
@@ -659,6 +661,16 @@ func waitLocalHeartbeatRetry(ctx context.Context, attempt int) error {
 	}
 }
 
+// storableResult cleans the texts of a check result that come from the checked system.
+func storableResult(result ports.CheckResult) ports.CheckResult {
+	result.Message = domain.StorableText(result.Message, 0)
+	result.Conditions = slices.Clone(result.Conditions)
+	for i := range result.Conditions {
+		result.Conditions[i].Message = domain.StorableText(result.Conditions[i].Message, maxConditionMessage)
+	}
+	return result
+}
+
 func (s *HeartbeatService) persistTLSInfo(ctx context.Context, repo ports.TLSInfoRepository, monitorID int64, metadata map[string]string) {
 	if metadata == nil {
 		return
@@ -700,7 +712,11 @@ func (s *HeartbeatService) persistTLSInfo(ctx context.Context, repo ports.TLSInf
 	// Preserve certificate-alert threshold state across ordinary heartbeat
 	// upserts. Without this, every check would wipe last_cert_alert_* and
 	// CertificateAlertService would re-fire the same threshold forever.
-	if prev, gerr := repo.GetByMonitorID(ctx, monitorID); gerr == nil && prev != nil {
+	prev, err := repo.GetByMonitorID(ctx, monitorID)
+	if err != nil && !errors.Is(err, ports.ErrNotFound) && !errors.Is(err, domain.ErrNotFound) {
+		return // Writing now would erase that state. The next check stores the certificate.
+	}
+	if err == nil && prev != nil {
 		if !prev.LastCertAlertNotAfter.IsZero() && prev.LastCertAlertNotAfter.UTC().Equal(notAfter) {
 			info.LastCertAlertThreshold = prev.LastCertAlertThreshold
 			info.LastCertAlertNotAfter = prev.LastCertAlertNotAfter

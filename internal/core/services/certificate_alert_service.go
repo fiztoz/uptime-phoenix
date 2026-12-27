@@ -30,6 +30,13 @@ type unsentCertAlert struct {
 	retry     func() error // set while the alert is in line for another try
 }
 
+// sentCertAlert is the last alert that a channel accepted.
+type sentCertAlert struct {
+	generation int64
+	threshold  int
+	notAfter   time.Time
+}
+
 // CertificateAlertService evaluates HTTPS check metadata and fires once-per-
 // threshold certificate-expiry alerts. It runs in the owning heartbeat worker
 // (called from HeartbeatService.Record), never as an EventBus subscriber, so
@@ -46,6 +53,7 @@ type CertificateAlertService struct {
 	mu       sync.Mutex
 	sending  map[int64]bool             // monitors whose alert is being sent
 	unsent   map[int64]*unsentCertAlert // by monitor
+	sent     map[int64]sentCertAlert    // by monitor
 	retrying bool                       // retryUnsent is running
 }
 
@@ -62,6 +70,7 @@ func NewCertificateAlertService(
 		now:         time.Now,
 		sending:     map[int64]bool{},
 		unsent:      map[int64]*unsentCertAlert{},
+		sent:        map[int64]sentCertAlert{},
 	}
 }
 
@@ -113,6 +122,17 @@ func (s *CertificateAlertService) tried(monitorID int64, threshold int, notAfter
 	if alert.failures++; alert.failures > 1 {
 		alert.after = alert.after.Add(CalculateBackoff(alert.failures - 1))
 	}
+}
+
+// sentThreshold returns the threshold that this process sent for a certificate, or zero.
+func (s *CertificateAlertService) sentThreshold(monitorID, generation int64, notAfter time.Time) int {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	sent, ok := s.sent[monitorID]
+	if !ok || sent.generation != generation || !sent.notAfter.Equal(notAfter) {
+		return 0
+	}
+	return sent.threshold
 }
 
 // retryUnsent works through the alerts in line, one at a time. It does not run inside
@@ -293,9 +313,40 @@ func (s *CertificateAlertService) send(ctx context.Context, repo ports.TLSInfoRe
 		}
 	}
 
+	// The stored threshold can be missing although the alert was sent: the write failed, or
+	// a check that ran at the same time stored the certificate as it was before the alert.
+	unstored := s.sentThreshold(monitor.ID, alert.AssignmentGeneration, notAfter)
+	if lastThreshold > 0 && unstored >= lastThreshold {
+		unstored = 0
+	} else if unstored > 0 {
+		lastThreshold = unstored
+	}
+
+	store := func(threshold int) error {
+		info := &ports.TLSInfo{
+			MonitorID:              monitor.ID,
+			DaysRemaining:          days,
+			NotAfter:               notAfter,
+			Issuer:                 issuer,
+			CheckedAt:              s.now().UTC(),
+			LastCertAlertThreshold: threshold,
+			LastCertAlertNotAfter:  notAfter,
+		}
+		// Preserve prior issuer/days if we somehow lost them (should not happen).
+		if existing != nil && info.Issuer == "" {
+			info.Issuer = existing.Issuer
+		}
+		if err := repo.Upsert(ctx, info); err != nil {
+			return fmt.Errorf("persist certificate threshold: %w", err)
+		}
+		return nil
+	}
 	// Already sent this threshold (or a more urgent one) for this certificate.
 	// More urgent = smaller threshold number. Sending 7 covers 14/30 for this cert.
 	if lastThreshold > 0 && threshold >= lastThreshold {
+		if unstored > 0 {
+			return store(unstored)
+		}
 		return nil
 	}
 
@@ -313,26 +364,18 @@ func (s *CertificateAlertService) send(ctx context.Context, repo ports.TLSInfoRe
 		return fmt.Errorf("dispatch certificate alert: %w", err)
 	}
 
+	s.mu.Lock()
+	s.sent[monitor.ID] = sentCertAlert{generation: alert.AssignmentGeneration, threshold: threshold, notAfter: notAfter}
+	s.mu.Unlock()
+
 	// Persist threshold state on top of the current cert metadata.
-	info := &ports.TLSInfo{
-		MonitorID:              monitor.ID,
-		DaysRemaining:          days,
-		NotAfter:               notAfter,
-		Issuer:                 issuer,
-		CheckedAt:              s.now().UTC(),
-		LastCertAlertThreshold: threshold,
-		LastCertAlertNotAfter:  notAfter,
-	}
-	// Preserve prior issuer/days if we somehow lost them (should not happen).
-	if existing != nil && info.Issuer == "" {
-		info.Issuer = existing.Issuer
-	}
-	if err := repo.Upsert(ctx, info); err != nil {
-		// Alert already went out; log so operators can inspect. A restart may
-		// re-send once — acceptable vs losing the alert on a write failure.
+	if err := store(threshold); err != nil {
+		// Alert already went out; log so operators can inspect. The next check stores the
+		// state again. A restart before that may re-send once — acceptable vs losing the
+		// alert on a write failure.
 		slog.Error("certificate alert: persist threshold state failed",
 			"monitor_id", monitor.ID, "threshold", threshold, "error", err)
-		return fmt.Errorf("persist certificate threshold: %w", err)
+		return err
 	}
 	return nil
 }
@@ -350,7 +393,7 @@ func mostUrgentThreshold(daysRemaining int) (int, bool) {
 }
 
 func parseCertMetadata(metadata map[string]string, now time.Time) (notAfter time.Time, days int, issuer string, ok bool) {
-	issuer = metadata["tls_issuer"]
+	issuer = domain.StorableText(metadata["tls_issuer"], 0)
 
 	// Prefer exact NotAfter. Never reconstruct by adding rounded days to now
 	// when the checker provides the real instant.

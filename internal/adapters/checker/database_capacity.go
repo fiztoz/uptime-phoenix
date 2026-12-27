@@ -129,18 +129,33 @@ func parseDBCapacityOpts(config map[string]any) dbCapacityOpts {
 	opts.CheckSessionPool = configBool(config, "check_session_pool")
 	opts.CheckStorage = configBool(config, "check_storage")
 
-	if v, ok, err := configFloat(config, "session_pool_threshold"); err == nil && ok && v > 0 {
+	// Older versions saved "Inf" too. It counts as not set.
+	if v, ok, err := configFloat(config, "session_pool_threshold"); err == nil && ok && v > 0 && finite(v) {
 		opts.SessionPoolThreshold = v
 	}
-	if v, ok, err := configFloat(config, "storage_threshold"); err == nil && ok && v > 0 {
+	if v, ok, err := configFloat(config, "storage_threshold"); err == nil && ok && v > 0 && finite(v) {
 		opts.StorageThreshold = v
 	}
-	if v, ok, err := configFloat(config, "storage_max_gb"); err == nil && ok && v > 0 {
+	if v, ok, err := configFloat(config, "storage_max_gb"); err == nil && ok && v > 0 && finite(gibToBytes(v)) {
 		opts.StorageMaxGB = v
 		opts.HasStorageMaxGB = true
 	}
 	opts.StorageScope = parseStorageScope(config)
 	return opts
+}
+
+func finite(v float64) bool { return !math.IsNaN(v) && !math.IsInf(v, 0) }
+
+// ValidateNew refuses numbers that cannot be measured or stored, such as "Inf". Validate
+// accepts them: a probe also runs it on settings that were saved before, and one refused
+// monitor would keep the probe from applying any settings.
+func (DatabaseChecker) ValidateNew(config map[string]any) error {
+	for _, key := range []string{"session_pool_threshold", "storage_threshold", "storage_max_gb"} {
+		if v, ok, err := configFloat(config, key); err == nil && ok && !finite(gibToBytes(v)) {
+			return fmt.Errorf("%s must be a finite number", key)
+		}
+	}
+	return nil
 }
 
 func validateDBCapacityConfig(config map[string]any) error {
@@ -433,6 +448,9 @@ func evaluateUsage(
 		return condition, condition.Message
 	}
 	pct, perr := usagePercent(*u)
+	if perr == nil && (u.Used < 0 || !finite(u.Used) || !finite(u.Max) || !finite(pct)) {
+		perr = errCapacityUnknown // Such numbers can't be stored, and the check would be lost with them.
+	}
 	if perr != nil {
 		condition.State = domain.ConditionStateError
 		condition.Message = fmt.Sprintf("%s check failed: %s", failName, perr.Error())
