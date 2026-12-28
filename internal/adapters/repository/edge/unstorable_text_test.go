@@ -20,7 +20,7 @@ func TestEdgeRecordingStoresStrangeText(t *testing.T) {
 		if _, err := services.NewEdgeRecordingService(s, s, nil).Record(t.Context(), c, a, result, at); err != nil {
 			t.Fatal(err)
 		}
-		if got := certString(t, s, "SELECT cert_issuer FROM edge_delivery_outbox WHERE event_kind = ?", domain.DeliveryEventCertificateExpiry); got != "CN=Phoenix\uFFFDCA" {
+		if got := certString(t, s, "SELECT cert_issuer FROM edge_delivery_outbox WHERE event_kind = ?", domain.DeliveryEventCertificateExpiry); got != "CN=Phoenix?CA" {
 			t.Fatalf("issuer of the alert: %q", got)
 		}
 	})

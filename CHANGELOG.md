@@ -33,7 +33,8 @@ at the bottom.
   overwrote it.
 - A remote probe discarded every result of a monitor if the certificate's issuer or a
   database error contained a NUL byte, or if a capacity number was infinite. The hub lost
-  results with such text too.
+  results with such text too. Bytes that cannot be stored are now saved as "?", also in a
+  database that uses latin1.
 - On a remote probe, an escalation step that could not be stored, for example because the
   queue was full, held up all other alerts.
 - Aggregated alerts (`PROBES_AGGREGATE_PAGING_ENABLED`) lost their retry after a temporary

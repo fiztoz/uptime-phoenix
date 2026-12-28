@@ -13,11 +13,11 @@ func TestStorableText(t *testing.T) {
 		want string
 	}{
 		{"plain", 0, "plain"},
-		{"CN=a\x00b", 0, "CN=a\uFFFDb"},
-		{"\xff\xfe", 0, "\uFFFD"},
+		{"CN=a\x00b", 0, "CN=a?b"},
+		{"\xff\xfe", 0, "?"},
 		{"héllo", 2, "h"},
-		{"\x00\x00", 3, "\uFFFD"},
-		{"\x00\x00", 5, "\uFFFD"},
+		{"\x00\x00", 0, "??"},
+		{"\x00\x00", 1, "?"},
 		{strings.Repeat("界", 100), 256, strings.Repeat("界", 85)},
 	} {
 		if got := StorableText(tc.in, tc.max); got != tc.want || !utf8.ValidString(got) {
