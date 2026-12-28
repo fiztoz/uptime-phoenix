@@ -11,6 +11,11 @@ at the bottom.
 
 ## [Unreleased]
 
+## [0.7.1] — 2026-12-28
+
+This version repairs rarer alert bugs and has no database migration. Remote probes need it
+too to get all fixes. See the [upgrade notes](#upgrade-notes-for-071).
+
 ### Changed
 
 - A probe's connection alert needs a `lost_after_seconds` of at least 30. The API and
@@ -33,13 +38,32 @@ at the bottom.
   overwrote it.
 - A remote probe discarded every result of a monitor if the certificate's issuer or a
   database error contained a NUL byte, or if a capacity number was infinite. The hub lost
-  results with such text too. Bytes that cannot be stored are now saved as "?", also in a
-  database that uses latin1.
+  results with a NUL byte on SQLite, and with invalid UTF-8 on MariaDB. Bytes that cannot
+  be stored are now saved as "?", also in a database that uses latin1.
 - On a remote probe, an escalation step that could not be stored, for example because the
   queue was full, held up all other alerts.
 - Aggregated alerts (`PROBES_AGGREGATE_PAGING_ENABLED`) lost their retry after a temporary
   error if the hub's clock was behind that of the database.
-- Unticked checkboxes, select menus and date pickers no longer look dark in the light theme.
+- Controls that the browser draws itself, such as unticked checkboxes and radio buttons, no
+  longer look dark in the light theme.
+
+<a id="upgrade-notes-for-071"></a>
+
+### Upgrade notes
+
+- From a version before 0.7.0, follow the [upgrade notes for 0.7.0](#upgrade-notes-for-070)
+  as well. Its migrations and its changes for Prometheus keys and retry intervals apply.
+- From 0.7.0 there is no migration, so 0.7.0 still accepts the database if you have to go
+  back.
+- Upgrade the hub first, then one remote probe, then the rest. 0.7.0 probes keep working
+  with a 0.7.1 hub.
+- Scripts that set a `lost_after_seconds` below 30 fail now. Use 30 or more.
+- A database monitor with a saved "Inf" can send one capacity alert that its limit is
+  unknown. Its settings can only be saved again with a finite number.
+- On hubs with remote probes, an outage that nobody was told about before the upgrade can be
+  alerted after it if it is still there.
+- `helm upgrade --reuse-values` keeps the old chart's pins for probes installed over SSH.
+  Pass your values file instead, or use `--reset-then-reuse-values`.
 
 ## [0.7.0] — 2026-12-27
 
