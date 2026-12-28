@@ -344,7 +344,8 @@ func TestCheckResultsWithUnstorableText(t *testing.T) {
 	storable := func(t *testing.T, texts ...string) {
 		t.Helper()
 		for _, text := range texts {
-			if text == "" || len(text) > 4096 || strings.ContainsRune(text, 0) || text != strings.ToValidUTF8(text, "") {
+			// A latin1 database refuses U+FFFD.
+			if text == "" || len(text) > 4096 || strings.ContainsAny(text, "\x00\uFFFD") || text != strings.ToValidUTF8(text, "") {
 				t.Errorf("can't be stored: %.20q (%d bytes)", text, len(text))
 			}
 		}
