@@ -11,6 +11,15 @@ at the bottom.
 
 ## [Unreleased]
 
+### Fixed
+
+- The overall health timeline stopped for good once a monitor had a long history. The
+  worker read that whole history for every minute it added, ran into its 10-second limit
+  ("probe history recomputation failed" in the log, with `processed` 0) and kept the
+  database busy. It now reads only what a minute needs, and up to 60 waiting minutes of a
+  monitor at once, so the missing part of the timeline fills in after the upgrade. There
+  is no migration.
+
 ## [0.7.1] — 2026-12-28
 
 This version repairs rarer alert bugs and has no database migration. Remote probes need it

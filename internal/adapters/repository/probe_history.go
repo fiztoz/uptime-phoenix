@@ -21,6 +21,12 @@ var _ ports.ProbeHistoryWorkRepository = (*RegionalCommitStore)(nil)
 
 const maxHistoryEvidence = 100000
 
+// maxHistoryRun bounds how many consecutive overall minutes of one monitor are
+// projected from one evidence read. Finding the sample before a window costs
+// more the older the window is, so a queue that is weeks behind has to share
+// that read between minutes to catch up. A current queue has runs of one.
+const maxHistoryRun = 60
+
 // ReadHistoryEvidence loads the same sequence and gap evidence used by the
 // background worker. Authorization belongs to the calling core service.
 func (r *RegionalCommitStore) ReadHistoryEvidence(ctx context.Context, monitorID int64, from, to time.Time, projector ports.ProbeHistoryProjector) (domain.OverallHistoryInput, error) {
@@ -82,7 +88,7 @@ func (r *RegionalCommitStore) ProcessHistoryWork(ctx context.Context, now time.T
 				continue
 			}
 		}
-		if err := r.recomputeHistoryWindow(ctx, row, projector); historyRevisionChanged(err) {
+		if err := r.recomputeHistoryWindow(ctx, now, row, projector); historyRevisionChanged(err) {
 			return processed, nil
 		} else if err != nil {
 			return processed, err
@@ -134,7 +140,7 @@ func dirtyIdentity(q *bun.SelectQuery, b probeDirtyBucketModel) *bun.SelectQuery
 	return q.Where("monitor_id = ? AND probe_id = ? AND resolution = ? AND bucket = ?", b.MonitorID, b.ProbeID, b.Resolution, b.Bucket.UTC())
 }
 
-func (r *RegionalCommitStore) recomputeHistoryWindow(ctx context.Context, candidate probeDirtyBucketModel, projector ports.ProbeHistoryProjector) error {
+func (r *RegionalCommitStore) recomputeHistoryWindow(ctx context.Context, now time.Time, candidate probeDirtyBucketModel, projector ports.ProbeHistoryProjector) error {
 	return r.db.RunInTx(ctx, historyTxOptions(r.db), func(ctx context.Context, tx bun.Tx) error {
 		if tx.Dialect().Name() != dialect.MySQL {
 			// SQLite needs its writer lock before the coherent read, otherwise a
@@ -155,7 +161,20 @@ func (r *RegionalCommitStore) recomputeHistoryWindow(ctx context.Context, candid
 		if err := requireCleanHistoryChildren(ctx, tx, row); err != nil {
 			return err
 		}
-		evidence, err := loadHistoryEvidence(ctx, tx, row, projector)
+		run := []probeDirtyBucketModel{row}
+		if row.Resolution == domain.DirtyResolutionOverall {
+			following, err := readFollowingHistoryMinutes(ctx, tx, now, row)
+			if err != nil {
+				return err
+			}
+			run = append(run, following...)
+		}
+		evidence, err := loadHistoryEvidence(ctx, tx, run, projector)
+		if errors.Is(err, domain.ErrValidation) && len(run) > 1 {
+			// Too much evidence for one read: a single minute may still fit.
+			run = run[:1]
+			evidence, err = loadHistoryEvidence(ctx, tx, run, projector)
+		}
 		if err != nil {
 			return err
 		}
@@ -163,9 +182,18 @@ func (r *RegionalCommitStore) recomputeHistoryWindow(ctx context.Context, candid
 		if err != nil {
 			return err
 		}
-		result, err := projector.ProjectHistory(ctx, domain.ProbeHistoryWork{Bucket: row.bucket(), Evidence: evidence, Children: children})
-		if err != nil {
-			return err
+		var result domain.ProbeHistoryProjection
+		for _, minute := range run {
+			in := evidence
+			if len(run) > 1 {
+				in = historyMinuteEvidence(evidence, minute.Bucket.UTC())
+			}
+			projected, err := projector.ProjectHistory(ctx, domain.ProbeHistoryWork{Bucket: minute.bucket(), Evidence: in, Children: children})
+			if err != nil {
+				return err
+			}
+			result.Regional = projected.Regional
+			result.Overall = append(result.Overall, projected.Overall...)
 		}
 		if tx.Dialect().Name() == dialect.MySQL {
 			// Replay owns the registration before marking dirty buckets. Match that
@@ -180,17 +208,24 @@ func (r *RegionalCommitStore) recomputeHistoryWindow(ctx context.Context, candid
 				return err
 			}
 		}
-		var current probeDirtyBucketModel
-		q := dirtyIdentity(tx.NewSelect().Model(&current), row)
+		// Whole primary keys lock these rows only, in the order writers mark
+		// them. A range would also lock the gap where the next minute goes.
+		buckets := make([]time.Time, 0, len(run))
+		for _, minute := range run {
+			buckets = append(buckets, minute.Bucket.UTC())
+		}
+		var current []probeDirtyBucketModel
+		q := tx.NewSelect().Model(&current).Where("monitor_id = ? AND probe_id = ? AND resolution = ?", row.MonitorID, row.ProbeID, row.Resolution).
+			Where("bucket IN (?)", bun.List(buckets)).Order("bucket ASC")
 		if tx.Dialect().Name() == dialect.MySQL {
 			q = q.For("UPDATE")
 		}
-		if err := q.Scan(ctx); errors.Is(err, sql.ErrNoRows) {
-			return errHistoryChanged
-		} else if err != nil {
+		if err := q.Scan(ctx); err != nil {
 			return err
 		}
-		if current.Revision != row.Revision {
+		if !slices.EqualFunc(current, run, func(a, b probeDirtyBucketModel) bool {
+			return a.Revision == b.Revision && a.Bucket.Equal(b.Bucket)
+		}) {
 			return errHistoryChanged
 		}
 		if row.Resolution == domain.DirtyResolutionOverall {
@@ -222,9 +257,78 @@ func (r *RegionalCommitStore) recomputeHistoryWindow(ctx context.Context, candid
 			}
 		}
 		// Last write: a fault here must roll back aggregate/history replacement too.
-		_, err = tx.NewDelete().Model((*probeDirtyBucketModel)(nil)).Where("monitor_id = ? AND probe_id = ? AND resolution = ? AND bucket = ? AND revision = ?", row.MonitorID, row.ProbeID, row.Resolution, row.Bucket.UTC(), row.Revision).Exec(ctx)
+		// The revisions of these rows were checked under their locks above.
+		_, err = tx.NewDelete().Model((*probeDirtyBucketModel)(nil)).Where("monitor_id = ? AND probe_id = ? AND resolution = ?", row.MonitorID, row.ProbeID, row.Resolution).
+			Where("bucket IN (?)", bun.List(buckets)).Exec(ctx)
 		return err
 	})
+}
+
+// readFollowingHistoryMinutes returns the queued closed minutes that directly
+// follow row, up to the run limit. The first missing minute ends the run.
+func readFollowingHistoryMinutes(ctx context.Context, tx bun.Tx, now time.Time, row probeDirtyBucketModel) ([]probeDirtyBucketModel, error) {
+	width := historyBucketWidth(row.Resolution)
+	end := row.Bucket.UTC().Add(maxHistoryRun * width)
+	if closed := now.Truncate(width); closed.Before(end) {
+		end = closed
+	}
+	var queued []probeDirtyBucketModel
+	if err := tx.NewSelect().Model(&queued).Where("monitor_id = ? AND probe_id = ? AND resolution = ? AND bucket > ? AND bucket < ?", row.MonitorID, row.ProbeID, row.Resolution, row.Bucket.UTC(), end).
+		Order("bucket ASC").Limit(maxHistoryRun - 1).Scan(ctx); err != nil {
+		return nil, err
+	}
+	next := row.Bucket.UTC().Add(width)
+	for i, minute := range queued {
+		if !minute.Bucket.Equal(next) {
+			return queued[:i], nil
+		}
+		next = next.Add(width)
+	}
+	return queued, nil
+}
+
+// historyMinuteEvidence narrows the evidence of a run to one of its minutes. It
+// selects what readHistoryEvidenceWindow reads for that minute alone, so sharing
+// a read cannot change the projected result.
+func historyMinuteEvidence(run domain.OverallHistoryInput, from time.Time) domain.OverallHistoryInput {
+	in := run
+	in.From, in.To = from, from.Add(time.Minute)
+	in.Assignments, in.Observations, in.Gaps = nil, nil, nil
+	probes, generations := make(map[string]bool), make(map[int64]bool)
+	for _, a := range run.Assignments {
+		if a.From.Before(in.To) && (a.To.IsZero() || a.To.After(in.From)) {
+			in.Assignments = append(in.Assignments, a)
+			probes[a.ProbeID], generations[a.Generation] = true, true
+		}
+	}
+	type stream struct {
+		probeID    string
+		generation int64
+		streamID   string
+	}
+	lookback := in.From.Add(-in.FreshFor)
+	seeds := make(map[stream]domain.RegionalObservation)
+	for _, o := range run.Observations {
+		switch {
+		case !probes[o.ProbeID] || !generations[o.AssignmentGeneration] || !o.ObservedAt.Before(in.To):
+		case o.ObservedAt.Before(lookback):
+			key := stream{o.ProbeID, o.AssignmentGeneration, o.StreamID}
+			if seed, ok := seeds[key]; !ok || o.Seq > seed.Seq || o.Seq == seed.Seq && o.ID > seed.ID {
+				seeds[key] = o
+			}
+		default:
+			in.Observations = append(in.Observations, o)
+		}
+	}
+	for _, seed := range seeds {
+		in.Observations = append(in.Observations, seed)
+	}
+	for _, gap := range run.Gaps {
+		if len(in.Assignments) > 0 && gap.From.Before(in.To) {
+			in.Gaps = append(in.Gaps, gap)
+		}
+	}
+	return in
 }
 
 func requireCleanHistoryChildren(ctx context.Context, tx bun.Tx, row probeDirtyBucketModel) error {
@@ -262,7 +366,10 @@ func historyBucketWidth(resolution string) time.Duration {
 	}
 }
 
-func loadHistoryEvidence(ctx context.Context, tx bun.Tx, row probeDirtyBucketModel, projector ports.ProbeHistoryProjector) (domain.OverallHistoryInput, error) {
+// loadHistoryEvidence reads the evidence from the first through the last bucket
+// of a run. Only overall runs have more than one.
+func loadHistoryEvidence(ctx context.Context, tx bun.Tx, run []probeDirtyBucketModel, projector ports.ProbeHistoryProjector) (domain.OverallHistoryInput, error) {
+	row, last := run[0], run[len(run)-1]
 	// A regional rollup is evaluated against its own probe's assignments only,
 	// and the other probes' samples and gaps cannot change it. Reading them
 	// multiplied each item's cost by the monitor's probe count (#196).
@@ -270,7 +377,7 @@ func loadHistoryEvidence(ctx context.Context, tx bun.Tx, row probeDirtyBucketMod
 	if row.Resolution == domain.DirtyResolution1m {
 		evidenceProbe = row.ProbeID
 	}
-	return readHistoryEvidenceWindow(ctx, tx, row.MonitorID, evidenceProbe, row.Bucket.UTC(), row.Bucket.UTC().Add(historyBucketWidth(row.Resolution)), row.Resolution, projector)
+	return readHistoryEvidenceWindow(ctx, tx, row.MonitorID, evidenceProbe, row.Bucket.UTC(), last.Bucket.UTC().Add(historyBucketWidth(row.Resolution)), row.Resolution, projector)
 }
 
 // readHistoryEvidenceWindow loads assignments for the whole monitor. A non-empty
@@ -365,8 +472,7 @@ func readHistoryEvidenceWindow(ctx context.Context, tx bun.Tx, monitorID int64, 
 // observation before lookback. Observations are never pruned, so ranking every
 // older row (the former ROW_NUMBER() query) made each work item cost grow with
 // the monitor's whole history (#196). Here each stream costs one index seek to
-// find it and one backward seq scan that stops at the first row before
-// lookback, so the cost follows the rows newer than lookback instead.
+// find it and the reads of readHistorySeed.
 func readHistorySeeds(ctx context.Context, tx bun.Tx, monitorID int64, probeIDs []string, generations []int64, lookback time.Time) ([]probeObservationModel, error) {
 	var seeds []probeObservationModel
 	for _, probeID := range probeIDs {
@@ -383,10 +489,8 @@ func readHistorySeeds(ctx context.Context, tx bun.Tx, monitorID int64, probeIDs 
 					break
 				}
 				stream = next[0]
-				var seed []probeObservationModel
-				if err := tx.NewSelect().Model(&seed).
-					Where("monitor_id = ? AND probe_id = ? AND assignment_generation = ? AND stream_id = ? AND observed_at < ?", monitorID, probeID, generation, stream, lookback).
-					Order("seq DESC", "id DESC").Limit(1).Scan(ctx); err != nil {
+				seed, err := readHistorySeed(ctx, tx, monitorID, probeID, generation, stream, lookback)
+				if err != nil {
 					return nil, err
 				}
 				seeds = append(seeds, seed...)
@@ -397,6 +501,39 @@ func readHistorySeeds(ctx context.Context, tx bun.Tx, monitorID int64, probeIDs 
 		}
 	}
 	return seeds, nil
+}
+
+// readHistorySeed returns the highest-seq observation of one stream before
+// lookback, or nothing. A backward seq scan has to fetch every row newer than
+// lookback for its time, which took seconds per item once the queue was weeks
+// behind. Time order finds the same row with one seek unless the clock stepped
+// back. Only then does a later sequence carry a time before lookback: it is
+// after that row by sequence, but not among the rows since lookback. An index
+// covers either set, so comparing them fetches no observation.
+func readHistorySeed(ctx context.Context, tx bun.Tx, monitorID int64, probeID string, generation int64, stream string, lookback time.Time) ([]probeObservationModel, error) {
+	inStream := func(q *bun.SelectQuery) *bun.SelectQuery {
+		return q.Where("monitor_id = ? AND probe_id = ? AND assignment_generation = ? AND stream_id = ?", monitorID, probeID, generation, stream)
+	}
+	var seed []probeObservationModel
+	if err := inStream(tx.NewSelect().Model(&seed)).Where("observed_at < ?", lookback).
+		Order("observed_at DESC", "id DESC").Limit(1).Scan(ctx); err != nil || len(seed) == 0 {
+		return nil, err
+	}
+	// Do not join this result back to the observations: it is nearly always
+	// empty, but MariaDB may then scan the whole table to find that out.
+	later := inStream(tx.NewSelect().Table("probe_observations").Column("id")).Where("seq > ?", seed[0].Seq)
+	recent := inStream(tx.NewSelect().Table("probe_observations").Column("id")).Where("observed_at >= ?", lookback)
+	var steppedBack []int64
+	if err := tx.NewRaw("? EXCEPT ? LIMIT 1", later, recent).Scan(ctx, &steppedBack); err != nil {
+		return nil, err
+	}
+	if len(steppedBack) == 0 {
+		return seed, nil
+	}
+	seed = nil
+	err := inStream(tx.NewSelect().Model(&seed)).Where("observed_at < ?", lookback).
+		Order("seq DESC", "id DESC").Limit(1).Scan(ctx)
+	return seed, err
 }
 
 func readHistoryChildren(ctx context.Context, tx bun.Tx, row probeDirtyBucketModel) ([]domain.RegionalHistoryRollup, error) {
@@ -474,9 +611,27 @@ func saveHistoryAggregate(ctx context.Context, tx bun.Tx, bucket probeDirtyBucke
 	return err
 }
 
+// replaceHistoryWindowTx replaces a monitor's intervals inside [from, to) and
+// keeps the parts of adjacent intervals outside it. Intervals of one monitor
+// never overlap, so only the last one that starts by `from` can reach into the
+// window. Without that lower bound the query reads and locks the monitor's
+// whole history for every replaced minute, because no index covers ended_at.
+//
+// The bound is a plain read on purpose. The locking read then runs forward from
+// it, so after waiting for a concurrent writer it also sees the rows that
+// writer put in place of the one it was waiting for.
 func replaceHistoryWindowTx(ctx context.Context, tx bun.Tx, monitorID int64, from, to time.Time, intervals []domain.MonitorHealthInterval) error {
 	var overlaps []monitorHealthHistoryModel
 	query := tx.NewSelect().Model(&overlaps).Where("monitor_id = ? AND started_at < ? AND (ended_at IS NULL OR ended_at > ?)", monitorID, to, from)
+	var first time.Time
+	err := tx.NewSelect().Model((*monitorHealthHistoryModel)(nil)).Column("started_at").
+		Where("monitor_id = ? AND started_at <= ?", monitorID, from).
+		Order("started_at DESC", "id DESC").Limit(1).Scan(ctx, &first)
+	if err == nil {
+		query = query.Where("started_at >= ?", first.UTC())
+	} else if !errors.Is(err, sql.ErrNoRows) {
+		return err
+	}
 	if tx.Dialect().Name() == dialect.MySQL {
 		query = query.For("UPDATE")
 	}
@@ -504,12 +659,15 @@ func replaceHistoryWindowTx(ctx context.Context, tx bun.Tx, monitorID int64, fro
 			}
 		}
 	}
+	rows := make([]monitorHealthHistoryModel, 0, len(intervals))
 	for _, interval := range intervals {
 		if interval.From.Before(from) || interval.To.After(to) || !interval.From.Before(interval.To) {
 			return domain.ErrValidation
 		}
-		row := healthHistoryModel(monitorID, 0, interval)
-		if _, err := tx.NewInsert().Model(&row).Exec(ctx); err != nil {
+		rows = append(rows, healthHistoryModel(monitorID, 0, interval))
+	}
+	for chunk := range slices.Chunk(rows, 500) {
+		if _, err := tx.NewInsert().Model(&chunk).Exec(ctx); err != nil {
 			return err
 		}
 	}
