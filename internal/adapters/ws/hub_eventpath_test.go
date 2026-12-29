@@ -362,3 +362,29 @@ func indexOf(haystack, needle string) int {
 	}
 	return -1
 }
+
+type fixedOverall map[int64]domain.Status
+
+func (f fixedOverall) OverallStatuses(context.Context, []int64) (map[int64]domain.Status, error) {
+	return f, nil
+}
+
+// A monitor checked from several regions is as healthy as its rule says. The
+// newest check is one region's, and it made a DOWN monitor load as up.
+func TestHub_OverallStatusBeatsTheNewestCheck(t *testing.T) {
+	h := newEventPathHarness(t, 2)
+	monitors, err := h.hub.monitorRepo.ListActive(t.Context())
+	if err != nil || len(monitors) != 2 {
+		t.Fatalf("monitors: %d %v", len(monitors), err)
+	}
+	for _, m := range monitors {
+		if err := h.heartbeats.Save(t.Context(), &domain.Heartbeat{MonitorID: m.ID, Status: domain.StatusUp}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	h.hub.SetOverallStatus(fixedOverall{monitors[0].ID: domain.StatusDown})
+	got := h.hub.latestStatuses(t.Context(), monitors)
+	if got[monitors[0].ID] != domain.StatusDown || got[monitors[1].ID] != domain.StatusUp {
+		t.Fatalf("statuses %v; want the rule for the first and the check for the second", got)
+	}
+}

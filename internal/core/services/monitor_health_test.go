@@ -429,3 +429,53 @@ func TestMonitorHealthHistoryAndProjection(t *testing.T) {
 		t.Fatalf("persisted history: %+v", rows)
 	}
 }
+
+// Counting stored checks averages the regions: with one region always up and one
+// always down that says 50% for a monitor whose rule says it was down throughout.
+func TestUptimeFollowsTheHealthRule(t *testing.T) {
+	now := time.Date(2026, 9, 16, 12, 10, 0, 0, time.UTC)
+	start := now.Add(-10 * time.Minute)
+	assign := func(id int64, probes ...string) (*domain.MonitorProbeAssignments, []domain.AssignmentInterval) {
+		set := &domain.MonitorProbeAssignments{MonitorID: id, Revision: 1, HealthPolicy: domain.HealthPolicyAnyDown}
+		history := make([]domain.AssignmentInterval, 0, len(probes))
+		for _, probe := range probes {
+			set.Assignments = append(set.Assignments, domain.ProbeAssignment{MonitorID: id, ProbeID: probe, Generation: 1, CreatedAt: start})
+			history = append(history, domain.AssignmentInterval{ProbeID: probe, Generation: 1, Revision: 1, Policy: domain.HealthPolicyAnyDown, From: start})
+		}
+		return set, history
+	}
+	regionalSet, regionalHistory := assign(7, domain.LocalProbeID, "asia")
+	localSet, _ := assign(8, domain.LocalProbeID)
+	checks := newAggFakeHeartbeatRepo()
+	observations := make([]domain.RegionalObservation, 0, 20)
+	for i := range 10 {
+		at := start.Add(time.Duration(i) * time.Minute)
+		for j, probe := range []string{domain.LocalProbeID, "asia"} {
+			status := domain.StatusUp
+			if probe == "asia" {
+				status = domain.StatusDown
+			}
+			observations = append(observations, domain.RegionalObservation{ID: int64(2*i + j + 1), MonitorID: 7, ProbeID: probe, AssignmentGeneration: 1, Status: status, ObservedAt: at})
+			for _, id := range []int64{7, 8} {
+				checks.heartbeats = append(checks.heartbeats, &domain.Heartbeat{MonitorID: id, Status: status, Time: at})
+			}
+		}
+	}
+	health := NewMonitorHealthService(
+		healthMonitorRepo{monitors: map[int64]*domain.Monitor{7: {ID: 7, Active: true, Interval: 60, Timeout: 5}, 8: {ID: 8, Active: true, Interval: 60, Timeout: 5}}},
+		healthAssignmentRepo{
+			sets:    map[int64]*domain.MonitorProbeAssignments{7: regionalSet, 8: localSet},
+			history: map[int64][]domain.AssignmentInterval{7: regionalHistory},
+		},
+		&healthRegionalRepo{observations: map[int64][]domain.RegionalObservation{7: observations}},
+		healthAccess{allow: map[int64]bool{7: true, 8: true}},
+	)
+	uptime := NewAggregateService(checks, &fakeMonitorRepo{}, testLogger())
+	uptime.SetOverall(health)
+	for id, want := range map[int64]float64{7: 0, 8: 50} {
+		got, err := uptime.GetUptimePercent(t.Context(), id, start, now)
+		if err != nil || got == nil || *got != want {
+			t.Fatalf("monitor %d uptime %v %v, want %v", id, got, err, want)
+		}
+	}
+}

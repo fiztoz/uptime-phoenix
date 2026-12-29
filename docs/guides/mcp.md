@@ -26,7 +26,7 @@ your personal configuration and revoke it in Phoenix when you remove access.
 | `phoenix_list_monitors` | Up to 100 visible monitors, filtered by status, checker type, tag, group ID or name query |
 | `phoenix_get_monitor` | Settings, redacted configuration and standard monitor statistics |
 | `phoenix_monitor_heartbeats` | Up to 500 newest checks since an RFC3339 instant within 30 days. The default window is 24 hours. Multi-probe monitors return periods of one overall status. |
-| `phoenix_monitor_stats` | Current latency, mean positive ping over 24 hours, uptime over 24 hours and 30 days, and available TLS expiry |
+| `phoenix_monitor_stats` | Current latency, mean positive ping over 24 hours, uptime over 24 hours and 30 days (all regions together, by the monitor's health rule), and available TLS expiry |
 | `phoenix_get_health_changes` | Visible monitors with evidence since an RFC3339 instant. Hidden monitors are omitted. |
 | `phoenix_get_health_summary` | Counts of visible monitors by current health. Paused is separate from recorded status, and unknown is not up. |
 | `phoenix_get_monitor_regions` | [Redacted regional health](#read-regional-health) for one monitor; requires probes and an explicitly scoped admin-owned key. |

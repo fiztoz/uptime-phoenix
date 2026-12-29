@@ -55,6 +55,27 @@ func (s *MonitorHealthService) StatusForMonitors(ctx context.Context, monitorIDs
 	return out, nil
 }
 
+// OverallUptime implements OverallUptimeReader. It is the number the regional
+// health view shows for the same window.
+func (s *MonitorHealthService) OverallUptime(ctx context.Context, monitorID int64, from, to time.Time) (*float64, bool, error) {
+	set, err := s.assignments.GetByMonitorID(ctx, monitorID)
+	if errors.Is(err, ports.ErrNotFound) || (err == nil && !assignmentUsesOverall(set)) {
+		return nil, false, nil
+	}
+	if err != nil {
+		return nil, false, err
+	}
+	history, err := s.statusHistory(ctx, monitorID, from, to, to)
+	if err != nil {
+		return nil, false, err
+	}
+	coverage, err := CalculateHealthCoverage(history.Durations)
+	if err != nil {
+		return nil, false, err
+	}
+	return coverage.UptimePercent, true, nil
+}
+
 // assignmentUsesOverall reports whether group, status-page, and badge readers
 // must use policy evidence instead of the latest local heartbeat.
 func assignmentUsesOverall(set *domain.MonitorProbeAssignments) bool {

@@ -5,6 +5,7 @@ import (
 	"context"
 	"fmt"
 	"log/slog"
+	"maps"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -124,6 +125,10 @@ type Hub struct {
 	// (both real adapters do). When nil the hub falls back to per-monitor
 	// GetLatest — correct, but the N+1 that R3.6 was about.
 	batch ports.HeartbeatBatchReader
+
+	// overall is the status of monitors checked from several regions. Their
+	// latest check belongs to one region, so it is not the monitor's status.
+	overall ports.OverallStatusReader
 	// tags enriches the monitor payloads with their tags. Optional: when nil,
 	// monitors go out with an empty tags array.
 	tags        *services.TagService
@@ -232,6 +237,10 @@ func NewHub(
 	go h.accessWorker()
 	return h
 }
+
+// SetOverallStatus gives monitors checked from several regions the status their
+// health rule says, not the one of whichever region checked last. Optional.
+func (h *Hub) SetOverallStatus(r ports.OverallStatusReader) { h.overall = r }
 
 // SetDropMetrics attaches a counter for frames dropped because a client's send
 // buffer was full. Optional; nil-safe. Without it the drop is invisible, which
@@ -532,10 +541,9 @@ func (h *Hub) broadcastMonitorUpdate(ev ports.Event) {
 	// Resolve the actual status from the latest heartbeat (unless paused).
 	if !view.Active {
 		view.Status = "paused"
-	} else if h.heartbeatRepo != nil && monitorID > 0 {
-		if hb, err := h.heartbeatRepo.GetLatest(context.Background(), monitorID); err == nil && hb != nil {
-			view.Status = statusToWire(hb.Status)
-		}
+	} else if monitorID > 0 {
+		statuses := h.latestStatuses(context.Background(), []*domain.Monitor{{ID: monitorID}})
+		view.Status = statusToWire(statuses[monitorID])
 	}
 	view.Tags = h.tagsFor(context.Background(), monitorID)
 
@@ -608,6 +616,24 @@ func (h *Hub) emitStatsUpdate() {
 // returned an error or no row. Stats are a badge counter: degrading to PENDING
 // is correct-ish and silent, whereas failing the whole fan-out would not be.
 func (h *Hub) latestStatuses(ctx context.Context, monitors []*domain.Monitor) map[int64]domain.Status {
+	statuses := h.latestCheckStatuses(ctx, monitors)
+	if h.overall == nil || len(monitors) == 0 {
+		return statuses
+	}
+	ids := make([]int64, 0, len(monitors))
+	for _, m := range monitors {
+		ids = append(ids, m.ID)
+	}
+	overall, err := h.overall.OverallStatuses(ctx, ids)
+	if err != nil {
+		h.log.Warn("ws hub: overall status lookup failed, using latest checks", "error", err)
+		return statuses
+	}
+	maps.Copy(statuses, overall)
+	return statuses
+}
+
+func (h *Hub) latestCheckStatuses(ctx context.Context, monitors []*domain.Monitor) map[int64]domain.Status {
 	statuses := make(map[int64]domain.Status, len(monitors))
 	for _, m := range monitors {
 		statuses[m.ID] = domain.StatusPending

@@ -296,6 +296,7 @@ func Run(cfg Config) error {
 	}
 	fleetSvc := services.NewProbeFleetService(repos.probeDiagnostics)
 	hub := ws.NewHub(bus, repos.monitor, repos.heartbeat, accessSvc, tagSvc, slog.Default())
+	hub.SetOverallStatus(repo.NewRegionalCommitStore(db))
 	browserPublisher := handlers.NewRegionalBrowserPublisher(regionalSvc, fleetSvc, repo.NewRegionalCommitStore(db), bus, hub.BroadcastRegional, hub.ActiveConnections)
 	if cfg.ProbesEnabled && cfg.Mode != "worker" {
 		go browserPublisher.Run(ctx)
@@ -487,6 +488,7 @@ func Run(cfg Config) error {
 	}
 
 	aggregateSvc := services.NewAggregateService(repos.heartbeat, repos.monitor, log)
+	aggregateSvc.SetOverall(healthSvc)
 	monitorStatsSvc := services.NewMonitorStatsService(repos.heartbeat, repos.monitor, repos.tlsInfo, aggregateSvc)
 	reliabilityReader, ok := repos.heartbeat.(ports.ReliabilityReader)
 	if !ok {

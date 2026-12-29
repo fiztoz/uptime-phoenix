@@ -69,7 +69,10 @@ type probeDirtyBucketModel struct {
 	Bucket        time.Time `bun:"bucket,pk"`
 }
 
-var _ ports.MonitorHealthProjectionRepository = (*RegionalCommitStore)(nil)
+var (
+	_ ports.MonitorHealthProjectionRepository = (*RegionalCommitStore)(nil)
+	_ ports.OverallStatusReader               = (*RegionalCommitStore)(nil)
+)
 
 func (m monitorHealthStateModel) state() domain.MonitorHealthState {
 	return domain.MonitorHealthState{
@@ -163,6 +166,28 @@ func (r *RegionalCommitStore) ListProjectionVersions(ctx context.Context, monito
 		}
 		for _, row := range rows {
 			out[row.MonitorID] = row.ProjectionVersion
+		}
+	}
+	return out, nil
+}
+
+// OverallStatuses implements ports.OverallStatusReader.
+func (r *RegionalCommitStore) OverallStatuses(ctx context.Context, monitorIDs []int64) (map[int64]domain.Status, error) {
+	out := make(map[int64]domain.Status)
+	for _, chunk := range chunkMonitorIDs(monitorIDs) {
+		var rows []struct {
+			MonitorID int64         `bun:"monitor_id"`
+			Status    domain.Status `bun:"status"`
+		}
+		if err := r.db.NewSelect().TableExpr("monitor_probe_assignments AS a").Distinct().
+			ColumnExpr("a.monitor_id, COALESCE(h.status, ?) AS status", domain.StatusUnknown).
+			Join("LEFT JOIN monitor_health_state AS h ON h.monitor_id = a.monitor_id").
+			Where("a.monitor_id IN (?) AND a.active AND a.probe_id <> ?", bun.List(chunk), domain.LocalProbeID).
+			Scan(ctx, &rows); err != nil {
+			return nil, fmt.Errorf("list overall statuses: %w", err)
+		}
+		for _, row := range rows {
+			out[row.MonitorID] = row.Status
 		}
 	}
 	return out, nil

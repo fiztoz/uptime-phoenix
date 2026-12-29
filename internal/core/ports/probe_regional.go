@@ -45,6 +45,13 @@ type MonitorHealthProjectionRepository interface {
 	ClearDirty(ctx context.Context, buckets []domain.DirtyBucket) error
 }
 
+// OverallStatusReader returns the stored overall status of the given monitors
+// that are checked from a remote region. All others are absent: their own latest
+// check is their status. It is one batched query per chunk.
+type OverallStatusReader interface {
+	OverallStatuses(ctx context.Context, monitorIDs []int64) (map[int64]domain.Status, error)
+}
+
 // ProbeIngestRepository atomically accepts a contiguous remote telemetry prefix.
 // Duplicate sequences at or below the committed cursor are no-ops. Undeclared
 // gaps and identity mismatches return ErrConflict. GetCursor never invents a stream.

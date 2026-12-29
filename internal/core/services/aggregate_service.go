@@ -18,7 +18,18 @@ type AggregateService struct {
 	heartbeats ports.HeartbeatRepository
 	monitors   ports.MonitorRepository
 	logger     ports.Logger
+	overall    OverallUptimeReader
 }
+
+// OverallUptimeReader answers uptime for monitors checked from several regions.
+// ok is false for all others, whose uptime is their share of good checks.
+type OverallUptimeReader interface {
+	OverallUptime(ctx context.Context, monitorID int64, from, to time.Time) (percent *float64, ok bool, err error)
+}
+
+// SetOverall makes GetUptimePercent follow the health rule of monitors checked
+// from several regions. Counting their checks would average the regions.
+func (s *AggregateService) SetOverall(r OverallUptimeReader) { s.overall = r }
 
 // NewAggregateService creates a new AggregateService.
 func NewAggregateService(
@@ -158,8 +169,18 @@ func (s *AggregateService) rollup1dForMonitor(ctx context.Context, monitorID int
 // GetUptimePercent returns the uptime percentage for a monitor over a time range.
 // It returns nil when the range contains no effective observations: no data is
 // evidence for neither 0% nor 100%. It queries the heartbeat_1d table (falling back to heartbeat_1h or raw heartbeats)
-// and computes: up_checks / (total_checks - maint_checks) * 100.
+// and computes: up_checks / (total_checks - maint_checks) * 100. A monitor checked
+// from several regions gets the share of known time its overall status was up.
 func (s *AggregateService) GetUptimePercent(ctx context.Context, monitorID int64, from, to time.Time) (*float64, error) {
+	if s.overall != nil {
+		percent, ok, err := s.overall.OverallUptime(ctx, monitorID, from, to)
+		if err != nil {
+			return nil, fmt.Errorf("overall uptime: %w", err)
+		}
+		if ok {
+			return percent, nil
+		}
+	}
 	// Try daily aggregates first (most efficient for long ranges).
 	aggs, err := s.heartbeats.GetAggregate1d(ctx, monitorID, from)
 	if err != nil {
