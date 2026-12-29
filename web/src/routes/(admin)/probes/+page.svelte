@@ -307,16 +307,19 @@
                   {probe.applied_config_revision} / {probe.desired_config_revision}
                 </dd>
               </div>
-              <div>
-                <dt class="mb-1 text-xs text-muted-foreground">
-                  {m.probes_last_seen()}
-                </dt>
-                <dd class="text-xs">
-                  {probe.last_seen_at
-                    ? new Date(probe.last_seen_at).toLocaleString()
-                    : m.probes_unreported()}
-                </dd>
-              </div>
+              <!-- The hub is its own local region, so nothing contacts it. -->
+              {#if probe.kind !== "local" || probe.last_seen_at}
+                <div>
+                  <dt class="mb-1 text-xs text-muted-foreground">
+                    {m.probes_last_seen()}
+                  </dt>
+                  <dd class="text-xs">
+                    {probe.last_seen_at
+                      ? new Date(probe.last_seen_at).toLocaleString()
+                      : m.probes_unreported()}
+                  </dd>
+                </div>
+              {/if}
             </dl>
           </a>{/each}
       </div>{/if}

@@ -77,7 +77,8 @@ type ProbeDiagnosticSummary struct {
 //     while the probe is disconnected and is nil until the first contact. The
 //     watchdog checkpoint is not contact (hub-side timers advance it) and the
 //     applied-config receipt carries the probe's clock. The local row is the
-//     hub itself and keeps its watchdog/receipt evidence (#133).
+//     hub itself and keeps its watchdog evidence (#133). Its receipt only says
+//     when settings last changed, which can be months ago on a healthy hub.
 func ProbeDiagnosticsSummary(at time.Time, d domain.ProbeDiagnostics) ProbeDiagnosticSummary {
 	at = at.UTC()
 	var summary ProbeDiagnosticSummary
@@ -173,17 +174,10 @@ func probeConfigSyncStatus(d domain.ProbeDiagnostics) string {
 }
 
 func probeLastSeenAt(d domain.ProbeDiagnostics) *time.Time {
-	var last time.Time
-	if d.Watchdog != nil && d.Watchdog.UpdatedAt.After(last) {
-		last = d.Watchdog.UpdatedAt
-	}
-	if d.Applied != nil && d.Applied.AppliedAt.After(last) {
-		last = d.Applied.AppliedAt
-	}
-	if last.IsZero() {
+	if d.Watchdog == nil || d.Watchdog.UpdatedAt.IsZero() {
 		return nil
 	}
-	last = last.UTC()
+	last := d.Watchdog.UpdatedAt.UTC()
 	return &last
 }
 

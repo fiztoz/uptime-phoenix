@@ -100,7 +100,7 @@ func (s *LocalProbeConfigRefreshService) Refresh(ctx context.Context) (*domain.P
 		}
 
 		active, err := s.activationRepo.GetActive(ctx, domain.LocalProbeID)
-		expectedActiveRevision := int64(0)
+		expectedActiveRevision, current := int64(0), false
 		if err == nil && active != nil {
 			expectedActiveRevision = active.Revision
 			if reader, ok := s.activationRepo.(ports.LocalAppliedConfigReader); ok {
@@ -110,9 +110,7 @@ func (s *LocalProbeConfigRefreshService) Refresh(ctx context.Context) (*domain.P
 					if prepErr != nil {
 						return nil, prepErr
 					}
-					if complete {
-						return s.reconcilePreparationRounds(ctx, active)
-					}
+					current = complete
 				}
 			}
 		} else if !errors.Is(err, ports.ErrNotFound) {
@@ -121,6 +119,13 @@ func (s *LocalProbeConfigRefreshService) Refresh(ctx context.Context) (*domain.P
 
 		target := domain.ProbeConfigTarget{HubID: inst.HubID, ProbeID: domain.LocalProbeID}
 		latestMeta, latestErr := s.prepared.Latest(ctx, domain.LocalProbeID)
+		if current && (latestErr != nil || latestMeta.Revision <= active.Revision) {
+			return s.reconcilePreparationRounds(ctx, active)
+		}
+		// Here the active settings are stale or absent, or they are current but a newer
+		// copy was published and never applied: a hub that hits a database error after
+		// publishing finds the older copy good enough and stops. Apply the newer copy
+		// then too, or the region reads as pending until the next settings change.
 		expectedPreparedRevision := int64(0)
 		if latestErr == nil {
 			expectedPreparedRevision = latestMeta.Revision
@@ -128,6 +133,11 @@ func (s *LocalProbeConfigRefreshService) Refresh(ctx context.Context) (*domain.P
 				applied, actErr := s.activationSvc.Activate(ctx, target, latestMeta.Revision, latestMeta.SHA256, expectedActiveRevision)
 				if actErr == nil {
 					return s.reconcilePreparationRounds(ctx, applied)
+				}
+				// Nothing is broken when the settings in use are current. Only a copy that
+				// no longer matches the settings needs a new one in its place.
+				if current && !errors.Is(actErr, ports.ErrConflict) {
+					return s.reconcilePreparationRounds(ctx, active)
 				}
 			}
 		} else if !errors.Is(latestErr, ports.ErrNotFound) {

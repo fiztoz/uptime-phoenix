@@ -219,6 +219,11 @@ func TestProbeDiagnosticsSummaryBoundaries(t *testing.T) {
 		if got := ProbeDiagnosticsSummary(at, local); got.LastSeenAt == nil || !got.LastSeenAt.Equal(noContact.Watchdog.UpdatedAt) {
 			t.Fatalf("local last seen: %v", got.LastSeenAt)
 		}
+		// Its receipt dates the last settings change, not a sign of life.
+		local.Watchdog = nil
+		if got := ProbeDiagnosticsSummary(at, local); local.Applied == nil || got.LastSeenAt != nil {
+			t.Fatalf("settings change reported as last seen: %v", got.LastSeenAt)
+		}
 	})
 }
 
