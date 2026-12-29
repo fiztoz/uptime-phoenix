@@ -4,10 +4,8 @@ package http
 import (
 	"embed"
 	"io/fs"
-	"mime"
 	"net/http"
 	"net/netip"
-	"path/filepath"
 	"strings"
 	"time"
 
@@ -814,6 +812,7 @@ func NewRouter(
 	if _, statErr := fs.Stat(webAssets, "web/dist/index.html"); statErr == nil {
 		distFS, subErr := fs.Sub(webAssets, "web/dist")
 		if subErr == nil {
+			files := newWebFiles(distFS)
 			prevHandler := e.HTTPErrorHandler
 			e.HTTPErrorHandler = func(err error, c echo.Context) {
 				if c.Response().Committed {
@@ -827,7 +826,7 @@ func NewRouter(
 						if servePath == "" {
 							servePath = "index.html"
 						}
-						if serveErr := serveEmbeddedFile(c, distFS, servePath, statusMeta, publicOrigin); serveErr == nil {
+						if serveErr := serveEmbeddedFile(c, files, servePath, statusMeta, publicOrigin); serveErr == nil {
 							return
 						}
 					}
@@ -843,38 +842,38 @@ func NewRouter(
 // serveEmbeddedFile serves a file from the embedded FS directly to the response.
 // Falls back to index.html for SPA client-side routes. Avoids http.FileServer
 // which issues 301 redirects for directory paths.
-func serveEmbeddedFile(c echo.Context, fsys fs.FS, reqPath string, statusMeta StatusPageMetaResolver, publicOrigin string) error {
+func serveEmbeddedFile(c echo.Context, files *webFiles, reqPath string, statusMeta StatusPageMetaResolver, publicOrigin string) error {
 	// Try to open the requested file.
-	f, err := fsys.Open(reqPath)
+	f, err := files.fsys.Open(reqPath)
 	if err != nil {
 		// File not found → serve index.html (SPA fallback).
-		return serveFileContent(c, fsys, "index.html", statusMeta, publicOrigin)
+		return serveFileContent(c, files, "index.html", statusMeta, publicOrigin)
 	}
 	defer func() { _ = f.Close() }()
 
 	stat, err := f.Stat()
 	if err != nil {
-		return serveFileContent(c, fsys, "index.html", statusMeta, publicOrigin)
+		return serveFileContent(c, files, "index.html", statusMeta, publicOrigin)
 	}
 
 	// If it's a directory, try index.html inside it, then fall back to root index.html.
 	if stat.IsDir() {
 		indexPath := strings.TrimSuffix(reqPath, "/") + "/index.html"
-		if _, err := fsys.Open(indexPath); err == nil {
-			return serveFileContent(c, fsys, indexPath, statusMeta, publicOrigin)
+		if _, err := files.fsys.Open(indexPath); err == nil {
+			return serveFileContent(c, files, indexPath, statusMeta, publicOrigin)
 		}
-		return serveFileContent(c, fsys, "index.html", statusMeta, publicOrigin)
+		return serveFileContent(c, files, "index.html", statusMeta, publicOrigin)
 	}
 
-	return serveFileContent(c, fsys, reqPath, statusMeta, publicOrigin)
+	return serveFileContent(c, files, reqPath, statusMeta, publicOrigin)
 }
 
 // serveFileContent serves a single file from the embedded FS using Echo's response.
 // When name is index.html, page-specific OG/Twitter metadata is injected for
-// published public status pages (slug or custom-domain root). Asset bytes are
-// never transformed.
-func serveFileContent(c echo.Context, fsys fs.FS, name string, statusMeta StatusPageMetaResolver, publicOrigin string) error {
-	data, err := fs.ReadFile(fsys, name)
+// published public status pages (slug or custom-domain root). The content of
+// other files is never changed, only compressed.
+func serveFileContent(c echo.Context, files *webFiles, name string, statusMeta StatusPageMetaResolver, publicOrigin string) error {
+	file, err := files.load(name)
 	if err != nil {
 		return echo.NewHTTPError(http.StatusNotFound, "Not Found")
 	}
@@ -891,19 +890,16 @@ func serveFileContent(c echo.Context, fsys fs.FS, name string, statusMeta Status
 			}
 			origin = scheme + "://" + c.Request().Host
 		}
-		data = InjectStatusPageMeta(
+		data := InjectStatusPageMeta(
 			c.Request().Context(),
 			statusMeta,
 			c.Request().URL.Path,
 			c.Request().Host,
 			origin,
-			data,
+			file.data,
 		)
+		file = &webFile{data: data, contentType: file.contentType, tag: webTag(data)}
 	}
 
-	ct := mime.TypeByExtension(filepath.Ext(name))
-	if ct == "" {
-		ct = "text/html; charset=utf-8"
-	}
-	return c.Blob(http.StatusOK, ct, data)
+	return writeWebFile(c, name, file)
 }
