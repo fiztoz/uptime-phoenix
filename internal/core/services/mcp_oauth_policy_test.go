@@ -33,9 +33,12 @@ func mcpOAuthFixture(t *testing.T) (*MCPOAuthPolicy, MCPOAuthBinding, MCPOAuthEx
 
 func TestMCPOAuthRegistration(t *testing.T) {
 	const origin = "https://phoenix.example"
-	client := MCPOAuthClient{ID: "desktop", Name: "Desktop", RedirectURI: "http://[::1]:8190/callback"}
-	if _, err := NewMCPOAuthPolicy(origin, []MCPOAuthClient{client}); err != nil {
-		t.Fatal(err)
+	client := MCPOAuthClient{ID: "desktop", Name: "Desktop"}
+	for _, callback := range []string{"http://127.0.0.1:8190/callback", "http://localhost:8190/callback", "http://[::1]:8190/callback"} {
+		client.RedirectURI = callback
+		if _, err := NewMCPOAuthPolicy(origin, []MCPOAuthClient{client}); err != nil {
+			t.Fatal(callback, err)
+		}
 	}
 	reject := func(origin string, clients ...MCPOAuthClient) {
 		t.Helper()
@@ -49,7 +52,8 @@ func TestMCPOAuthRegistration(t *testing.T) {
 	reject(origin, MCPOAuthClient{ID: client.ID, Name: "bad\nname", RedirectURI: client.RedirectURI})
 	reject(origin+"/untrusted-path", client)
 	for _, invalid := range []string{
-		"", "//client.example", "http://client.example", "http://localhost:8000", "http://127.0.0.1",
+		"", "//client.example", "http://client.example", "http://localhost", "http://localhost/callback", "http://127.0.0.1",
+		"http://localhost:0", "http://localhost.:8000", "http://LOCALHOST:8000", "http://localhost.example:8000", "http://user@localhost:8000",
 		"http://127.0.0.1.example:8000", "http://[::1]:0", "https://client.example:65536",
 		"https://client.example:", "https://user@client.example", "https://*.example", "https://client.example/*",
 		"https://client.example?", "https://client.example?code=x", "https://client.example#",
@@ -94,6 +98,7 @@ func TestMCPOAuthAuthorization(t *testing.T) {
 		func(b *MCPOAuthBinding) { b.ClientID = "browser" },
 		func(b *MCPOAuthBinding) { b.RedirectURI += "/" },
 		func(b *MCPOAuthBinding) { b.RedirectURI = "http://127.0.0.1:8078/callback" },
+		func(b *MCPOAuthBinding) { b.RedirectURI = "http://localhost:8077/callback" }, // Same computer, but not the registered name.
 		func(b *MCPOAuthBinding) { b.RedirectURI = "http://127.0.0.1:8077/%63allback" },
 		func(b *MCPOAuthBinding) { b.Resource = "" },
 		func(b *MCPOAuthBinding) { b.Resource = "https://phoenix.example/api/extensions/one/call/mcp" },

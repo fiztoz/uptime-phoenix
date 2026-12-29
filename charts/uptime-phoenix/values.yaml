@@ -562,7 +562,8 @@ config:
 mcpOAuth:
   enabled: false
   # Pre-registered public clients, each with exactly id, name and redirectUri:
-  # one exact callback, https or http on 127.0.0.1 / [::1] with a fixed port.
+  # one exact callback, https or http on localhost / 127.0.0.1 / [::1] with a
+  # fixed port. Claude Code uses http://localhost:PORT/callback.
   #   - id: desktop-assistant
   #     name: Desktop Assistant
   #     redirectUri: http://127.0.0.1:33418/callback

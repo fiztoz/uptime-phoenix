@@ -75,7 +75,9 @@ func (p *MCPOAuthPolicy) Resource() string { return p.resource }
 var mcpClientID = regexp.MustCompile(`^[A-Za-z0-9._~-]{1,128}$`)
 
 // Registration accepts only simple absolute HTTPS URLs, or fixed-port HTTP
-// callbacks on literal loopback. Never normalize an incoming redirect for comparison.
+// callbacks on this computer. Claude Code can only call back on localhost, so that
+// name is accepted like the literal addresses: whoever could point it elsewhere still
+// lacks the PKCE verifier. Never normalize an incoming redirect for comparison.
 func mcpOAuthURL(raw string) (*url.URL, bool) {
 	if len(raw) > 2048 || strings.ContainsAny(raw, "?#%\\ *") {
 		return nil, false
@@ -90,7 +92,7 @@ func mcpOAuthURL(raw string) (*url.URL, bool) {
 			return nil, false
 		}
 	}
-	loopback := u.Host == "127.0.0.1:"+u.Port() || u.Host == "[::1]:"+u.Port()
+	loopback := u.Host == "127.0.0.1:"+u.Port() || u.Host == "[::1]:"+u.Port() || u.Host == "localhost:"+u.Port()
 	return u, u.Scheme == "https" || (u.Scheme == "http" && loopback && u.Port() != "")
 }
 

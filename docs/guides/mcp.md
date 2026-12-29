@@ -82,7 +82,9 @@ MCP_OAUTH_CLIENTS='[{"id":"desktop-assistant","name":"Desktop Assistant","redire
 ```
 
 Each callback is matched exactly. It must be `https`, or `http` on
-`127.0.0.1` or `[::1]` with a fixed port, with no query or fragment. The
+`localhost`, `127.0.0.1` or `[::1]` with a fixed port, with no query or
+fragment. Use the same host name as the app: `localhost` and `127.0.0.1` are
+two different callbacks. The
 `name` is what users see on the consent page, so use the app's real name.
 Startup checks the whole configuration and refuses a mistake with a message
 naming it.
@@ -98,6 +100,64 @@ mcpOAuth:
     - id: desktop-assistant
       name: Desktop Assistant
       redirectUri: http://127.0.0.1:33418/callback
+```
+
+#### Claude Code
+
+Claude Code calls back on `http://localhost:PORT/callback`. Register it with a
+port that is free on your users' computers:
+
+```yaml
+    - id: claude-code
+      name: Claude Code
+      redirectUri: http://localhost:33418/callback
+```
+
+Each user then adds Phoenix once and signs in:
+
+```sh
+claude mcp add --scope user --transport http --client-id claude-code \
+  --callback-port 33418 phoenix https://phoenix.example.com/api/mcp
+claude mcp login phoenix
+```
+
+#### Codex and Pi
+
+Both call back on `127.0.0.1`. Give each app its own entry and port:
+
+```yaml
+    - id: codex
+      name: Codex
+      redirectUri: http://127.0.0.1:33419/callback
+    - id: pi
+      name: Pi
+      redirectUri: http://127.0.0.1:33420/callback
+```
+
+For Codex, add this to `~/.codex/config.toml`, then run `codex mcp login phoenix`.
+Keep the port in `callback_url`: without it Codex picks a random one, which Phoenix
+refuses.
+
+```toml
+[mcp_servers.phoenix]
+url = "https://phoenix.example.com/api/mcp"
+
+[mcp_servers.phoenix.oauth]
+client_id = "codex"
+callback_url = "http://127.0.0.1:33419/callback"
+```
+
+For Pi, add this to `~/.pi/agent/mcp.json`, then run `pi mcp login phoenix`:
+
+```json
+{
+  "mcpServers": {
+    "phoenix": {
+      "url": "https://phoenix.example.com/api/mcp",
+      "oauth": { "clientId": "pi", "callbackPort": 33420 }
+    }
+  }
+}
 ```
 
 Each client IP may start 30 authorizations and make 30 token requests a
