@@ -5,6 +5,7 @@ import (
 	"errors"
 	"io"
 	"net/http"
+	"strconv"
 	"time"
 
 	"github.com/labstack/echo/v4"
@@ -28,6 +29,19 @@ type ProbeAlertView struct {
 	StartedAt            time.Time  `json:"started_at"`
 	AckedAt              *time.Time `json:"acked_at"`
 	ResolvedAt           *time.Time `json:"resolved_at"`
+}
+
+// ProbeIncidentView is one row of the incident list. Cause is what the check
+// that opened the incident found; Reason is what the latest one found.
+type ProbeIncidentView struct {
+	ProbeAlertView
+	Cause string `json:"cause"`
+}
+
+// ProbeIncidentListView holds every open incident and the newest resolved ones.
+type ProbeIncidentListView struct {
+	Incidents     []ProbeIncidentView `json:"incidents"`
+	ResolvedTotal int                 `json:"resolved_total"`
 }
 
 // ProbeCommandView is the closed browser command receipt vocabulary.
@@ -55,13 +69,80 @@ func (h *MonitorRegionalHandlers) ListAlerts(c echo.Context) error {
 	}
 	out := make([]ProbeAlertView, 0, len(rows))
 	for _, row := range rows {
-		i := row.Incident
-		out = append(out, ProbeAlertView{SourceAlertID: i.SourceAlertID, MonitorID: i.MonitorID,
-			ProbeID: i.ProbeID, ProbeName: row.Name, Location: row.Location,
-			AssignmentGeneration: i.AssignmentGeneration, Status: i.Status, SubjectKind: i.SubjectKind,
-			Reason: i.Reason, StartedAt: i.StartedAt.UTC(), AckedAt: optionalTime(i.AckedAt), ResolvedAt: optionalTime(i.ResolvedAt)})
+		out = append(out, toProbeAlertView(row))
 	}
 	return c.JSON(http.StatusOK, out)
+}
+
+func toProbeAlertView(row services.ProbeAlertEntry) ProbeAlertView {
+	i := row.Incident
+	return ProbeAlertView{SourceAlertID: i.SourceAlertID, MonitorID: i.MonitorID,
+		ProbeID: i.ProbeID, ProbeName: row.Name, Location: row.Location,
+		AssignmentGeneration: i.AssignmentGeneration, Status: i.Status, SubjectKind: i.SubjectKind,
+		Reason: i.Reason, StartedAt: i.StartedAt.UTC(), AckedAt: optionalTime(i.AckedAt), ResolvedAt: optionalTime(i.ResolvedAt)}
+}
+
+// ListIncidents handles GET /api/monitors/:id/probe-incidents?limit=5. limit
+// bounds the resolved incidents; open ones are always included.
+func (h *MonitorRegionalHandlers) ListIncidents(c echo.Context) error {
+	userID, monitorID, ok := h.request(c)
+	if !ok {
+		return nil
+	}
+	if h.alerts == nil {
+		return fleetError(c, 503, "regional_unavailable", "regional alerts unavailable")
+	}
+	limit := 5
+	if raw := c.QueryParam("limit"); raw != "" {
+		var err error
+		if limit, err = strconv.Atoi(raw); err != nil {
+			return regionalReadError(c, domain.ErrValidation)
+		}
+	}
+	rows, resolved, err := h.alerts.Recent(c.Request().Context(), userID, monitorID, limit)
+	if err != nil {
+		return regionalReadError(c, err)
+	}
+	out := ProbeIncidentListView{Incidents: make([]ProbeIncidentView, 0, len(rows)), ResolvedTotal: resolved}
+	for _, row := range rows {
+		out.Incidents = append(out.Incidents, ProbeIncidentView{ProbeAlertView: toProbeAlertView(row), Cause: row.Cause})
+	}
+	return c.JSON(http.StatusOK, out)
+}
+
+// DeleteIncident handles DELETE /api/monitors/:id/probe-incidents/:alert_id.
+func (h *MonitorRegionalHandlers) DeleteIncident(c echo.Context) error {
+	userID, monitorID, ok := h.request(c)
+	if !ok {
+		return nil
+	}
+	if h.alerts == nil {
+		return fleetError(c, 503, "regional_unavailable", "regional alerts unavailable")
+	}
+	err := h.alerts.Remove(c.Request().Context(), userID, monitorID, c.Param("alert_id"))
+	if errors.Is(err, ports.ErrConflict) {
+		return fleetError(c, http.StatusConflict, "incident_open", "an open incident cannot be deleted")
+	}
+	if err != nil {
+		return regionalReadError(c, err)
+	}
+	return c.NoContent(http.StatusNoContent)
+}
+
+// DeleteResolvedIncidents handles DELETE /api/monitors/:id/probe-incidents.
+func (h *MonitorRegionalHandlers) DeleteResolvedIncidents(c echo.Context) error {
+	userID, monitorID, ok := h.request(c)
+	if !ok {
+		return nil
+	}
+	if h.alerts == nil {
+		return fleetError(c, 503, "regional_unavailable", "regional alerts unavailable")
+	}
+	removed, err := h.alerts.RemoveResolved(c.Request().Context(), userID, monitorID)
+	if err != nil {
+		return regionalReadError(c, err)
+	}
+	return c.JSON(http.StatusOK, map[string]int64{"deleted": removed})
 }
 
 // AcknowledgeAlert records a command before answering 202; it never updates the

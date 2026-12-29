@@ -147,6 +147,14 @@ type RegionalIncident struct {
 	EscalationNextRunAt     *time.Time
 }
 
+// RegionalIncidentRecord is one incident as people read it. Resolving replaces
+// Reason with the message of the check that recovered; Cause keeps the message
+// of the check that opened the incident, or "" when that check is gone.
+type RegionalIncidentRecord struct {
+	RegionalIncident
+	Cause string
+}
+
 // ValidCertificateIncident enforces the immutable V1 certificate incident
 // subject: a regional incident bound to one monitor assignment, one fixed
 // threshold and the exact expiry that threshold was crossed for. Capacity and

@@ -870,7 +870,9 @@ func Run(cfg Config) error {
 			return err
 		}
 		ackCommands.SetBrowserEvents(bus, repos.probeIncident)
-		regionalHandlers.SetAlerts(services.NewProbeAlertService(accessSvc, repos.probeIncident, repos.probeRegistry, repos.probeInstallation, ackCommands, ackStore))
+		probeAlerts := services.NewProbeAlertService(accessSvc, repos.probeIncident, repos.probeRegistry, repos.probeInstallation, ackCommands, ackStore)
+		probeAlerts.SetIncidentLog(repo.NewRegionalCommitStore(db))
+		regionalHandlers.SetAlerts(probeAlerts)
 	}
 	preflightOperations, err := newProbePreflightOperations(ctx, cfg, db)
 	if err != nil {

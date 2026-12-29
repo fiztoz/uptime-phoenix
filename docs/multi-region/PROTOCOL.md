@@ -550,7 +550,10 @@ Fleet routes require an authenticated admin; follow the established session-or-w
 | `GET /api/monitors/:id/probes/:probe_id/heartbeats` | Authorized regional history, preserving existing `hours`, `limit`, `order`, `important` query semantics |
 | `GET /api/monitors/:id/probes/:probe_id/heartbeats/chart` | Regional chart; validates monitor/probe relationship before access |
 | `GET /api/monitors/:id/health` | Overall health, regional counts, coverage, policy and projection version |
-| `GET /api/monitors/:id/probe-alerts` | Bare array of authorized source incidents with safe region attribution |
+| `GET /api/monitors/:id/probe-alerts` | Bare array of authorized source incidents with safe region attribution; leaves out removed ones |
+| `GET /api/monitors/:id/probe-incidents?limit=5` | `{ "incidents", "resolved_total" }` for the monitor page: every open incident, then the newest resolved ones. `limit` (1–200) bounds only the resolved ones. `cause` is the message of the check that started the incident |
+| `DELETE /api/monitors/:id/probe-incidents/:alert_id` | Admin removes one resolved incident from both lists; 204, or 409 `incident_open` while it is open. The incident row, check history and uptime stay |
+| `DELETE /api/monitors/:id/probe-incidents` | Admin removes every resolved incident of the monitor; returns `{ "deleted": n }` |
 | `POST /api/monitors/:id/probe-alerts/:alert_id/ack` | Existing authenticated monitor-visibility acknowledgement authority (no new capability flag); returns 202 command receipt pending remote application |
 | `GET /api/monitors/:id/probe-alerts/:alert_id/ack/:command_id` | Command receipt for its requester or admin with current monitor visibility |
 

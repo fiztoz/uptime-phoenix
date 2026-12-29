@@ -100,6 +100,7 @@ func (r *RegionalCommitStore) ListIncidentsByMonitor(ctx context.Context, monito
 	var rows []probeIncidentModel
 	if err := r.db.NewSelect().Model(&rows).
 		Where("monitor_id = ?", monitorID).
+		Where("NOT EXISTS (SELECT 1 FROM probe_incident_dismissals AS dis WHERE dis.source_alert_id = inc.source_alert_id)").
 		OrderExpr("started_at ASC, hub_incident_id ASC").
 		Scan(ctx); err != nil {
 		return nil, fmt.Errorf("list incidents: %w", err)

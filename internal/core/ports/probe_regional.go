@@ -67,7 +67,20 @@ type ProbeIngestRepository interface {
 type ProbeIncidentRepository interface {
 	PutIncident(ctx context.Context, incident *domain.RegionalIncident) error
 	GetIncident(ctx context.Context, sourceAlertID string) (*domain.RegionalIncident, error)
+	// ListIncidentsByMonitor leaves out incidents an administrator removed.
 	ListIncidentsByMonitor(ctx context.Context, monitorID int64) ([]domain.RegionalIncident, error)
+}
+
+// RegionalIncidentLog is the list of remote incidents people see for one monitor.
+type RegionalIncidentLog interface {
+	// RecentIncidents returns every open incident and the newest resolved ones up
+	// to limit, open first and newest first, and how many resolved ones there are.
+	RecentIncidents(ctx context.Context, monitorID int64, limit int) ([]domain.RegionalIncidentRecord, int, error)
+	// DismissIncident removes one resolved incident from the list. An open one
+	// returns ErrConflict. Doing it again changes nothing.
+	DismissIncident(ctx context.Context, monitorID int64, sourceAlertID string, at time.Time) error
+	// DismissResolved removes all resolved incidents and reports how many.
+	DismissResolved(ctx context.Context, monitorID int64, at time.Time) (int64, error)
 }
 
 // ProbeDeliveryRepository stores source delivery outcomes. PutDelivery correlates

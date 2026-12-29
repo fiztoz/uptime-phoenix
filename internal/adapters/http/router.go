@@ -277,6 +277,9 @@ func NewRouter(
 		e.GET("/api/monitors/:id/probe-alerts", regional.ListAlerts, middleware.AuthMiddleware(authSvc))
 		e.POST("/api/monitors/:id/probe-alerts/:alert_id/ack", regional.AcknowledgeAlert, middleware.AuthMiddleware(authSvc))
 		e.GET("/api/monitors/:id/probe-alerts/:alert_id/ack/:command_id", regional.AlertCommand, middleware.AuthMiddleware(authSvc))
+		e.GET("/api/monitors/:id/probe-incidents", regional.ListIncidents, middleware.AuthMiddleware(authSvc))
+		e.DELETE("/api/monitors/:id/probe-incidents", regional.DeleteResolvedIncidents, middleware.AuthMiddleware(authSvc), requireAdmin)
+		e.DELETE("/api/monitors/:id/probe-incidents/:alert_id", regional.DeleteIncident, middleware.AuthMiddleware(authSvc), requireAdmin)
 		// Admin atomic complete assignment/policy replacement (protocol section
 		// 7.1). The handler answers 503 when no write service is wired.
 		e.PUT("/api/monitors/:id/probes", regional.Replace, middleware.AuthMiddleware(authSvc), requireAdmin)

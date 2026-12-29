@@ -63,6 +63,7 @@ func TestM5AlertAPI(t *testing.T) {
 			events := bus.Subscribe("probe.command.status")
 			commands.SetBrowserEvents(bus, incidents)
 			alerts := services.NewProbeAlertService(access, incidents, f.f.registry, repository.NewProbeInstallationStore(f.f.db), commands, f.commands)
+			alerts.SetIncidentLog(incidents)
 			regional := handlers.NewMonitorRegionalHandlers(reader, true)
 			regional.SetAlerts(alerts)
 			jwt := auth.NewJWTAuthenticator(strings.Repeat("m5-alert-test-key-", 4), 1, repos.users)
@@ -163,10 +164,57 @@ func TestM5AlertAPI(t *testing.T) {
 			if !sawApplied {
 				t.Fatal("committed receipt not published")
 			}
+			// The incident list: everyone who sees the monitor reads it, only an
+			// administrator deletes from it, and an open incident stays.
+			tidy := fmt.Sprintf("/api/monitors/%d/probe-incidents", f.monitor)
+			one := tidy + "/" + f.ack.SourceAlertID
+			readList := func(resolved, total int) {
+				t.Helper()
+				rec := request(http.MethodGet, tidy, viewer, "")
+				var view handlers.ProbeIncidentListView
+				if rec.Code != 200 || json.Unmarshal(rec.Body.Bytes(), &view) != nil || view.ResolvedTotal != resolved || len(view.Incidents) != total {
+					t.Fatalf("incident list: %d %s", rec.Code, rec.Body.String())
+				}
+			}
+			readList(0, 1)
+			for _, query := range []string{"?limit=0", "?limit=201", "?limit=x"} {
+				if rec := request(http.MethodGet, tidy+query, viewer, ""); rec.Code != 400 {
+					t.Fatalf("limit %s: %d", query, rec.Code)
+				}
+			}
+			for _, path := range []string{tidy, one} {
+				if rec := request(http.MethodDelete, path, viewer, ""); rec.Code != 403 {
+					t.Fatalf("viewer deleted %s: %d", path, rec.Code)
+				}
+				if rec := request(http.MethodDelete, path, 0, ""); rec.Code != 401 {
+					t.Fatalf("anonymous delete of %s: %d", path, rec.Code)
+				}
+			}
+			if rec := request(http.MethodDelete, one, admin, ""); rec.Code != 409 || !strings.Contains(rec.Body.String(), "incident_open") {
+				t.Fatalf("open incident deleted: %d %s", rec.Code, rec.Body.String())
+			}
+			if rec := request(http.MethodDelete, tidy, admin, ""); rec.Code != 200 || strings.TrimSpace(rec.Body.String()) != `{"deleted":0}` {
+				t.Fatalf("delete resolved: %d %s", rec.Code, rec.Body.String())
+			}
+			readList(0, 1)
+			if _, err := f.f.db.ExecContext(ctx, "UPDATE probe_incidents SET status = ?, resolved_at = ? WHERE source_alert_id = ?", domain.AlertStatusResolved, appliedAt, f.ack.SourceAlertID); err != nil {
+				t.Fatal(err)
+			}
+			readList(1, 1)
+			if rec := request(http.MethodDelete, one, admin, ""); rec.Code != 204 {
+				t.Fatalf("delete one: %d %s", rec.Code, rec.Body.String())
+			}
+			readList(0, 0)
+			if rec := request(http.MethodGet, base, viewer, ""); strings.TrimSpace(rec.Body.String()) != "[]" {
+				t.Fatalf("the older list kept a deleted incident: %s", rec.Body.String())
+			}
+			if rec := request(http.MethodDelete, tidy+"/not-an-id", admin, ""); rec.Code != 400 {
+				t.Fatalf("invalid incident id: %d", rec.Code)
+			}
 			if err := access.RevokeMonitor(ctx, viewer, f.monitor); err != nil {
 				t.Fatal(err)
 			}
-			for _, path := range []string{base, path + "/" + f.ack.CommandID} {
+			for _, path := range []string{base, tidy, path + "/" + f.ack.CommandID} {
 				if rec := request(http.MethodGet, path, viewer, ""); rec.Code != 404 {
 					t.Fatalf("revoked access: %d", rec.Code)
 				}
