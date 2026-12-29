@@ -77,8 +77,11 @@ func CountHeartbeats(ctx context.Context, db *bun.DB, id int64, from, to time.Ti
 
 func (r *RegionalCommitStore) RecentPolicyHistory(ctx context.Context, id int64, from, to time.Time, limit int) ([]domain.MonitorHealthInterval, error) {
 	var rows []monitorHealthHistoryModel
-	if err := r.db.NewSelect().Model(&rows).Where("monitor_id=? AND started_at < ? AND (ended_at IS NULL OR ended_at > ?)", id, to.UTC(), from.UTC()).
-		Order("started_at DESC", "id DESC").Limit(int64(limit)).Scan(ctx); err != nil {
+	query, err := overlappingHistory(ctx, r.db, r.db.NewSelect().Model(&rows), id, from, to)
+	if err != nil {
+		return nil, err
+	}
+	if err := query.Order("started_at DESC", "id DESC").Limit(int64(limit)).Scan(ctx); err != nil {
 		return nil, err
 	}
 	out := make([]domain.MonitorHealthInterval, 0, len(rows))

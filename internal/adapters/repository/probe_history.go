@@ -622,14 +622,8 @@ func saveHistoryAggregate(ctx context.Context, tx bun.Tx, bucket probeDirtyBucke
 // writer put in place of the one it was waiting for.
 func replaceHistoryWindowTx(ctx context.Context, tx bun.Tx, monitorID int64, from, to time.Time, intervals []domain.MonitorHealthInterval) error {
 	var overlaps []monitorHealthHistoryModel
-	query := tx.NewSelect().Model(&overlaps).Where("monitor_id = ? AND started_at < ? AND (ended_at IS NULL OR ended_at > ?)", monitorID, to, from)
-	var first time.Time
-	err := tx.NewSelect().Model((*monitorHealthHistoryModel)(nil)).Column("started_at").
-		Where("monitor_id = ? AND started_at <= ?", monitorID, from).
-		Order("started_at DESC", "id DESC").Limit(1).Scan(ctx, &first)
-	if err == nil {
-		query = query.Where("started_at >= ?", first.UTC())
-	} else if !errors.Is(err, sql.ErrNoRows) {
+	query, err := overlappingHistory(ctx, tx, tx.NewSelect().Model(&overlaps), monitorID, from, to)
+	if err != nil {
 		return err
 	}
 	if tx.Dialect().Name() == dialect.MySQL {

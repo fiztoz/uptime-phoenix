@@ -434,6 +434,8 @@ func runRepositoryContract(t *testing.T, factory repositoryFactory) {
 		tied := createMonitor(t, ctx, repos, user.ID, "Tied important")
 		afterOnly := createMonitor(t, ctx, repos, user.ID, "After bound")
 		bare := createMonitor(t, ctx, repos, user.ID, "No heartbeats")
+		quiet := createMonitor(t, ctx, repos, user.ID, "Changed months ago")
+		edge := createMonitor(t, ctx, repos, user.ID, "Changed a month ago")
 
 		before := time.Now().UTC().Truncate(time.Second)
 		older := before.Add(-2 * time.Hour)
@@ -465,7 +467,28 @@ func runRepositoryContract(t *testing.T, factory repositoryFactory) {
 			t.Fatalf("Save after-bound heartbeat: %v", err)
 		}
 
-		got, err := rel.LatestImportantBeforeForMonitors(ctx, []int64{stable.ID, tied.ID, afterOnly.ID, bare.ID}, before)
+		// The lookup reads the last month first and then further back. Changes on
+		// both sides of that border, and exactly on it, must all be found.
+		month := before.Add(-31 * 24 * time.Hour)
+		for _, row := range []struct {
+			monitor int64
+			at      time.Time
+			msg     string
+		}{
+			{quiet.ID, before.Add(-100 * 24 * time.Hour), "oldest"},
+			{quiet.ID, before.Add(-70 * 24 * time.Hour), "months ago"},
+			{edge.ID, month.Add(-time.Second), "past the border"},
+			{edge.ID, month, "on the border"},
+			{stable.ID, before.Add(-60 * 24 * time.Hour), "older than the lead"},
+		} {
+			if err := repos.heartbeats.Save(ctx, &domain.Heartbeat{
+				MonitorID: row.monitor, Status: domain.StatusUp, Time: row.at, Important: true, Msg: row.msg,
+			}); err != nil {
+				t.Fatalf("Save %s: %v", row.msg, err)
+			}
+		}
+
+		got, err := rel.LatestImportantBeforeForMonitors(ctx, []int64{stable.ID, tied.ID, afterOnly.ID, bare.ID, quiet.ID, edge.ID}, before)
 		if err != nil {
 			t.Fatalf("LatestImportantBeforeForMonitors: %v", err)
 		}
@@ -480,6 +503,21 @@ func runRepositoryContract(t *testing.T, factory repositoryFactory) {
 		}
 		if _, present := got[bare.ID]; present {
 			t.Fatalf("monitor with no heartbeats must be absent from the map, got %v", got[bare.ID])
+		}
+
+		if got[quiet.ID] == nil || got[quiet.ID].Msg != "months ago" {
+			t.Fatalf("quiet leading = %+v; want the newest change from months ago", got[quiet.ID])
+		}
+		if got[edge.ID] == nil || got[edge.ID].Msg != "on the border" {
+			t.Fatalf("edge leading = %+v; want the change on the border", got[edge.ID])
+		}
+		if past, pastErr := rel.LatestImportantBeforeForMonitors(ctx, []int64{edge.ID}, before.Add(-time.Second)); pastErr != nil ||
+			past[edge.ID] == nil || past[edge.ID].Msg != "on the border" {
+			t.Fatalf("edge leading a second earlier = %+v, %v; want the change on the border", past[edge.ID], pastErr)
+		}
+		if past, pastErr := rel.LatestImportantBeforeForMonitors(ctx, []int64{edge.ID}, month); pastErr != nil ||
+			past[edge.ID] == nil || past[edge.ID].Msg != "past the border" {
+			t.Fatalf("edge leading before the border = %+v, %v; want the change past the border", past[edge.ID], pastErr)
 		}
 
 		empty, err := rel.LatestImportantBeforeForMonitors(ctx, nil, before)

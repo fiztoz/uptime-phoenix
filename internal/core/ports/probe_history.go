@@ -26,3 +26,21 @@ type ProbeHistoryWorkRepository interface {
 type ProbeHistoryReadRepository interface {
 	ReadHistoryEvidence(context.Context, int64, time.Time, time.Time, ProbeHistoryProjector) (domain.OverallHistoryInput, error)
 }
+
+// TimeWindow is a half-open UTC window [From, To).
+type TimeWindow struct{ From, To time.Time }
+
+// StatusTimeline is a monitor's stored overall status over one window. Spans
+// carry only From, To and Status. Spans and Missing are each ordered by start;
+// together they cover the window without overlapping.
+type StatusTimeline struct {
+	Spans   []domain.MonitorHealthInterval
+	Missing []TimeWindow
+}
+
+// StatusTimelineReader reads stored overall status without the evidence behind
+// it. Parts that are absent, or queued for recomputation, are Missing: only the
+// evidence can answer for them. The duration is how long one sample stays valid.
+type StatusTimelineReader interface {
+	ReadStatusTimeline(ctx context.Context, monitorID int64, from, to time.Time, freshFor time.Duration) (StatusTimeline, error)
+}

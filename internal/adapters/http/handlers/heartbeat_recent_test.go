@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"sync"
 	"testing"
 	"time"
@@ -113,11 +114,12 @@ func TestHeartbeatHandlers_ListReturnsMostRecentBeats_WhenOrderedAscending(t *te
 // countingRecentRepo records whether the list handler used the SQL-limited
 // path or fell back to loading the whole window.
 type countingRecentRepo struct {
-	mu      sync.Mutex
-	rows    []*domain.Heartbeat
-	list    int
-	recent  int
-	lastLim int
+	mu        sync.Mutex
+	rows      []*domain.Heartbeat
+	list      int
+	recent    int
+	important int
+	lastLim   int
 }
 
 func (r *countingRecentRepo) Save(_ context.Context, h *domain.Heartbeat) error {
@@ -147,6 +149,19 @@ func (r *countingRecentRepo) ListRecentByMonitor(_ context.Context, monitorID in
 	// Newest first, matching the MariaDB/SQLite adapters.
 	for i, j := 0, len(out)-1; i < j; i, j = i+1, j-1 {
 		out[i], out[j] = out[j], out[i]
+	}
+	return out, nil
+}
+func (r *countingRecentRepo) ListRecentImportantByMonitor(_ context.Context, monitorID int64, from, to time.Time, limit int) ([]*domain.Heartbeat, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.important++
+	r.lastLim = limit
+	var out []*domain.Heartbeat
+	for _, h := range slices.Backward(r.window(monitorID, from, to)) {
+		if h.Important && (limit <= 0 || len(out) < limit) {
+			out = append(out, h)
+		}
 	}
 	return out, nil
 }
@@ -229,5 +244,61 @@ func TestHeartbeatHandlers_ListUsesRecentReaderWhenLimitSet(t *testing.T) {
 	}
 	if hbRepo.lastLim != 60 {
 		t.Errorf("limit passed to repo = %d; want 60", hbRepo.lastLim)
+	}
+}
+
+// The monitor page asks for the last 100 status changes of 30 days. Loading
+// every check of that window to find them took minutes on a large hub.
+func TestHeartbeatHandlers_ListReadsOnlyStatusChanges(t *testing.T) {
+	monRepo := newFakeMonitorRepo()
+	mon := &domain.Monitor{UserID: 1, Name: "m", Type: "http", Active: true, Interval: 60}
+	if err := monRepo.Create(context.Background(), mon); err != nil {
+		t.Fatal(err)
+	}
+	hbRepo := &countingRecentRepo{}
+	now := time.Now().UTC()
+	for i := range 40 {
+		_ = hbRepo.Save(context.Background(), &domain.Heartbeat{
+			ID: int64(i + 1), MonitorID: mon.ID, Status: domain.StatusUp, Important: i%10 == 0,
+			Time: now.Add(-time.Duration(40-i) * time.Hour),
+		})
+	}
+	userRepo := memory.NewUserRepo()
+	_ = userRepo.Create(context.Background(), &domain.User{Username: "admin", Active: true, IsAdmin: true})
+	h := handlers.NewHeartbeatHandlers(services.NewHeartbeatService(hbRepo, newFakeMonitorBus()),
+		services.NewAccessService(userRepo, memory.NewUserPermissionRepo(), nil, monRepo))
+	e := echo.New()
+	e.GET("/api/monitors/:id/heartbeats", func(c echo.Context) error {
+		c.Set(handlers.ContextUserIDKey, int64(1))
+		return h.ListByMonitor(c)
+	})
+	for _, tc := range []struct {
+		order string
+		want  []int64
+	}{{"desc", []int64{31, 21, 11}}, {"asc", []int64{11, 21, 31}}} {
+		*hbRepo = countingRecentRepo{rows: hbRepo.rows}
+		rec := httptest.NewRecorder()
+		e.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/monitors/1/heartbeats?hours=720&limit=3&important=true&order="+tc.order, nil))
+		var got []struct {
+			ID        int64 `json:"id"`
+			Important bool  `json:"important"`
+		}
+		if err := json.Unmarshal(rec.Body.Bytes(), &got); rec.Code != http.StatusOK || err != nil {
+			t.Fatalf("%s: status %d, %v: %s", tc.order, rec.Code, err, rec.Body.String())
+		}
+		ids := make([]int64, 0, len(got))
+		for _, row := range got {
+			ids = append(ids, row.ID)
+			if !row.Important {
+				t.Errorf("%s: row %d is not a status change", tc.order, row.ID)
+			}
+		}
+		if !slices.Equal(ids, tc.want) {
+			t.Errorf("%s: ids = %v, want %v", tc.order, ids, tc.want)
+		}
+		if hbRepo.list != 0 || hbRepo.recent != 0 || hbRepo.important != 1 || hbRepo.lastLim != 3 {
+			t.Errorf("%s: full reads %d, recent reads %d, status change reads %d with limit %d; want only one status change read with limit 3",
+				tc.order, hbRepo.list, hbRepo.recent, hbRepo.important, hbRepo.lastLim)
+		}
 	}
 }

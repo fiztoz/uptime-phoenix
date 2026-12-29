@@ -90,6 +90,7 @@ type chartDataView struct {
 type overallHistoryReader interface {
 	AbsoluteOverallChart(context.Context, int64, int64, time.Time, time.Time, int) (*services.ChartData, error)
 	OverallHistory(context.Context, int64, int64, time.Time, time.Time) (*services.OverallHistoryResult, error)
+	OverallStatusHistory(ctx context.Context, userID, monitorID int64, from, to time.Time, limit int) (*services.OverallHistoryResult, error)
 }
 
 // ListByMonitor handles GET /api/monitors/:id/heartbeats.
@@ -114,7 +115,14 @@ func (h *HeartbeatHandlers) ListByMonitor(c echo.Context) error {
 	ctx := c.Request().Context()
 	if h.overall != nil {
 		if userID, ok := userIDFromContext(c); ok {
-			result, err := h.overall.OverallHistory(ctx, userID, monitorID, from, to)
+			var result *services.OverallHistoryResult
+			if importantOnly != nil && *importantOnly {
+				// Important rows are the status changes, which need no raw
+				// evidence for the time in between.
+				result, err = h.overall.OverallStatusHistory(ctx, userID, monitorID, from, to, limit)
+			} else {
+				result, err = h.overall.OverallHistory(ctx, userID, monitorID, from, to)
+			}
 			if err != nil {
 				return mapMonitorError(c, err)
 			}
@@ -124,11 +132,11 @@ func (h *HeartbeatHandlers) ListByMonitor(c echo.Context) error {
 		}
 	}
 	var heartbeats []*domain.Heartbeat
-	// `important=true` has to scan the window first (the cap applies after
-	// filtering). Everything else — including dashboard sparklines — can take
-	// the newest `limit` rows from the database.
+	// The cap applies after filtering, so both reads filter and cap in the
+	// database: a 30-day window holds tens of thousands of checks and only a few
+	// status changes.
 	if importantOnly != nil && *importantOnly {
-		heartbeats, err = h.svc.ListByMonitor(ctx, monitorID, from, to)
+		heartbeats, err = h.svc.ListRecentImportantByMonitor(ctx, monitorID, from, to, limit)
 	} else {
 		heartbeats, err = h.svc.ListRecentByMonitor(ctx, monitorID, from, to, limit)
 	}
@@ -184,7 +192,7 @@ func (h *HeartbeatHandlers) GetChartData(c echo.Context) error {
 	from, to := window.from, window.to
 	if h.overall != nil {
 		if userID, ok := userIDFromContext(c); ok {
-			result, err := h.overall.OverallHistory(c.Request().Context(), userID, monitorID, from, to)
+			result, err := h.overall.OverallStatusHistory(c.Request().Context(), userID, monitorID, from, to, 0)
 			if err != nil {
 				return mapMonitorError(c, err)
 			}

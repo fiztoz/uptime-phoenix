@@ -90,10 +90,12 @@ func (r *RegionalCommitStore) AbsoluteOverallChart(ctx context.Context, monitorI
 	var result ports.ChartWindow
 	err := r.db.RunInTx(ctx, historyTxOptions(r.db), func(ctx context.Context, tx bun.Tx) error {
 		fromDB, toDB := from.UTC().Truncate(time.Microsecond), ceilChartTime(to, time.Microsecond)
-		rows := tx.NewSelect().Table("monitor_health_history").Column("id", "status").
+		rows, err := overlappingHistory(ctx, tx, tx.NewSelect().Table("monitor_health_history").Column("id", "status").
 			ColumnExpr("CASE WHEN started_at < ? THEN ? ELSE started_at END AS first_at", fromDB, fromDB).
-			ColumnExpr("CASE WHEN ended_at IS NULL OR ended_at > ? THEN ? ELSE ended_at END AS last_at", toDB, toDB).
-			Where("monitor_id = ? AND started_at < ? AND (ended_at IS NULL OR ended_at > ?)", monitorID, toDB, fromDB)
+			ColumnExpr("CASE WHEN ended_at IS NULL OR ended_at > ? THEN ? ELSE ended_at END AS last_at", toDB, toDB), monitorID, fromDB, toDB)
+		if err != nil {
+			return err
+		}
 		if err := chartCoverage(ctx, tx, rows, "first_at", "last_at", &result); err != nil || result.FirstAt == nil {
 			return err
 		}

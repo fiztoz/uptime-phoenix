@@ -54,6 +54,18 @@ const latestRecentHeartbeatSelect = `SELECT ` + heartbeatSelectCols + ` FROM (SE
 // query never loads more than one historical row per monitor.
 const latestImportantBeforeSelect = `SELECT ` + heartbeatSelectCols + ` FROM (SELECT ` + heartbeatSelectCols + ` FROM heartbeats WHERE monitor_id = ? AND important = TRUE AND time < ? ORDER BY time DESC, id DESC LIMIT 1) AS latest_imp`
 
+// importantProbeWindow bounds the FIRST pass of LatestImportantBeforeForMonitors
+// for the same reason as latestProbeWindow. The planner looks into every index
+// that fits, in every monthly partition that can match, for each monitor. With
+// cold caches that took far longer than the read itself. Status changes are
+// rarer than beats, so the window is a month and not two days.
+const importantProbeWindow = 31 * 24 * time.Hour
+
+// latestRecentImportantBeforeSelect is latestImportantBeforeSelect with a lower
+// bound. Placeholders: monitor_id, the exclusive before bound, then the
+// inclusive lower bound.
+const latestRecentImportantBeforeSelect = `SELECT ` + heartbeatSelectCols + ` FROM (SELECT ` + heartbeatSelectCols + ` FROM heartbeats WHERE monitor_id = ? AND important = TRUE AND time < ? AND time >= ? ORDER BY time DESC, id DESC LIMIT 1) AS latest_imp`
+
 // latestHeartbeatsUnionSQL builds n GetLatest SELECTs glued with UNION ALL.
 func latestHeartbeatsUnionSQL(n int) string {
 	return unionArms(n, latestHeartbeatSelect)
@@ -197,19 +209,13 @@ func scanLatestUnion(
 // UNION ALL. Each arm has two placeholders: monitor_id, then the exclusive
 // before bound.
 func latestImportantBeforeUnionSQL(n int) string {
-	if n <= 0 {
-		return ""
-	}
-	var b strings.Builder
-	sep := " UNION ALL "
-	b.Grow(len(latestImportantBeforeSelect)*n + len(sep)*(n-1))
-	for i := 0; i < n; i++ {
-		if i > 0 {
-			b.WriteString(sep)
-		}
-		b.WriteString(latestImportantBeforeSelect)
-	}
-	return b.String()
+	return unionArms(n, latestImportantBeforeSelect)
+}
+
+// latestRecentImportantBeforeUnionSQL builds the time-bounded variant (three
+// placeholders per arm).
+func latestRecentImportantBeforeUnionSQL(n int) string {
+	return unionArms(n, latestRecentImportantBeforeSelect)
 }
 
 // LatestImportantBeforeForMonitors returns the newest important heartbeat
@@ -220,6 +226,10 @@ func latestImportantBeforeUnionSQL(n int) string {
 // idx_hb_monitor_important_time, so the query never loads the full important
 // history per monitor. Monitors with no important heartbeat before the bound
 // are absent from the map.
+//
+// Like LatestHeartbeatsForMonitors it looks at recent partitions first, and
+// further back only for the monitors without a change there. The newest row
+// inside the window is the newest row overall, so the answer is the same.
 func LatestImportantBeforeForMonitors(
 	ctx context.Context,
 	db *bun.DB,
@@ -246,30 +256,57 @@ func LatestImportantBeforeForMonitors(
 		return out, nil
 	}
 
-	for start := 0; start < len(ids); start += latestBatchChunk {
-		end := start + latestBatchChunk
-		if end > len(ids) {
-			end = len(ids)
-		}
-		chunk := ids[start:end]
-
-		args := make([]any, 0, len(chunk)*2)
-		for _, id := range chunk {
-			args = append(args, id, bound)
-		}
-
-		var models []HeartbeatModel
-		err := db.NewRaw(latestImportantBeforeUnionSQL(len(chunk)), args...).Scan(ctx, &models)
-		if err != nil {
-			return nil, err
-		}
-
-		for i := range models {
-			m := models[i]
-			out[m.MonitorID] = m.ToDomain()
-		}
+	recent := bound.Add(-importantProbeWindow)
+	if err := scanLatestUnion(ctx, db, ids, out, latestRecentImportantBeforeUnionSQL,
+		func(chunk []int64) []any {
+			args := make([]any, 0, len(chunk)*3)
+			for _, id := range chunk {
+				args = append(args, id, bound, recent)
+			}
+			return args
+		}); err != nil {
+		return nil, err
 	}
 
+	missing := make([]int64, 0)
+	for _, id := range ids {
+		if _, ok := out[id]; !ok {
+			missing = append(missing, id)
+		}
+	}
+	if err := scanLatestUnion(ctx, db, missing, out, latestImportantBeforeUnionSQL,
+		func(chunk []int64) []any {
+			args := make([]any, 0, len(chunk)*2)
+			for _, id := range chunk {
+				args = append(args, id, recent)
+			}
+			return args
+		}); err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+// RecentImportantHeartbeats returns the newest `limit` status changes in
+// [from, to], newest first. Both adapters delegate here. The equality on
+// monitor_id and important makes the whole read one short range of
+// idx_hb_monitor_important_time. A limit <= 0 means no cap.
+func RecentImportantHeartbeats(ctx context.Context, db bun.IDB, monitorID int64, from, to time.Time, limit int) ([]*domain.Heartbeat, error) {
+	var models []*HeartbeatModel
+	query := db.NewSelect().Model(&models).
+		Where("monitor_id = ? AND important = ?", monitorID, true).
+		Where("time >= ? AND time <= ?", from.UTC(), to.UTC()).
+		OrderExpr("time DESC, id DESC")
+	if limit > 0 {
+		query = query.Limit(int64(limit))
+	}
+	if err := query.Scan(ctx); err != nil {
+		return nil, err
+	}
+	out := make([]*domain.Heartbeat, len(models))
+	for i, m := range models {
+		out[i] = m.ToDomain()
+	}
 	return out, nil
 }
 

@@ -36,8 +36,9 @@ type MonitorHealthProjectionRepository interface {
 	ListProjectionVersions(ctx context.Context, monitorIDs []int64) (map[int64]int64, error)
 	ReplaceHealthHistory(ctx context.Context, monitorID int64, from, to time.Time, intervals []domain.MonitorHealthInterval) error
 	ListHealthHistory(ctx context.Context, monitorID int64, from, to time.Time) ([]domain.MonitorHealthInterval, error)
-	// ListHealthHistoryForMonitors returns overlapping overall intervals for many
-	// monitors in one batched read. Bounds are not clipped; callers clip.
+	// ListHealthHistoryForMonitors returns the overall status of many monitors
+	// in one batched read. Intervals carry only From, To and Status, and touching
+	// ones with the same status are one. Bounds are not clipped; callers clip.
 	ListHealthHistoryForMonitors(ctx context.Context, monitorIDs []int64, from, to time.Time) (map[int64][]domain.MonitorHealthInterval, error)
 	MarkDirty(ctx context.Context, buckets []domain.DirtyBucket) error
 	ListDirty(ctx context.Context, resolution string, limit int) ([]domain.DirtyBucket, error)

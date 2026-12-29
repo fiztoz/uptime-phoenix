@@ -37,7 +37,7 @@ func (s *StatusPageService) populatePublicRegionalHealth(ctx context.Context, id
 	if q := quarterStart.AddDate(0, -3*(publicUptimeHistoryQuarters-1), 0); q.Before(from) {
 		from = q
 	}
-	history, err := s.regionalHealth.reconstruct(ctx, id, from, now, now)
+	history, err := s.regionalHealth.statusHistory(ctx, id, from, now, now)
 	if err != nil {
 		slog.Error("public overall history unavailable", "monitor_id", id, "error", err)
 		return true

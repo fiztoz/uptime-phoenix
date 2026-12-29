@@ -6,6 +6,7 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -22,6 +23,8 @@ type overallHistoryFake struct {
 	result *services.OverallHistoryResult
 	err    error
 	calls  int
+	// statusLimits are the limits of the status-only reads, in order.
+	statusLimits []int
 }
 
 func (f *overallHistoryFake) AbsoluteOverallChart(context.Context, int64, int64, time.Time, time.Time, int) (*services.ChartData, error) {
@@ -32,7 +35,18 @@ func (f *overallHistoryFake) OverallHistory(_ context.Context, _, _ int64, _, _ 
 	return f.result, f.err
 }
 
+func (f *overallHistoryFake) OverallStatusHistory(_ context.Context, _, _ int64, _, _ time.Time, limit int) (*services.OverallHistoryResult, error) {
+	f.calls++
+	f.statusLimits = append(f.statusLimits, limit)
+	return f.result, f.err
+}
+
 func overallHarness(t *testing.T, overall overallHistoryFake, rows []*domain.Heartbeat) *echo.Echo {
+	t.Helper()
+	return overallHarnessFor(t, &overall, rows)
+}
+
+func overallHarnessFor(t *testing.T, overall *overallHistoryFake, rows []*domain.Heartbeat) *echo.Echo {
 	t.Helper()
 	monRepo := newFakeMonitorRepo()
 	owner := &domain.Monitor{UserID: 1, Name: "m", Type: "http", Active: true, Interval: 60}
@@ -46,7 +60,7 @@ func overallHarness(t *testing.T, overall overallHistoryFake, rows []*domain.Hea
 	accessSvc := services.NewAccessService(userRepo, memory.NewUserPermissionRepo(), nil, monRepo)
 
 	h := handlers.NewHeartbeatHandlers(hbSvc, accessSvc)
-	h.SetOverall(&overall)
+	h.SetOverall(overall)
 	e := echo.New()
 	e.HideBanner, e.HidePort = true, true
 	g := e.Group("/api/monitors/:id/heartbeats", func(next echo.HandlerFunc) echo.HandlerFunc {
@@ -252,6 +266,32 @@ func TestHeartbeatOverallFailureIsNotServedAsLocal(t *testing.T) {
 		}
 		if strings.Contains(rec.Body.String(), "context canceled") {
 			t.Fatalf("%s: internal error detail leaked: %s", path, rec.Body.String())
+		}
+	}
+}
+
+// Status changes and the overall chart need no evidence for the time between
+// changes. Reading it anyway made a monitor's page take minutes to open.
+func TestHeartbeatOverallStatusReads(t *testing.T) {
+	overall := &overallHistoryFake{result: &services.OverallHistoryResult{Rows: []services.OverallHistoryRow{}}}
+	e := overallHarnessFor(t, overall, nil)
+	for _, tc := range []struct {
+		path string
+		want []int
+	}{
+		{"/api/monitors/1/heartbeats?hours=720&limit=100&important=true", []int{100}},
+		{"/api/monitors/1/heartbeats/chart?hours=720", []int{0}},
+		// Every segment is listed here, not only the changes of status.
+		{"/api/monitors/1/heartbeats?hours=720&limit=100", nil},
+	} {
+		overall.calls, overall.statusLimits = 0, nil
+		rec := httptest.NewRecorder()
+		e.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, tc.path, nil))
+		if rec.Code != http.StatusOK {
+			t.Fatalf("%s: %d %s", tc.path, rec.Code, rec.Body.String())
+		}
+		if overall.calls != 1 || !slices.Equal(overall.statusLimits, tc.want) {
+			t.Fatalf("%s: %d reads, status reads with limits %v, want %v", tc.path, overall.calls, overall.statusLimits, tc.want)
 		}
 	}
 }

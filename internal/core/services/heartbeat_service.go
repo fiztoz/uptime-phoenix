@@ -342,6 +342,36 @@ func (s *HeartbeatService) ListRecentByMonitor(ctx context.Context, monitorID in
 	return all, nil
 }
 
+// ListRecentImportantByMonitor returns the newest `limit` status changes in
+// [from, to], newest first. Repositories without HeartbeatImportantReader (test
+// fakes) are filtered here over the full window.
+func (s *HeartbeatService) ListRecentImportantByMonitor(ctx context.Context, monitorID int64, from, to time.Time, limit int) ([]*domain.Heartbeat, error) {
+	from, to = from.UTC(), to.UTC()
+	if reader, ok := s.heartbeats.(ports.HeartbeatImportantReader); ok {
+		return reader.ListRecentImportantByMonitor(ctx, monitorID, from, to, limit)
+	}
+	all, err := s.heartbeats.ListByMonitor(ctx, monitorID, from, to)
+	if err != nil {
+		return nil, err
+	}
+	important := make([]*domain.Heartbeat, 0)
+	for _, hb := range all {
+		if hb.Important {
+			important = append(important, hb)
+		}
+	}
+	sort.SliceStable(important, func(i, j int) bool {
+		if important[i].Time.Equal(important[j].Time) {
+			return important[i].ID > important[j].ID
+		}
+		return important[i].Time.After(important[j].Time)
+	})
+	if limit > 0 && len(important) > limit {
+		important = important[:limit]
+	}
+	return important, nil
+}
+
 // ListRecentBefore returns a bounded page strictly before (before, beforeID).
 // It must be pushed to storage; loading and sorting the entire window would
 // defeat the investigation endpoint's page limit.

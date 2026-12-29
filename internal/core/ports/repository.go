@@ -243,6 +243,15 @@ type HeartbeatRecentReader interface {
 	ListRecentByMonitor(ctx context.Context, monitorID int64, from, to time.Time, limit int) ([]*domain.Heartbeat, error)
 }
 
+// HeartbeatImportantReader returns the newest `limit` status changes (important
+// heartbeats) in a window, newest first. Status changes are rare, so filtering
+// after ListByMonitor loads every check of a 30-day window to keep a few rows.
+//
+// Optional and ordered like HeartbeatRecentReader. A limit <= 0 means no cap.
+type HeartbeatImportantReader interface {
+	ListRecentImportantByMonitor(ctx context.Context, monitorID int64, from, to time.Time, limit int) ([]*domain.Heartbeat, error)
+}
+
 // HeartbeatCursorReader pages the same newest-first order using an exclusive
 // (time, id) bound. Time alone is not a cursor on second-precision storage.
 type HeartbeatCursorReader interface {

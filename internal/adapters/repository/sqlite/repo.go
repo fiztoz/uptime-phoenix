@@ -637,6 +637,7 @@ var (
 	_ ports.HeartbeatRepository      = (*HeartbeatRepo)(nil)
 	_ ports.HeartbeatBatchReader     = (*HeartbeatRepo)(nil)
 	_ ports.HeartbeatRecentReader    = (*HeartbeatRepo)(nil)
+	_ ports.HeartbeatImportantReader = (*HeartbeatRepo)(nil)
 	_ ports.HeartbeatConfirmedReader = (*HeartbeatRepo)(nil)
 	_ ports.ReliabilityReader        = (*HeartbeatRepo)(nil)
 	_ ports.AggregateBatchReader     = (*HeartbeatRepo)(nil)
@@ -803,6 +804,12 @@ func (r *HeartbeatRepo) ListRecentByMonitor(ctx context.Context, monitorID int64
 		out[i] = m.ToDomain()
 	}
 	return out, nil
+}
+
+// ListRecentImportantByMonitor implements ports.HeartbeatImportantReader.
+func (r *HeartbeatRepo) ListRecentImportantByMonitor(ctx context.Context, monitorID int64, from, to time.Time, limit int) ([]*domain.Heartbeat, error) {
+	out, err := repository.RecentImportantHeartbeats(ctx, r.db, monitorID, from, to, limit)
+	return out, translateError(err)
 }
 
 // GetLastConfirmed implements ports.HeartbeatConfirmedReader.

@@ -299,6 +299,49 @@ func (h *historySelectHook) AfterQuery(_ context.Context, event *bun.QueryEvent)
 	}
 }
 
+type historyTableRead struct {
+	table     string
+	rows      float64
+	indexOnly bool
+}
+
+// historyTableReads runs query under ANALYZE and returns what it read from each
+// table in all loops together.
+func historyTableReads(t *testing.T, r replayFixture, query string) []historyTableRead {
+	t.Helper()
+	var raw string
+	if err := r.f.db.QueryRowContext(t.Context(), "ANALYZE FORMAT=JSON "+query).Scan(&raw); err != nil {
+		t.Fatal(query, err)
+	}
+	var plan any
+	if err := json.Unmarshal([]byte(raw), &plan); err != nil {
+		t.Fatal(err)
+	}
+	var reads []historyTableRead
+	var inspect func(any)
+	inspect = func(value any) {
+		switch value := value.(type) {
+		case map[string]any:
+			if name, _ := value["table_name"].(string); name != "" {
+				indexOnly, _ := value["using_index"].(bool)
+				grouped, _ := value["using_index_for_group_by"].(bool)
+				rows, _ := value["r_rows"].(float64)
+				loops, _ := value["r_loops"].(float64)
+				reads = append(reads, historyTableRead{table: name, rows: rows * loops, indexOnly: indexOnly || grouped})
+			}
+			for _, child := range value {
+				inspect(child)
+			}
+		case []any:
+			for _, child := range value {
+				inspect(child)
+			}
+		}
+	}
+	inspect(plan)
+	return reads
+}
+
 // Work on a window with a long history on both sides must not fetch that
 // history. It did, so past some size every attempt hit the batch timeout and
 // the queue stopped for good. ANALYZE reports the rows; time is machine-dependent.
@@ -323,36 +366,13 @@ func TestProbeHistoryOldWindowReadsBoundedMariaDB(t *testing.T) {
 	hook.mu.Unlock()
 	seen := map[string]bool{}
 	for _, query := range queries {
-		var raw string
-		if err := r.f.db.QueryRowContext(t.Context(), "ANALYZE FORMAT=JSON "+query).Scan(&raw); err != nil {
-			t.Fatal(query, err)
-		}
-		var plan any
-		if err := json.Unmarshal([]byte(raw), &plan); err != nil {
-			t.Fatal(err)
-		}
-		var inspect func(any)
-		inspect = func(value any) {
-			switch value := value.(type) {
-			case map[string]any:
-				if name, _ := value["table_name"].(string); name != "" {
-					seen[name] = true
-					// Reading only index entries is cheap; fetching rows is not.
-					indexOnly, _ := value["using_index"].(bool)
-					if count, ok := value["r_rows"].(float64); ok && count > 20 && !indexOnly {
-						t.Errorf("%s fetched %v rows of %d: %s", name, count, samples, query)
-					}
-				}
-				for _, child := range value {
-					inspect(child)
-				}
-			case []any:
-				for _, child := range value {
-					inspect(child)
-				}
+		for _, read := range historyTableReads(t, r, query) {
+			seen[read.table] = true
+			// Reading only index entries is cheap; fetching rows is not.
+			if read.rows > 20 && !read.indexOnly {
+				t.Errorf("%s fetched %v rows of %d: %s", read.table, read.rows, samples, query)
 			}
 		}
-		inspect(plan)
 	}
 	if !seen["obs"] || !seen["hh"] || !seen["probe_observations"] {
 		t.Fatalf("reads not observed: %v in %d queries", seen, len(queries))

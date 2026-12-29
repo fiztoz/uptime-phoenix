@@ -1,9 +1,16 @@
 package repository_test
 
 import (
+	"context"
 	"errors"
+	"regexp"
+	"slices"
+	"strconv"
+	"strings"
 	"testing"
 	"time"
+
+	"github.com/uptrace/bun"
 
 	"github.com/fiztoz/uptime-phoenix/internal/adapters/repository/mariadb"
 	"github.com/fiztoz/uptime-phoenix/internal/adapters/repository/sqlite"
@@ -90,5 +97,120 @@ func TestLastConfirmedHeartbeat(t *testing.T) {
 			// MariaDB stores the same time for both.
 			expect(save(monitor.ID, 7, domain.StatusDown, true), recovered)
 		})
+	}
+}
+
+// The status changes of a window must equal the important rows of the full list,
+// newest first, without reading that list.
+func TestRecentImportantHeartbeats(t *testing.T) {
+	for _, engine := range []string{"sqlite", "mariadb"} {
+		t.Run(engine, func(t *testing.T) {
+			f := newProbeRegistryFixture(t, engine)
+			ctx := t.Context()
+			var repos repositorySet
+			var reader ports.HeartbeatImportantReader
+			if engine == "sqlite" {
+				repos, reader = sqliteRepositorySet(sqlite.NewRepository(f.db)), sqlite.NewHeartbeatRepo(f.db)
+			} else {
+				repos, reader = mariadbRepositorySet(mariadb.NewRepository(f.db)), mariadb.NewHeartbeatRepo(f.db)
+			}
+			user := &domain.User{Username: "important-user", PasswordHash: "hash", Active: true}
+			if err := repos.users.Create(ctx, user); err != nil {
+				t.Fatal(err)
+			}
+			monitor, other := createMonitor(t, ctx, repos, user.ID, "important"), createMonitor(t, ctx, repos, user.ID, "other")
+			to := time.Now().UTC().Truncate(time.Second)
+			from := to.Add(-40 * 24 * time.Hour)
+			save := func(monitorID int64, at time.Time, important bool) {
+				t.Helper()
+				if err := repos.heartbeats.Save(ctx, &domain.Heartbeat{MonitorID: monitorID, Time: at, Status: domain.StatusUp, Important: important}); err != nil {
+					t.Fatal(err)
+				}
+			}
+			save(monitor.ID, from.Add(-time.Second), true)
+			save(monitor.ID, from, true)
+			for i := range 300 {
+				at := from.Add(time.Duration(i+1) * 3 * time.Hour)
+				save(monitor.ID, at, i%40 == 0)
+				if i%80 == 0 {
+					save(monitor.ID, at, true) // same second, so the id decides
+				}
+				save(other.ID, at, true)
+			}
+			save(monitor.ID, to, true)
+			save(monitor.ID, to.Add(time.Second), true)
+
+			all, err := repos.heartbeats.ListByMonitor(ctx, monitor.ID, from, to)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var want []int64
+			for _, hb := range slices.Backward(all) {
+				if hb.Important {
+					want = append(want, hb.ID)
+				}
+			}
+			if len(want) != 14 {
+				t.Fatalf("setup has %d status changes, want 14", len(want))
+			}
+			local := time.FixedZone("UTC+7", 7*3600)
+			for _, limit := range []int{0, 1, 5, 14, 100} {
+				got, err := reader.ListRecentImportantByMonitor(ctx, monitor.ID, from.In(local), to.In(local), limit)
+				if err != nil {
+					t.Fatal(err)
+				}
+				ids := make([]int64, len(got))
+				for i, hb := range got {
+					ids[i] = hb.ID
+				}
+				expected := want
+				if limit > 0 && limit < len(want) {
+					expected = want[:limit]
+				}
+				if !slices.Equal(ids, expected) {
+					t.Errorf("limit %d: ids = %v, want %v", limit, ids, expected)
+				}
+			}
+			if engine != "mariadb" {
+				return
+			}
+			if _, err := f.db.ExecContext(ctx, "ANALYZE TABLE heartbeats"); err != nil {
+				t.Fatal(err)
+			}
+			hook := new(heartbeatSelectHook)
+			attachInPlaceQueryHook(f.db, hook)
+			if _, err := reader.ListRecentImportantByMonitor(ctx, monitor.ID, from, to, 100); err != nil {
+				t.Fatal(err)
+			}
+			if len(hook.queries) != 1 {
+				t.Fatalf("queries = %v, want one", hook.queries)
+			}
+			var plan string
+			if err := f.db.QueryRowContext(ctx, "ANALYZE FORMAT=JSON "+hook.queries[0]).Scan(&plan); err != nil {
+				t.Fatal(err)
+			}
+			if rows := regexp.MustCompile(`"r_rows": ([0-9.]+)`).FindAllStringSubmatch(plan, -1); len(rows) == 0 {
+				t.Fatal("no row counts in", plan)
+			} else {
+				for _, row := range rows {
+					if n, err := strconv.ParseFloat(row[1], 64); err != nil || n > 14 {
+						t.Errorf("read %v of %d rows (%v), want only the 14 status changes: %s", row[1], len(all), err, plan)
+					}
+				}
+			}
+		})
+	}
+}
+
+// heartbeatSelectHook keeps the statements that read the heartbeats table.
+type heartbeatSelectHook struct{ queries []string }
+
+func (*heartbeatSelectHook) BeforeQuery(ctx context.Context, _ *bun.QueryEvent) context.Context {
+	return ctx
+}
+
+func (h *heartbeatSelectHook) AfterQuery(_ context.Context, event *bun.QueryEvent) {
+	if strings.HasPrefix(event.Query, "SELECT") && strings.Contains(event.Query, "heartbeats") {
+		h.queries = append(h.queries, event.Query)
 	}
 }

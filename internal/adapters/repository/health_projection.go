@@ -6,6 +6,7 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"maps"
 	"slices"
 	"strings"
 	"time"
@@ -207,12 +208,11 @@ func (r *RegionalCommitStore) ReplaceHealthHistory(ctx context.Context, monitorI
 func (r *RegionalCommitStore) ListHealthHistory(ctx context.Context, monitorID int64, from, to time.Time) ([]domain.MonitorHealthInterval, error) {
 	from, to = from.UTC(), to.UTC()
 	var rows []monitorHealthHistoryModel
-	if err := r.db.NewSelect().Model(&rows).
-		Where("monitor_id = ?", monitorID).
-		Where("started_at < ?", to).
-		Where("ended_at IS NULL OR ended_at > ?", from).
-		Order("started_at ASC", "id ASC").
-		Scan(ctx); err != nil {
+	query, err := overlappingHistory(ctx, r.db, r.db.NewSelect().Model(&rows), monitorID, from, to)
+	if err != nil {
+		return nil, fmt.Errorf("list health history: %w", err)
+	}
+	if err := query.Order("started_at ASC", "id ASC").Scan(ctx); err != nil {
 		return nil, fmt.Errorf("list health history: %w", err)
 	}
 	out := make([]domain.MonitorHealthInterval, 0, len(rows))
@@ -231,8 +231,10 @@ func (r *RegionalCommitStore) ListHealthHistory(ctx context.Context, monitorID i
 	return out, nil
 }
 
-// ListHealthHistoryForMonitors returns unclipped overall intervals that overlap
-// [from, to) for every requested monitor. Ordering is monitor, start, id.
+// ListHealthHistoryForMonitors returns the overall status over [from, to) for
+// every requested monitor, ordered by start. Touching intervals with the same
+// status are one interval that carries only From, To and Status. The first may
+// start before the window.
 func (r *RegionalCommitStore) ListHealthHistoryForMonitors(ctx context.Context, monitorIDs []int64, from, to time.Time) (map[int64][]domain.MonitorHealthInterval, error) {
 	from, to = from.UTC(), to.UTC()
 	out := make(map[int64][]domain.MonitorHealthInterval)
@@ -240,18 +242,11 @@ func (r *RegionalCommitStore) ListHealthHistoryForMonitors(ctx context.Context, 
 		return out, nil
 	}
 	for _, chunk := range chunkMonitorIDs(monitorIDs) {
-		var rows []monitorHealthHistoryModel
-		if err := r.db.NewSelect().Model(&rows).
-			Where("monitor_id IN (?)", bun.List(chunk)).
-			Where("started_at < ?", to).
-			Where("ended_at IS NULL OR ended_at > ?", from).
-			Order("monitor_id ASC", "started_at ASC", "id ASC").
-			Scan(ctx); err != nil {
+		spans, err := readStatusSpans(ctx, r.db, chunk, from, to)
+		if err != nil {
 			return nil, fmt.Errorf("list health history: %w", err)
 		}
-		for _, row := range rows {
-			out[row.MonitorID] = append(out[row.MonitorID], row.interval())
-		}
+		maps.Copy(out, spans)
 	}
 	return out, nil
 }

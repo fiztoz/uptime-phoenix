@@ -159,28 +159,12 @@ type OverallHistoryResult struct {
 // member serves the policy-evaluated overall timeline instead. Access is
 // checked before any evidence read and bounds are normalized to UTC.
 func (s *MonitorRegionalService) OverallHistory(ctx context.Context, userID, monitorID int64, from, to time.Time) (*OverallHistoryResult, error) {
-	if s == nil || s.health == nil {
-		return nil, domain.ErrInternal
-	}
-	if from.IsZero() || to.IsZero() || !from.Before(to) {
-		return nil, domain.ErrValidation
-	}
-	from, to = from.UTC(), to.UTC()
-	monitor, localOnly, err := s.historyScope(ctx, userID, monitorID)
+	from, to, localOnly, err := s.overallWindow(ctx, userID, monitorID, from, to)
 	if err != nil {
 		return nil, err
 	}
 	if localOnly {
 		return &OverallHistoryResult{LocalOnly: true}, nil
-	}
-	if _, err := RegionalFreshnessWindow(monitor.Interval, monitor.RetryInterval, monitor.Timeout); err != nil {
-		return nil, err
-	}
-	// Nothing was monitored before the monitor existed. Reconstructing that
-	// time filled it with an UNKNOWN interval that read as lost evidence, a
-	// full day of it on a new monitor's 24h strip (GitHub #194).
-	if created := monitor.CreatedAt.UTC(); created.After(from) {
-		from = created
 	}
 	if !from.Before(to) {
 		return &OverallHistoryResult{Rows: []OverallHistoryRow{}}, nil
@@ -201,6 +185,32 @@ func (s *MonitorRegionalService) OverallHistory(ctx context.Context, userID, mon
 		})
 	}
 	return &OverallHistoryResult{Rows: rows, Intervals: history.Intervals}, nil
+}
+
+// overallWindow authorizes an overall read and returns its window in UTC. A
+// local-only monitor has no overall history.
+func (s *MonitorRegionalService) overallWindow(ctx context.Context, userID, monitorID int64, from, to time.Time) (time.Time, time.Time, bool, error) {
+	if s == nil || s.health == nil {
+		return from, to, false, domain.ErrInternal
+	}
+	if from.IsZero() || to.IsZero() || !from.Before(to) {
+		return from, to, false, domain.ErrValidation
+	}
+	from, to = from.UTC(), to.UTC()
+	monitor, localOnly, err := s.historyScope(ctx, userID, monitorID)
+	if err != nil || localOnly {
+		return from, to, localOnly, err
+	}
+	if _, err := RegionalFreshnessWindow(monitor.Interval, monitor.RetryInterval, monitor.Timeout); err != nil {
+		return from, to, false, err
+	}
+	// Nothing was monitored before the monitor existed. Reconstructing that
+	// time filled it with an UNKNOWN interval that read as lost evidence, a
+	// full day of it on a new monitor's 24h strip (GitHub #194).
+	if created := monitor.CreatedAt.UTC(); created.After(from) {
+		from = created
+	}
+	return from, to, false, nil
 }
 
 // failingRegions labels the regions behind a DOWN segment. names caches labels
@@ -342,7 +352,7 @@ func (s *MonitorRegionalService) HealthForPublication(ctx context.Context, monit
 	if err != nil {
 		return nil, err
 	}
-	history, err := s.health.reconstruct(ctx, monitorID, now.Add(-time.Duration(hours)*time.Hour), now, now)
+	history, err := s.health.statusHistory(ctx, monitorID, now.Add(-time.Duration(hours)*time.Hour), now, now)
 	if err != nil {
 		return nil, err
 	}
