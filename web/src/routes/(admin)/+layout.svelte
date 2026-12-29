@@ -160,6 +160,8 @@
 	// Global health summary for the top bar.
 	let monitors = $derived(realtime.monitors);
 	let downCount = $derived(monitors.filter((mo) => mo.status === 'down').length);
+	// No recent result from a region is not "operational".
+	let unknownCount = $derived(monitors.filter((mo) => mo.status === 'unknown').length);
 	let overall = $derived(
 		!realtime.hasMonitorSnapshot
 			? 'loading'
@@ -167,7 +169,11 @@
 				? 'empty'
 				: downCount > 0
 					? 'down'
-					: 'up',
+					: !realtime.hasLiveStatus
+						? 'loading'
+						: unknownCount > 0
+							? 'unknown'
+							: 'up',
 	);
 
 	let initials = $derived((auth.user?.username ?? 'PH').slice(0, 2).toUpperCase());
@@ -275,7 +281,7 @@
 								: ''}"
 						></span>
 						<span class="truncate text-muted-foreground">
-							{#if overall === 'loading'}{m.loading()}{:else if overall === 'empty'}{m.layout_no_monitors_yet()}{:else if overall === 'down'}{m.layout_down_count({ count: downCount })}{:else}{m.layout_all_operational()}{/if}
+							{#if overall === 'loading'}{m.loading()}{:else if overall === 'empty'}{m.layout_no_monitors_yet()}{:else if overall === 'down'}{m.layout_down_count({ count: downCount })}{:else if overall === 'unknown'}{m.layout_unknown_count({ count: unknownCount })}{:else}{m.layout_all_operational()}{/if}
 						</span>
 					</div>
 				{/if}
@@ -337,7 +343,7 @@
 									: 'dot-muted'}"
 						></span>
 						<span class="text-muted-foreground">
-							{#if overall === 'loading'}{m.loading()}{:else if overall === 'empty'}{m.layout_no_monitors()}{:else if overall === 'down'}{m.layout_down_count({ count: downCount })}{:else}{m.layout_all_systems_operational()}{/if}
+							{#if overall === 'loading'}{m.loading()}{:else if overall === 'empty'}{m.layout_no_monitors()}{:else if overall === 'down'}{m.layout_down_count({ count: downCount })}{:else if overall === 'unknown'}{m.layout_unknown_count({ count: unknownCount })}{:else}{m.layout_all_systems_operational()}{/if}
 						</span>
 					</div>
 

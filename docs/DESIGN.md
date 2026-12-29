@@ -157,6 +157,25 @@ Eye-comfort rules applied (2026-07): **no pure white surfaces** — maximum ligh
 | danger | `oklch(0.58 0.21 25)` | Red on off-white |
 | radius | `0.75rem` | Shared — not theme-specific |
 
+### Series colors (regions on one chart)
+
+| Token | Light | Dark |
+|---|---|---|
+| `--color-series-1` | `oklch(0.592 0.171 255)` | `oklch(0.636 0.168 254)` |
+| `--color-series-2` | `oklch(0.697 0.135 172)` | `oklch(0.652 0.126 173)` |
+| `--color-series-3` | `oklch(0.779 0.164 76)` | `oklch(0.698 0.146 75)` |
+| `--color-series-4` | `oklch(0.732 0.144 356)` | `oklch(0.641 0.192 358)` |
+| `--color-series-5` | `oklch(0.537 0.216 286)` | `oklch(0.683 0.15 289)` |
+
+- Only for telling regions apart, never for a status. Assign them in this order
+  (`regionColor` in `web/src/lib/region-series.ts`); other orders put two colors next to
+  each other that color-blind readers confuse.
+- A region keeps its color everywhere on the page. Show it as a short line next to the
+  name, because a dot means a status. Names and values stay in the text colors.
+- At most five regions are drawn. The chart says how many more there are.
+- One scale for all regions, a legend with each average, and a gap where a region has no
+  measurement. `bg-danger` bands mark when the whole monitor was down.
+
 ### Opacity modifiers for status colors (dark)
 
 These are the canonical tint levels used throughout the UI:

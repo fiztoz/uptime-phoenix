@@ -44,3 +44,11 @@ export function regionalFailureMessage(
   }
   return newest?.status === region.status ? newest.message : "";
 }
+
+/**
+ * "http check DOWN: redirect failed" says "redirect failed" to a reader. Probes
+ * before 0.7.0 stored only "http check DOWN", which says nothing: "".
+ */
+export function failureText(message: string): string {
+  return message.replace(/^\S+ check DOWN(: |$)/i, "");
+}

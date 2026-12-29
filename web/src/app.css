@@ -61,6 +61,16 @@
   --font-mono: ui-monospace, "SF Mono", "JetBrains Mono", Menlo, monospace;
 }
 
+/* Regions on multi-region charts, in fixed order. Never a status. static: only
+   inline styles use them, so Tailwind would leave them out. */
+@theme static {
+  --color-series-1: oklch(0.592 0.171 255);
+  --color-series-2: oklch(0.697 0.135 172);
+  --color-series-3: oklch(0.779 0.164 76);
+  --color-series-4: oklch(0.732 0.144 356);
+  --color-series-5: oklch(0.537 0.216 286);
+}
+
 /* ── Premium dark palette ─────────────────────────────────────────────── */
 .dark {
   --color-background: oklch(0.165 0.004 286);
@@ -95,6 +105,13 @@
   --color-warning: oklch(0.8 0.16 80);
   --color-danger: oklch(0.64 0.21 25);
   --color-info: oklch(0.72 0.13 250);
+
+  /* Regions on multi-region charts, in fixed order. Never a status. */
+  --color-series-1: oklch(0.636 0.168 254);
+  --color-series-2: oklch(0.652 0.126 173);
+  --color-series-3: oklch(0.698 0.146 75);
+  --color-series-4: oklch(0.641 0.192 358);
+  --color-series-5: oklch(0.683 0.15 289);
 }
 
 @custom-variant dark (&:is(.dark *));

@@ -14,8 +14,14 @@
   import { heartbeatsApi, type Heartbeat } from "#lib/api/heartbeats.js";
   import {
     regionalApi,
+    type MonitorHealthView,
     type MonitorProbeAssignmentView,
   } from "#lib/api/regional.js";
+  import {
+    orderRegions,
+    regionColor,
+    regionSeries,
+  } from "#lib/region-series.js";
   import { statsApi, type MonitorStats } from "#lib/api/stats.js";
   import {
     defaultCheckProbe,
@@ -141,9 +147,6 @@
   const selectedProbeId = $derived(
     chartSource === "all" ? null : chartSource || defaultCheckProbe(regionProbes),
   );
-  const chartRequestKey = $derived(
-    JSON.stringify([monitorId, selectedProbeId, rangeKey(chartRange)]),
-  );
   let regionalChecks = $state<Heartbeat[]>([]);
   let regionalChecksError = $state(false);
   let regionalChecksClearedAt = $state<string | null>(null);
@@ -152,6 +155,38 @@
   let regionalChecksVersion = 0;
   const hasRemoteRegions = $derived(
     regionProbes.some((probe) => probe.probe_id !== "local"),
+  );
+  /** The overall view of several regions draws every region's own line. */
+  const overallRegions = $derived(
+    selectedProbeId === null && hasRemoteRegions
+      ? orderRegions(regionProbes).map((probe, index) => ({
+          id: probe.probe_id,
+          name: probe.name || probe.probe_id,
+          color: regionColor(index),
+        }))
+      : [],
+  );
+  const regionColors = $derived(
+    Object.fromEntries(
+      orderRegions(regionProbes).map((probe, index) => [
+        probe.probe_id,
+        regionColor(index),
+      ]),
+    ),
+  );
+  const chartRequestKey = $derived(
+    JSON.stringify([
+      monitorId,
+      selectedProbeId,
+      rangeKey(chartRange),
+      overallRegions.map((region) => region.id),
+    ]),
+  );
+  let regionalHealth = $state<MonitorHealthView | null>(null);
+  const downRegions = $derived(
+    regionalHealth?.monitor_id === monitorId
+      ? regionalHealth.regions.filter((region) => region.status === "down")
+      : [],
   );
   const overallTimeline = $derived(
     selectedProbeId === null &&
@@ -605,13 +640,60 @@
             scope: "regional" as const,
             latency_available: true,
           }))
-        : heartbeatsApi.chart(id, range),
+        : overallRegions.length
+          ? loadOverallChart(id, range, (chart) => {
+              if (generation === chartRequestGeneration && key === chartRequestKey)
+                applyChart({ ok: true, value: chart }, key);
+            })
+          : heartbeatsApi.chart(id, range),
     );
     if (generation !== chartRequestGeneration || key !== chartRequestKey) return;
     pendingChartKey = null;
     applyChart(result, key);
     chartLoading = false;
     if (chartRefreshQueued) void loadChartData();
+  }
+
+  /**
+   * Overall downtime with each region's own response times over it. Each part
+   * is shown when it arrives, so one slow region never holds back the rest; a
+   * reload keeps a region's last line until, or unless, a new one arrives.
+   */
+  async function loadOverallChart(
+    id: number,
+    range: ChartRange,
+    show: (chart: ChartPayload) => void,
+  ): Promise<ChartPayload> {
+    const shown = chartKey === chartRequestKey ? chartData : null;
+    const last = (region: { id: string }) =>
+      shown?.regions?.find((series) => series.id === region.id);
+    let overall = shown;
+    let regions = overallRegions.map(
+      (region) =>
+        last(region) ?? { ...region, points: [], down: [], loading: true },
+    );
+    const update = () => overall && show({ ...overall, regions });
+    const [latest] = await Promise.all([
+      heartbeatsApi.chart(id, range).then((chart: ChartPayload) => {
+        overall = chart;
+        update();
+        return chart;
+      }),
+      ...overallRegions.map((region, i) =>
+        regionalApi.chart(id, region.id, range).then(
+          (chart) => {
+            regions = regions.with(i, regionSeries(region, chart));
+            update();
+          },
+          () => {
+            if (last(region)?.points?.length) return;
+            regions = regions.with(i, regionSeries(region, null));
+            update();
+          },
+        ),
+      ),
+    ]);
+    return { ...latest, regions };
   }
 
   /**
@@ -1040,6 +1122,10 @@
       certExpiry() !== null,
   );
 
+  const metricCount = $derived(
+    3 + (hasRemoteRegions ? 0 : 1) + (showCert ? 1 : 0),
+  );
+
   // --- Status badge (embeddable shields.io-style SVGs, public endpoints) ---
   const badgeOrigin = $derived(page.url.origin);
   const statusBadgeUrl = $derived(
@@ -1309,49 +1395,64 @@
       />
     {/if}
 
-    <!-- Metrics row (Uptime Kuma style) -->
+    <!-- Metrics row -->
     <div
-      class="grid gap-3 sm:grid-cols-2 {showCert
+      class="grid grid-cols-2 gap-3 {metricCount === 5
         ? 'lg:grid-cols-5'
-        : 'lg:grid-cols-4'}"
+        : metricCount === 4
+          ? 'lg:grid-cols-4'
+          : 'lg:grid-cols-3'} {metricCount % 2
+        ? '[&>*:first-child]:col-span-2 lg:[&>*:first-child]:col-span-1'
+        : ''}"
     >
-      <MetricCard
-        label={m.monitor_detail_page_metric_response_current()}
-        value={currentPing() > 0 ? currentPing() : "—"}
-        unit={currentPing() > 0 ? "ms" : undefined}
-        highlight
-        hint={selectedProbeId
-          ? m.monitor_detail_selected_region({
-              region:
-                regionProbes.find((probe) => probe.probe_id === selectedProbeId)
-                  ?.name || selectedProbeId,
-            })
-          : overallTimeline
-            ? m.monitor_detail_overall_latency_hint()
+      {#if overallTimeline}
+        <MetricCard
+          label={m.monitor_detail_regions_up()}
+          value={regionalHealth?.monitor_id === monitorId
+            ? m.monitor_detail_regions_up_value({
+                up: regionalHealth.probe_counts.up,
+                total: regionalHealth.probe_counts.assigned,
+              })
+            : "—"}
+          hint={downRegions.length
+            ? m.monitor_detail_regions_down_hint({
+                regions: downRegions
+                  .map((region) => region.name || region.probe_id)
+                  .join(", "),
+              })
             : undefined}
-      />
-      <MetricCard
-        label={hasRemoteRegions
-          ? m.monitor_detail_overall_avg_response()
-          : m.monitor_detail_page_metric_avg_response()}
-        value={avgPing24h != null ? avgPing24h : "—"}
-        unit={avgPing24h != null ? "ms" : undefined}
-        hint={hasRemoteRegions
-          ? m.monitor_detail_overall_latency_hint()
-          : undefined}
-      />
+        />
+      {:else}
+        <MetricCard
+          label={m.monitor_detail_page_metric_response_current()}
+          value={currentPing() > 0 ? currentPing() : "—"}
+          unit={currentPing() > 0 ? "ms" : undefined}
+          highlight
+          hint={selectedProbeId
+            ? regionProbes.find((probe) => probe.probe_id === selectedProbeId)
+                ?.name || selectedProbeId
+            : undefined}
+        />
+      {/if}
+      {#if !hasRemoteRegions}
+        <MetricCard
+          label={m.monitor_detail_page_metric_avg_response()}
+          value={avgPing24h != null ? avgPing24h : "—"}
+          unit={avgPing24h != null ? "ms" : undefined}
+        />
+      {/if}
       <MetricCard
         label={m.monitor_detail_page_metric_uptime_24h()}
         value={!stats && statsLoading ? m.loading() : uptime24h}
-        hint={hasRemoteRegions
-          ? m.monitor_detail_overall_uptime_hint()
+        hint={selectedProbeId && hasRemoteRegions
+          ? m.monitor_detail_all_regions_hint()
           : undefined}
       />
       <MetricCard
         label={m.monitor_detail_page_metric_uptime_30d()}
         value={!stats && statsLoading ? m.loading() : uptime30d}
-        hint={hasRemoteRegions
-          ? m.monitor_detail_overall_uptime_hint()
+        hint={selectedProbeId && hasRemoteRegions
+          ? m.monitor_detail_all_regions_hint()
           : undefined}
       />
       {#if showCert}
@@ -1367,9 +1468,30 @@
 
     <MonitorConditions conditions={monitorConditions} now={conditionClock} />
 
+    {#if hasRemoteRegions}
+      {#key monitorId}
+        <RegionalHealth
+          {monitorId}
+          colors={regionColors}
+          bind:health={regionalHealth}
+          onSelect={handleRegionChange}
+        />
+      {/key}
+    {/if}
+
+    <!-- Response time chart -->
+    <ResponseTimeChart
+      chart={chartData}
+      range={chartRange}
+      zone={chartZone}
+      onRangeChange={handleChartRangeChange}
+      loading={chartLoading}
+      loadError={!chartRange ? m.chart_link_invalid() : chartError ? m.monitor_detail_chart_load_failed() : null}
+      onRetry={chartRange ? () => void loadChartData() : undefined}
+    ></ResponseTimeChart>
+
     {#key monitorId}
-      <RegionalHealth {monitorId} onSelect={handleRegionChange} />
-      <RegionalAlerts {monitorId} />
+      <RegionalAlerts {monitorId} canDelete={isAdminUser} />
       {#if isAdminUser && monitor}
         <details class="rounded-xl border border-border bg-card p-5">
           <summary class="cursor-pointer text-sm font-semibold"
@@ -1386,17 +1508,6 @@
         </details>
       {/if}
     {/key}
-
-    <!-- Response time chart -->
-    <ResponseTimeChart
-      chart={chartData}
-      range={chartRange}
-      zone={chartZone}
-      onRangeChange={handleChartRangeChange}
-      loading={chartLoading}
-      loadError={!chartRange ? m.chart_link_invalid() : chartError ? m.monitor_detail_chart_load_failed() : null}
-      onRetry={chartRange ? () => void loadChartData() : undefined}
-    ></ResponseTimeChart>
 
     <!-- Status history table (clearing destroys data: admin-only, like the API) -->
     {#if historyLoading && !statusHistory.length}

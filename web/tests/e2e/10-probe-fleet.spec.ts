@@ -312,15 +312,19 @@ test("regional acknowledgement stays pending until its durable receipt confirms 
     acked_at: null as string | null,
     resolved_at: null,
   };
-  await page.route(prefix, (route) =>
+  await page.route(`**/api/monitors/${monitor.id}/probe-incidents?*`, (route) =>
     route.fulfill({
-      json: [
-        {
-          ...incident,
-          status: confirmed ? "acked" : "firing",
-          acked_at: confirmed ? new Date().toISOString() : null,
-        },
-      ],
+      json: {
+        incidents: [
+          {
+            ...incident,
+            cause: "http check DOWN: timed out",
+            status: confirmed ? "acked" : "firing",
+            acked_at: confirmed ? new Date().toISOString() : null,
+          },
+        ],
+        resolved_total: 0,
+      },
     }),
   );
   await page.route(`${prefix}/${sourceId}/ack`, (route) => {
@@ -352,6 +356,11 @@ test("regional acknowledgement stays pending until its durable receipt confirms 
     exact: true,
   });
   await expect(incidents).toContainText("Region: Singapore");
+  await expect(incidents).toContainText("timed out");
+  // An open incident can't be deleted.
+  await expect(incidents.getByRole("button", { name: /delete/i })).toHaveCount(
+    0,
+  );
   await incidents
     .getByRole("button", { name: "Acknowledge", exact: true })
     .click();
@@ -371,6 +380,95 @@ test("regional acknowledgement stays pending until its durable receipt confirms 
   await expect(
     incidents.getByText("Acknowledged", { exact: true }),
   ).toBeVisible();
+});
+
+test("resolved regional incidents stay short, collapse for good and can be deleted", async ({
+  page,
+}) => {
+  await loginViaUI(page);
+  const token = await authToken(page);
+  const monitor = await createHttpMonitorViaApi(
+    page,
+    token,
+    uniqueName("regional-incidents"),
+  );
+  const started = Date.now() - 86_400_000;
+  let rows = Array.from({ length: 30 }, (_, i) => ({
+    source_alert_id: crypto.randomUUID(),
+    monitor_id: monitor.id,
+    probe_id: "edge",
+    probe_name: "Singapore",
+    location: "SG",
+    assignment_generation: "1",
+    status: "resolved",
+    subject_kind: "availability",
+    reason: "http check UP",
+    cause: i === 0 ? "http check DOWN: redirect failed" : "http check DOWN",
+    started_at: new Date(started - i * 7_200_000).toISOString(),
+    acked_at: null,
+    resolved_at: new Date(started - i * 7_200_000 + 1_740_000).toISOString(),
+  }));
+  const list = `**/api/monitors/${monitor.id}/probe-incidents`;
+  await page.route(`${list}?*`, (route) => {
+    const limit = Number(
+      new URL(route.request().url()).searchParams.get("limit"),
+    );
+    return route.fulfill({
+      json: { incidents: rows.slice(0, limit), resolved_total: rows.length },
+    });
+  });
+  await page.route(`${list}/*`, (route) => {
+    expect(route.request().method()).toBe("DELETE");
+    const id = route.request().url().split("/").pop();
+    rows = rows.filter((row) => row.source_alert_id !== id);
+    return route.fulfill({ status: 204 });
+  });
+  await page.route(list, (route) => {
+    expect(route.request().method()).toBe("DELETE");
+    const deleted = rows.length;
+    rows = [];
+    return route.fulfill({ json: { deleted } });
+  });
+
+  await page.goto(`${BASE_URL}/monitors/${monitor.id}`);
+  const resolved = page.getByTestId("resolved-incidents");
+  await expect(resolved).toContainText("Resolved (30)");
+  await expect(resolved).toContainText("Showing 5 of 30");
+  // What went wrong, not the message of the check that ended it.
+  await expect(resolved).toContainText("redirect failed");
+  await expect(resolved).not.toContainText("http check");
+
+  // Collapsing it is remembered.
+  await resolved.locator("summary").click();
+  await expect(resolved.getByText("Showing 5 of 30")).toBeHidden();
+  // The browser reports the toggle a moment later; reload only after that.
+  await expect
+    .poll(() =>
+      page.evaluate(() =>
+        localStorage.getItem("phoenix_regional_incidents_open"),
+      ),
+    )
+    .toBe("false");
+  await page.reload();
+  await expect(resolved).toBeVisible();
+  await expect(resolved.getByText("Showing 5 of 30")).toBeHidden();
+  await resolved.locator("summary").click();
+
+  await resolved.getByRole("button", { name: "Show more" }).click();
+  await expect(resolved).toContainText("Showing 25 of 30");
+
+  await resolved
+    .getByRole("button", { name: /^Delete/ })
+    .first()
+    .click();
+  const dialog = page.getByRole("alertdialog").or(page.getByRole("dialog"));
+  await dialog.getByRole("button", { name: "Delete incident" }).click();
+  await expect(resolved).toContainText("Resolved (29)");
+  await expect(resolved).not.toContainText("redirect failed");
+
+  await resolved.getByRole("button", { name: "Delete all resolved" }).click();
+  await dialog.getByRole("button", { name: "Delete all resolved" }).click();
+  await expect(resolved).toHaveCount(0);
 });
 
 test("atomic monitor creation preserves selected regions across a rejected create and retry", async ({

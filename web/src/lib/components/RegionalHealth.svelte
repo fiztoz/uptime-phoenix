@@ -8,16 +8,25 @@
   } from "#lib/api/regional.js";
   import { errorCode, errorMessage } from "#lib/api/probes.js";
   import ProbeStatus from "./ProbeStatus.svelte";
+  import { ChevronRight, RefreshCw } from "@lucide/svelte";
   import {
+    failureText,
     regionalFailureMessage,
     regionalHistoryStale,
   } from "#lib/regional-history.js";
   import * as m from "#lib/paraglide/messages.js";
   let {
     monitorId,
+    colors = {},
+    health = $bindable(null),
     onSelect,
-  }: { monitorId: number; onSelect?: (probeId: string) => void } = $props();
-  let health = $state<MonitorHealthView | null>(null);
+  }: {
+    monitorId: number;
+    /** Chart colour of each region, in the order the regions are shown. */
+    colors?: Record<string, string>;
+    health?: MonitorHealthView | null;
+    onSelect?: (probeId: string) => void;
+  } = $props();
   let histories = $state<Record<string, RegionalHeartbeat[]>>({});
   let error = $state("");
   let unavailable = $state(false);
@@ -27,6 +36,19 @@
   let heartbeatVersion = 0;
   const time = (value: string | null) =>
     value ? new Date(value).toLocaleString() : m.probes_unreported();
+  const regions = $derived.by(() => {
+    const order = Object.keys(colors);
+    const place = (id: string) =>
+      order.includes(id) ? order.indexOf(id) : order.length;
+    return [...(health?.regions ?? [])].sort(
+      (a, b) => place(a.probe_id) - place(b.probe_id),
+    );
+  });
+  // Only a problem is worth a line of its own; the rest is under Check details.
+  const connectionProblem = (status: string | null) =>
+    status !== null && !["online", "ready"].includes(status);
+  const configProblem = (status: string | null) =>
+    status !== null && status !== "applied";
   async function load(withHistory = true) {
     if (inFlight) return;
     inFlight = true;
@@ -168,83 +190,79 @@
 
 {#if !unavailable}
   <section
-    class="space-y-4 rounded-xl border border-border bg-card p-5"
+    class="overflow-hidden rounded-xl border border-border bg-card"
     aria-label={m.probes_health()}
     data-testid="regional-health"
   >
-    <div class="flex flex-wrap items-center justify-between gap-3">
-      <h2 class="text-sm font-semibold">{m.probes_health()}</h2>
+    <div class="flex items-center justify-between gap-3 px-5 py-4">
+      <div class="flex flex-wrap items-baseline gap-x-3 gap-y-1">
+        <h2 class="text-sm font-semibold">{m.probes_health()}</h2>
+        {#if health}<p class="text-xs text-muted-foreground">
+            {health.health_policy === "all_down"
+              ? m.probes_all_down()
+              : m.probes_any_down()}
+          </p>{/if}
+      </div>
       <button
         type="button"
         onclick={() => load()}
-        class="rounded-lg border border-border px-3 py-2 text-xs hover:bg-accent"
-        >{m.probes_refresh()}</button
+        aria-label={m.probes_refresh()}
+        title={m.probes_refresh()}
+        class="-my-1 rounded-lg p-2 text-muted-foreground hover:bg-accent hover:text-foreground"
+        ><RefreshCw class="h-4 w-4" /></button
       >
     </div>
-    {#if error}<p role="alert" class="text-sm text-danger">{error}</p>{/if}
-    {#if loading}<p
+    {#if error}<p role="alert" class="px-5 pb-4 text-sm text-danger">
+        {error}
+      </p>{/if}
+    {#if loading && !health}<p
         role="status"
-        class="animate-pulse text-sm text-muted-foreground"
+        class="animate-pulse px-5 pb-4 text-sm text-muted-foreground"
       >
         {m.probes_loading()}
       </p>{:else if health}
-      <div class="flex flex-wrap items-center gap-4">
-        <ProbeStatus status={health.status} />
-        <p class="text-sm">
-          <span class="text-muted-foreground">{m.probes_coverage()}</span>
-          <span class="font-mono"
-            >{health.coverage_percent === null
-              ? m.probes_unreported()
-              : `${health.coverage_percent.toFixed(1)}%`}</span
-          >
-        </p>
-        <p class="text-sm">
-          <span class="text-muted-foreground">{m.probes_uptime()}</span>
-          <span class="font-mono"
-            >{health.uptime_percent === null
-              ? m.probes_unreported()
-              : `${health.uptime_percent.toFixed(1)}%`}</span
-          >
-        </p>
-      </div>
-      <p class="text-xs text-muted-foreground">{m.probes_unknown_help()}</p>
-      <div class="divide-y divide-border border-t border-border">
-        {#each health.regions as region (region.probe_id)}
+      <ul class="divide-y divide-border border-t border-border">
+        {#each regions as region (region.probe_id)}
           {@const beats = histories[region.probe_id] ?? []}
           {@const stale = regionalHistoryStale(region, beats)}
-          {@const failure = regionalFailureMessage(region, beats)}
-          <article
-            class="space-y-3 py-4 last:pb-0"
+          {@const failure = failureText(regionalFailureMessage(region, beats))}
+          {@const ping = region.status === "up" ? (beats[0]?.ping ?? 0) : 0}
+          <li
+            class="grid grid-cols-[1fr_4.5rem] items-center gap-x-6 gap-y-2.5 px-5 py-3.5 md:grid-cols-[13rem_1fr_5rem_6rem]"
             data-testid="regional-health-row"
           >
-            <div class="flex flex-wrap items-start justify-between gap-2">
-              <button
-                type="button"
-                class="text-left hover:text-primary"
-                onclick={() => onSelect?.(region.probe_id)}
-                ><span class="block text-sm font-medium"
-                  >{region.name || region.probe_id}</span
-                ><span class="text-xs text-muted-foreground"
-                  >{region.location}</span
-                ></button
-              ><ProbeStatus status={region.status} />
-            </div>
-            <div class="flex flex-wrap gap-3 text-xs">
+            <button
+              type="button"
+              class="flex min-w-0 items-center gap-3 text-left hover:text-primary"
+              title={m.probes_view_region({
+                name: region.name || region.probe_id,
+              })}
+              onclick={() => onSelect?.(region.probe_id)}
+            >
               <span
-                >{m.probes_connection()}
-                <ProbeStatus status={region.connection_status} /></span
-              ><span
-                >{m.probes_config()}
-                <ProbeStatus status={region.config_sync_status} /></span
-              >
-            </div>
+                class="h-0.5 w-4 shrink-0 rounded-full"
+                style:background-color={colors[region.probe_id]}
+              ></span>
+              <span class="min-w-0"
+                ><span class="block truncate text-sm font-medium"
+                  >{region.name || region.probe_id}</span
+                >{#if region.location}<span
+                    class="block truncate text-xs text-muted-foreground"
+                    >{region.location}</span
+                  >{/if}</span
+              ></button
+            >
             <div
               aria-label={m.probes_history()}
-              class="flex gap-1 {stale ? 'opacity-40 grayscale' : ''}"
+              role="group"
+              class="order-3 flex h-5 min-w-0 items-stretch gap-0.5 md:order-none {stale
+                ? 'opacity-40 grayscale'
+                : ''}"
               data-stale={stale ? "true" : undefined}
             >
               {#each [...beats].reverse() as beat (beat.id)}<span
-                  class="h-6 min-w-1 flex-1 rounded-sm {beat.status === 'up'
+                  class="min-w-0.5 flex-1 rounded-sm {beat.status ===
+                  'up'
                     ? 'bg-success'
                     : beat.status === 'down'
                       ? 'bg-danger'
@@ -254,41 +272,98 @@
                   title={`${time(beat.time)} · ${beat.status}`}
                   ><span class="sr-only">{time(beat.time)}: {beat.status}</span
                   ></span
-                >{:else}<span class="text-xs text-muted-foreground"
+                >{:else}<span
+                  class="self-center text-xs text-muted-foreground"
                   >{m.probes_no_history()}</span
                 >{/each}
             </div>
+            <span
+              class="order-4 text-right text-sm tabular-nums md:order-none"
+              title={m.probes_response_now()}
+              ><span class="sr-only">{m.probes_response_now()}: </span
+              >{#if ping > 0}{ping}<span class="ml-0.5 text-muted-foreground"
+                  >ms</span
+                >{:else}<span class="text-muted-foreground">—</span>{/if}</span
+            >
+            <span class="order-2 text-right md:order-none"
+              ><ProbeStatus status={region.status} /></span
+            >
+            {#if failure}<p
+                class="order-5 col-span-full min-w-0 break-words text-xs md:order-none md:pl-7"
+                data-testid="regional-failure-reason"
+              >
+                <span class="text-muted-foreground"
+                  >{m.probes_failure_reason()}:</span
+                >
+                {failure}
+              </p>{/if}
             {#if stale}<p
-                class="text-xs text-warning"
+                class="order-5 col-span-full text-xs text-warning md:order-none md:pl-7"
                 data-testid="regional-history-stale"
               >
                 {m.probes_history_stale({ time: time(beats[0]?.time ?? null) })}
               </p>{/if}
-            <dl class="space-y-1 text-xs text-muted-foreground">
-              {#if failure}<div class="flex flex-wrap justify-between gap-2">
-                  <dt>{m.probes_failure_reason()}</dt>
-                  <dd
-                    class="min-w-0 break-words text-foreground"
-                    data-testid="regional-failure-reason"
-                  >
-                    {failure}
-                  </dd>
-                </div>{/if}
-              <div class="flex flex-wrap justify-between gap-2">
-                <dt>{m.probes_observed()}</dt>
-                <dd>{time(region.observed_at)}</dd>
-              </div>
-              <div class="flex flex-wrap justify-between gap-2">
-                <dt>{m.probes_received()}</dt>
-                <dd>{time(region.received_at)}</dd>
-              </div>
-              <div class="flex flex-wrap justify-between gap-2">
-                <dt>{m.probes_fresh_until()}</dt>
-                <dd>{time(region.fresh_until)}</dd>
-              </div>
-            </dl>
-          </article>{/each}
-      </div>
+            {#if connectionProblem(region.connection_status) || configProblem(region.config_sync_status)}
+              <p
+                class="order-5 col-span-full flex flex-wrap items-center gap-x-4 gap-y-1.5 text-xs text-muted-foreground md:order-none md:pl-7"
+              >
+                {#if connectionProblem(region.connection_status)}<span
+                    >{m.probes_connection()}
+                    <ProbeStatus status={region.connection_status} /></span
+                  >{/if}
+                {#if configProblem(region.config_sync_status)}<span
+                    >{m.probes_config()}
+                    <ProbeStatus status={region.config_sync_status} /></span
+                  >{/if}
+              </p>
+            {/if}
+          </li>{/each}
+      </ul>
+      <details class="group border-t border-border text-xs">
+        <summary
+          class="flex cursor-pointer list-none items-center gap-2 px-5 py-3 text-muted-foreground hover:bg-accent/50 [&::-webkit-details-marker]:hidden"
+        >
+          <ChevronRight
+            class="h-4 w-4 transition-transform group-open:rotate-90"
+          />{m.probes_health_details()}
+        </summary>
+        <div class="space-y-3 border-t border-border px-5 py-4">
+          <div class="overflow-x-auto">
+            <table class="w-full min-w-[44rem] text-left">
+              <thead>
+                <tr class="text-muted-foreground">
+                  {#each [m.monitor_detail_region_label(), m.probes_connection(), m.probes_config(), m.probes_observed(), m.probes_received(), m.probes_fresh_until()] as label (label)}
+                    <th scope="col" class="pb-2 pr-4 font-normal">{label}</th>
+                  {/each}
+                </tr>
+              </thead>
+              <tbody class="tabular-nums">
+                {#each regions as region (region.probe_id)}
+                  <tr>
+                    <th scope="row" class="py-1.5 pr-4 font-medium"
+                      >{region.name || region.probe_id}</th
+                    >
+                    <td class="py-1.5 pr-4"
+                      ><ProbeStatus status={region.connection_status} /></td
+                    >
+                    <td class="py-1.5 pr-4"
+                      ><ProbeStatus status={region.config_sync_status} /></td
+                    >
+                    <td class="py-1.5 pr-4">{time(region.observed_at)}</td>
+                    <td class="py-1.5 pr-4">{time(region.received_at)}</td>
+                    <td class="py-1.5 pr-4">{time(region.fresh_until)}</td>
+                  </tr>
+                {/each}
+              </tbody>
+            </table>
+          </div>
+          <p class="text-muted-foreground">
+            {m.probes_coverage()}: {health.coverage_percent === null
+              ? m.probes_unreported()
+              : `${health.coverage_percent.toFixed(1)}%`}. {m.probes_unknown_help()}
+          </p>
+        </div>
+      </details>
     {/if}
   </section>
 {/if}

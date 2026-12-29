@@ -24,10 +24,12 @@
     snapLabels = true,
   }: Props = $props();
 
-  function textAnchor(i: number, sl: boolean) {
+  // Only a label that would leave the chart moves inside it; pulling every first
+  // and last label in made two of them touch on a phone.
+  function textAnchor(x: number, sl: boolean) {
     if (sl) {
-      if (i === 0) return "start";
-      if (i === tickVals.length - 1) return "end";
+      if (x < 36) return "start";
+      if (x > k.width - 36) return "end";
     }
     return "middle";
   }
@@ -36,7 +38,13 @@
     let raw: Date[];
     if (Array.isArray(ticks)) raw = ticks;
     else if (typeof ticks === "function") raw = ticks(k.xScale.ticks());
-    else if (typeof ticks === "number") raw = k.xScale.ticks(ticks);
+    else if (typeof ticks === "number") {
+      raw = k.xScale.ticks(ticks);
+      // d3 may return more than asked for. Keep every label readable when narrow.
+      const fit = Math.max(1, Math.floor(k.width / 84));
+      const step = Math.ceil(raw.length / fit);
+      if (step > 1) raw = raw.filter((_, i) => i % step === 0);
+    }
     else raw = k.xScale.ticks();
     return (raw ?? []).filter(
       (d): d is Date => d instanceof Date && Number.isFinite(d.getTime()),
@@ -58,7 +66,7 @@
       {#if gridlines}
         <line class="gridline" x1="0" x2="0" y1={-k.height} y2="0" />
       {/if}
-      <text x="0" y="0" dy="14" text-anchor={textAnchor(i, snapLabels)}
+      <text x="0" y="0" dy="14" text-anchor={textAnchor(k.xScale(tick), snapLabels)}
         >{format(tick)}</text
       >
     </g>

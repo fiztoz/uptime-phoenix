@@ -260,6 +260,8 @@ function createWsStore() {
   let monitors = $state<Monitor[]>([]);
   /** True after the server has sent the initial (possibly empty) monitor list. */
   let hasMonitorSnapshot = $state(false);
+  /** False while the list came from REST alone, which has no live status. */
+  let hasLiveStatus = $state(false);
   /** Who last filled the snapshot. REST may replace a cache; it must not clobber WS. */
   let snapshotSource: "none" | "cache" | "rest" | "ws" = "none";
   let heartbeats = $state<Map<number, Heartbeat>>(new Map());
@@ -570,6 +572,17 @@ function createWsStore() {
   ): void {
     if (source === "cache" && snapshotSource !== "none") return;
     if (source === "rest" && snapshotSource === "ws") return;
+    if (source === "rest") {
+      // REST rows carry no status: keep the ones already on screen.
+      const shown = new Map(monitors.map((m) => [m.id, m.status]));
+      list = list.map((m) =>
+        m.active === false || m.status || !shown.has(m.id)
+          ? m
+          : { ...m, status: shown.get(m.id)! },
+      );
+    } else {
+      hasLiveStatus = true;
+    }
     monitors = list.map(withDefaultStatus);
     if (source === "ws") {
       const allowed = new Set(monitors.map((monitor) => monitor.id));
@@ -845,6 +858,9 @@ function createWsStore() {
     },
     get hasMonitorSnapshot() {
       return hasMonitorSnapshot;
+    },
+    get hasLiveStatus() {
+      return hasLiveStatus;
     },
     get heartbeats() {
       return heartbeats;

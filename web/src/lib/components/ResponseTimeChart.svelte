@@ -27,6 +27,9 @@
 		type TooltipPoint,
 	} from './charts/ChartTooltip.svelte';
 	import PlotClip from './charts/PlotClip.svelte';
+	import RegionLines from './charts/RegionLines.svelte';
+	import RegionHover from './charts/RegionHover.svelte';
+	import { MAX_REGION_LINES, regionAverage, type RegionSeries } from '#lib/region-series.js';
 	import ChartRangePicker from './ChartRangePicker.svelte';
 	import { rangeKey, type ChartCoverage, type ChartRange, type ChartZone } from '#lib/chart-range.js';
 	import LoadErrorNotice from '#lib/components/LoadErrorNotice.svelte';
@@ -47,6 +50,8 @@
 		scope?: "local" | "overall" | "regional";
 		latency_available?: boolean;
 		coverage?: ChartCoverage;
+		/** Overall view of several regions: each region's own response times. */
+		regions?: RegionSeries[];
 	}
 
 	interface Props {
@@ -86,6 +91,10 @@
 	const latencyUnavailable = $derived(chart?.latency_available === false);
 
 	let hoverPoint = $state<TooltipPoint | null>(null);
+
+	const regions = $derived(chart?.regions ?? []);
+	const drawnRegions = $derived(regions.slice(0, MAX_REGION_LINES));
+	const regionPoints = $derived(drawnRegions.flatMap((region) => region.points ?? []));
 
 	const chartData = $derived.by(() => {
 		if (!chart?.buckets?.length) return [];
@@ -161,8 +170,9 @@
 
 	/** Y domain from max ping (not just avg) so min/max whiskers stay in-bounds. */
 	const yDomain = $derived.by((): [number, number] => {
-		if (chartData.length === 0) return [0, 100];
+		if (chartData.length === 0 && regionPoints.length === 0) return [0, 100];
 		let peak = 0;
+		for (const point of regionPoints) peak = Math.max(peak, point.value);
 		for (const d of chartData) {
 			peak = Math.max(peak, d.max, d.value, d.min);
 		}
@@ -223,17 +233,49 @@
 				</h3>
 				{#if chart || (!loading && !loadError)}
 					<p class="text-xs tabular-nums text-muted-foreground">
-						{m.monitor_detail_chart_intervals({
-							count: chartData.length,
-							range: selectedRange,
-						})}
+						{regions.length
+							? selectedRange
+							: m.monitor_detail_chart_intervals({
+									count: chartData.length,
+									range: selectedRange,
+								})}
 					</p>
 					{#if showRangeSelector && !absolute && range}
 						<span class="text-xs text-muted-foreground">{m.chart_live_range({ range: zone === "utc" ? "UTC" : Intl.DateTimeFormat().resolvedOptions().timeZone })}</span>
 					{/if}
 				{/if}
 			</div>
-			{#if chartData.length > 1}
+			{#if regions.length}
+				<ul class="mt-2 flex flex-wrap items-center gap-x-5 gap-y-1.5 text-xs" data-testid="region-legend">
+					{#each drawnRegions as region (region.id)}
+						{@const average = regionAverage(region)}
+						<li class="inline-flex items-center gap-2">
+							<span class="h-0.5 w-4 rounded-full" style:background-color={region.color}></span>
+							<span>{region.name}</span>
+							<span class="tabular-nums text-muted-foreground">
+								{region.loading
+									? m.loading()
+									: region.points === null
+									? m.monitor_detail_chart_region_failed()
+									: average === null
+										? m.monitor_detail_chart_region_empty()
+										: m.monitor_detail_chart_region_average({ value: average })}
+							</span>
+						</li>
+					{/each}
+					{#if downtimeIntervals.length}
+						<li class="inline-flex items-center gap-2 text-muted-foreground">
+							<span class="h-3 w-3 rounded-sm bg-danger/25"></span>
+							{m.monitor_detail_chart_overall_down()}
+						</li>
+					{/if}
+				</ul>
+				{#if regions.length > MAX_REGION_LINES}
+					<p class="mt-1.5 text-xs text-muted-foreground">
+						{m.monitor_detail_chart_more_regions({ count: regions.length - MAX_REGION_LINES })}
+					</p>
+				{/if}
+			{:else if chartData.length > 1}
 				<div class="mt-2 flex items-center gap-4 text-[11px] text-muted-foreground">
 					<span class="inline-flex items-center gap-1.5">
 						<span class="inline-block h-2.5 w-[3px] rounded-full bg-success/35"></span>
@@ -283,7 +325,39 @@
 	{#if loadError}
 		<LoadErrorNotice message={loadError} {onRetry} class="mx-4 mt-3 sm:mx-5" />
 	{/if}
-	{#if latencyUnavailable || (!chartData.length && unknownIntervals.length > 0)}
+	{#if regionPoints.length}
+		<div
+			class="chart-container mx-2 my-3 transition-opacity duration-200 sm:mx-4"
+			class:opacity-50={loading}
+			data-testid="region-chart"
+		>
+			<LayerCake
+				data={regionPoints}
+				x="time"
+				y="value"
+				xScale={zone === "utc" ? scaleUtc() : scaleTime()}
+				yScale={scaleLinear()}
+				xDomain={xDomain as unknown as [number, number]}
+				yDomain={yDomain}
+				yNice
+				padding={{ top: 16, right: 16, bottom: 32, left: 48 }}
+			>
+				<Svg titleText={m.monitor_detail_chart_title()}>
+					<Grid ticks={5} />
+					<PlotClip>
+						<DowntimeMarkers intervals={unknownIntervals} fill="var(--color-muted-foreground)" opacity={0.1} />
+						<DowntimeMarkers intervals={downtimeIntervals} opacity={0.1} />
+						<RegionLines regions={drawnRegions} />
+					</PlotClip>
+					<AxisX format={xTickFormat} ticks={4} snapLabels />
+					<AxisY ticks={5} />
+				</Svg>
+				<Html>
+					<RegionHover regions={drawnRegions} formatDateTime={displayTime} />
+				</Html>
+			</LayerCake>
+		</div>
+	{:else if latencyUnavailable || (!chartData.length && unknownIntervals.length > 0)}
 		<div class="mx-2 my-3 sm:mx-4" data-testid={latencyUnavailable ? "overall-intervals" : "chart-intervals"}>
 			<div class="relative h-16 w-full overflow-hidden rounded-lg border border-border bg-muted/30">
 				{#each intervalBands as band, i (intervalBandKeys[i])}
@@ -299,7 +373,7 @@
 				{/each}
 			</div>
 			{#if latencyUnavailable}<p class="mt-3 text-center text-sm text-muted-foreground" data-testid="latency-unavailable-hint">
-				{m.monitor_detail_chart_latency_unavailable()}
+				{regions.length ? m.monitor_detail_chart_no_data() : m.monitor_detail_chart_latency_unavailable()}
 			</p>{:else}<p class="mt-3 text-center text-sm text-muted-foreground">{m.monitor_detail_chart_insufficient()}</p>{/if}
 		</div>
 	{:else if chartData.length > 0}
@@ -371,7 +445,6 @@
 <style>
 	.chart-container {
 		position: relative;
-		width: 100%;
 		height: 280px;
 		overflow: hidden;
 		border-radius: 0.5rem;

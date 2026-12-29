@@ -77,6 +77,7 @@
 	);
 	let upCount = $derived(monitors.filter((monitor) => monitor.status === 'up').length);
 	let downCount = $derived(monitors.filter((monitor) => monitor.status === 'down').length);
+	let unknownCount = $derived(monitors.filter((monitor) => monitor.status === 'unknown').length);
 	let pendingCount = $derived(monitors.filter((monitor) => monitor.status === 'pending').length);
 	let maintenanceCount = $derived(
 		monitors.filter((monitor) => monitor.status === 'maintenance').length,
@@ -326,6 +327,8 @@
 						{m.dashboard_wallboard_filtered({ shown: monitors.length, total: allMonitorCount })}
 					{:else if downCount > 0}
 						{m.dashboard_wallboard_attention({ count: downCount })}
+					{:else if unknownCount > 0}
+						{m.layout_unknown_count({ count: unknownCount })}
 					{:else}
 						{m.layout_all_systems_operational()}
 					{/if}

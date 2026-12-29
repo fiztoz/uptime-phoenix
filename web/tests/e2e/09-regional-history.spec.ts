@@ -15,12 +15,11 @@ const PROBE_KEY = "vm-sg";
 /**
  * M5 regional history/latency-selection UI.
  *
- * Asserts the section-7.2 compatibility behavior in the browser: a multi-probe
- * monitor serves the overall timeline (latency unavailable, UNKNOWN visible)
- * and the region picker switches latency to the relationship-checked regional
- * endpoint.
+ * Overall health has no response time of its own (section 7.2), so the overall
+ * view draws each region's measured latency on one chart, never a pooled value,
+ * and the region picker narrows it to one region.
  */
-test("multi-probe monitor shows overall latency-unavailable state and regional latency selection", async ({
+test("multi-probe monitor draws one response-time line per region and narrows to one region", async ({
   page,
 }) => {
   await loginViaUI(page);
@@ -59,13 +58,43 @@ test("multi-probe monitor shows overall latency-unavailable state and regional l
   );
   expect(putRes.ok(), await putRes.text()).toBe(true);
 
+  // Fixed latency, so the lines and averages are known.
+  await page.route("**/heartbeats/chart?*", async (route) => {
+    const region = /\/probes\/([^/]+)\/heartbeats/.exec(route.request().url());
+    if (!region) return route.fallback();
+    const avg = region[1] === "local" ? 40 : 120;
+    const width = 15 * 60_000;
+    const last = Math.floor(Date.now() / width) * width;
+    const response = await route.fetch();
+    await route.fulfill({
+      response,
+      json: {
+        ...(await response.json()),
+        buckets: Array.from({ length: 40 }, (_, i) => ({
+          time: new Date(last - (39 - i) * width).toISOString(),
+          avg,
+          min: avg,
+          max: avg,
+          count: 15,
+        })),
+      },
+    });
+  });
+
   await page.goto(`${BASE_URL}/monitors/${monitor.id}`);
 
-  // Overall stream: no measured latency, interval bands and the hint stay visible.
-  await expect(page.getByTestId("latency-unavailable-hint")).toBeVisible({
-    timeout: 15_000,
-  });
-  await expect(page.getByTestId("overall-intervals")).toBeVisible();
+  // Both regions are on one chart, each with its own average.
+  const legend = page.getByTestId("region-legend");
+  await expect(legend).toContainText("Local avg. 40 ms", { timeout: 15_000 });
+  await expect(legend).toContainText("Singapore avg. 120 ms");
+  await expect(page.getByTestId("region-line")).toHaveCount(2);
+  await expect(page.getByTestId("latency-unavailable-hint")).toHaveCount(0);
+
+  // The tooltip reads both regions at the same time.
+  await page.getByTestId("region-hover").hover();
+  const tooltip = page.getByTestId("region-tooltip");
+  await expect(tooltip).toContainText("40 ms");
+  await expect(tooltip).toContainText("120 ms");
 
   // Latency selection: the region picker offers overall plus each member.
   const picker = page.getByLabel("Region", { exact: true });
@@ -76,18 +105,31 @@ test("multi-probe monitor shows overall latency-unavailable state and regional l
   ).toBeVisible();
   await page.keyboard.press("Escape");
 
-  // Selecting the remote region switches latency to the regional endpoint: the
-  // overall hint must clear even though the region has no samples yet.
+  // One region: its own chart, without the other region's line.
   await picker.click();
   await page.getByRole("option", { name: "Singapore" }).click();
-  await expect(page.getByTestId("latency-unavailable-hint")).toBeHidden({
+  await expect(legend).toHaveCount(0, { timeout: 15_000 });
+  await expect(page.getByTestId("region-line")).toHaveCount(0);
+
+  // Switching back restores both.
+  await picker.click();
+  await page.getByRole("option", { name: "All regions (overall)" }).click();
+  await expect(page.getByTestId("region-line")).toHaveCount(2, {
     timeout: 15_000,
   });
 
-  // Switching back restores the overall compatibility state.
-  await picker.click();
-  await page.getByRole("option", { name: "All regions (overall)" }).click();
-  await expect(page.getByTestId("latency-unavailable-hint")).toBeVisible({
+  // A slow region never holds back the others; once it fails, it says so.
+  const slow = Promise.withResolvers<void>();
+  await page.route("**/probes/local/heartbeats/chart?*", async (route) => {
+    await slow.promise;
+    await route.fulfill({ status: 500, json: { message: "boom" } });
+  });
+  await page.reload();
+  await expect(legend).toContainText("Singapore avg. 120 ms", {
     timeout: 15_000,
   });
+  await expect(legend).toContainText("Local Loading");
+  slow.resolve();
+  await expect(legend).toContainText("Local couldn't load");
+  await expect(page.getByTestId("region-line")).toHaveCount(1);
 });

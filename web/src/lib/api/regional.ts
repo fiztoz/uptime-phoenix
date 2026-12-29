@@ -125,6 +125,16 @@ export interface RegionalAlert {
   acked_at: string | null;
   resolved_at: string | null;
 }
+/** One row of the incident list. */
+export interface RegionalIncident extends RegionalAlert {
+  /** What the check that opened the incident found; "" when it is gone. */
+  cause: string;
+}
+export interface RegionalIncidentList {
+  /** Every open incident, then the newest resolved ones. */
+  incidents: RegionalIncident[];
+  resolved_total: number;
+}
 export interface RegionalAckReceipt {
   command_id: string;
   status: "pending" | "applied" | "failed" | "expired";
@@ -132,8 +142,17 @@ export interface RegionalAckReceipt {
 }
 
 export const regionalApi = {
-  alerts(monitorId: number): Promise<RegionalAlert[]> {
-    return api.get(`/monitors/${monitorId}/probe-alerts`);
+  /** limit bounds the resolved incidents (1–200); open ones always come. */
+  incidents(monitorId: number, limit: number): Promise<RegionalIncidentList> {
+    return api.get(`/monitors/${monitorId}/probe-incidents`, { limit });
+  },
+  deleteIncident(monitorId: number, alertId: string): Promise<void> {
+    return api.del(
+      `/monitors/${monitorId}/probe-incidents/${encodeURIComponent(alertId)}`,
+    );
+  },
+  deleteResolvedIncidents(monitorId: number): Promise<{ deleted: number }> {
+    return api.del(`/monitors/${monitorId}/probe-incidents`);
   },
   acknowledge(
     monitorId: number,

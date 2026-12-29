@@ -125,12 +125,15 @@ class ApiClient {
     return this.handleResponse<T>(res);
   }
 
-  async del(path: string, headers?: Record<string, string>): Promise<void> {
+  async del<T = void>(
+    path: string,
+    headers?: Record<string, string>,
+  ): Promise<T> {
     const res = await fetch(`${API_BASE}${path}`, {
       method: "DELETE",
       headers: this.getHeaders(headers),
     });
-    return this.handleResponse<void>(res);
+    return this.handleResponse<T>(res);
   }
 
   setAuthHeader(val: string) {

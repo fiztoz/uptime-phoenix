@@ -370,6 +370,7 @@
 	let totalMonitors = $derived(scopedMonitors.length);
 	let upCount = $derived(scopedMonitors.filter((mon) => mon.status === 'up').length);
 	let downCount = $derived(scopedMonitors.filter((mon) => mon.status === 'down').length);
+	let unknownCount = $derived(scopedMonitors.filter((mon) => mon.status === 'unknown').length);
 	let attention = $derived(
 		scopedMonitors.filter(
 			(mon) =>
@@ -540,7 +541,9 @@
 				? 'border-danger/20 bg-danger/[0.06]'
 				: conditionAttentionMonitorIDs.size > 0
 					? 'border-warning/20 bg-warning/[0.06]'
-					: 'border-success/20 bg-success/[0.06]'}"
+					: unknownCount > 0
+						? 'border-border bg-muted/40'
+						: 'border-success/20 bg-success/[0.06]'}"
 		>
 			{#if downCount > 0}
 				<span class="grid h-9 w-9 place-items-center rounded-lg bg-danger/15 text-danger">
@@ -562,6 +565,14 @@
 						{m.dashboard_capacity_attention({ count: conditionAttentionMonitorIDs.size })}
 					</p>
 					<p class="text-sm text-warning/80">{m.dashboard_capacity_attention_help()}</p>
+				</div>
+			{:else if unknownCount > 0}
+				<span class="grid h-9 w-9 place-items-center rounded-lg bg-muted text-muted-foreground">
+					<AlertTriangle class="h-5 w-5" />
+				</span>
+				<div class="min-w-0">
+					<p class="font-medium">{m.layout_unknown_count({ count: unknownCount })}</p>
+					<p class="text-sm text-muted-foreground">{m.dashboard_banner_unknown()}</p>
 				</div>
 			{:else}
 				<span class="grid h-9 w-9 place-items-center rounded-lg bg-success/15 text-success">
