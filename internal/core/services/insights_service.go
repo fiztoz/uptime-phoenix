@@ -309,14 +309,60 @@ func (s *InsightsService) resolveGroupFilter(ctx context.Context, userID, groupI
 }
 
 func (s *InsightsService) calculateInsights(ctx context.Context, result *InsightsResult, monitors []*domain.Monitor) (*InsightsResult, error) {
-	from, to, period := result.From, result.To, result.Period
+	from, to := result.From, result.To
+	rows := make([]InsightsRow, len(monitors))
 
+	// Stored overall history answers for a monitor completely, so it is read
+	// first. The heartbeat path reads one table row per status change, which
+	// took most of a minute for 30 days of a hub with flapping monitors. Only
+	// monitors without such history need it.
+	pending := make([]int, 0, len(monitors))
+	if s.projections == nil {
+		for i := range monitors {
+			pending = append(pending, i)
+		}
+	} else {
+		started := time.Now()
+		overall, err := s.projections.ListHealthHistoryForMonitors(ctx, monitorIDsOf(monitors), from, to)
+		s.observeStage("overall", started)
+		if err != nil {
+			return nil, fmt.Errorf("insights: list overall history: %w", err)
+		}
+		for i, m := range monitors {
+			row, ok := overallRow(m, overall[m.ID], from, to)
+			if !ok {
+				pending = append(pending, i)
+				continue
+			}
+			rows[i] = row
+		}
+	}
+
+	if len(pending) > 0 {
+		rest := make([]*domain.Monitor, 0, len(pending))
+		for _, i := range pending {
+			rest = append(rest, monitors[i])
+		}
+		measured, err := s.heartbeatRows(ctx, rest, result.Period, from, to)
+		if err != nil {
+			return nil, err
+		}
+		for n, i := range pending {
+			rows[i] = measured[n]
+		}
+	}
+	result.Rows = rows
+	return result, nil
+}
+
+// heartbeatRows measures monitors by their status changes and check rollups. It
+// returns one row per monitor, in the same order.
+func (s *InsightsService) heartbeatRows(ctx context.Context, monitors []*domain.Monitor, period InsightsPeriod, from, to time.Time) ([]InsightsRow, error) {
 	monitorIDs := monitorIDsOf(monitors)
 	var transitionsByMonitor map[int64][]*domain.Heartbeat
 	var leadingByMonitor map[int64]*domain.Heartbeat
 	var latencyByMonitor map[int64][]*ports.Aggregate1h
 	var dailyLatencyByMonitor map[int64][]*ports.Aggregate1d
-	var overallByMonitor map[int64][]domain.MonitorHealthInterval
 
 	// All reads use the same UTC window and monitor allowlist. Each goroutine
 	// owns its result; Wait joins them before calculation. The first error
@@ -362,16 +408,6 @@ func (s *InsightsService) calculateInsights(ctx context.Context, result *Insight
 		}
 		return nil
 	})
-	if s.projections != nil {
-		run("overall", func(ctx context.Context) error {
-			var err error
-			overallByMonitor, err = s.projections.ListHealthHistoryForMonitors(ctx, monitorIDs, from, to)
-			if err != nil {
-				return fmt.Errorf("insights: list overall history: %w", err)
-			}
-			return nil
-		})
-	}
 	reads.Wait()
 	if err := context.Cause(readCtx); err != nil {
 		return nil, err
@@ -380,7 +416,7 @@ func (s *InsightsService) calculateInsights(ctx context.Context, result *Insight
 
 	rows := make([]InsightsRow, 0, len(monitors))
 	for _, m := range monitors {
-		row := s.computeRow(
+		rows = append(rows, s.computeRow(
 			m,
 			from,
 			to,
@@ -388,12 +424,14 @@ func (s *InsightsService) calculateInsights(ctx context.Context, result *Insight
 			leadingByMonitor[m.ID],
 			latencyByMonitor[m.ID],
 			dailyLatencyByMonitor[m.ID],
-		)
-		rows = append(rows, applyOverallProjection(row, overallByMonitor[m.ID], from, to))
+		))
 	}
+	return rows, nil
+}
 
-	result.Rows = rows
-	return result, nil
+// insightsRowOf is the row of a monitor before anything is measured.
+func insightsRowOf(m *domain.Monitor) InsightsRow {
+	return InsightsRow{MonitorID: m.ID, MonitorName: m.Name, MonitorType: m.Type, GroupID: m.GroupID}
 }
 
 func (s *InsightsService) computeRow(
@@ -430,20 +468,16 @@ func (s *InsightsService) computeRow(
 	metrics := ComputeReliability(in)
 	avg, sampleN := latencyFromRollups(hourly, daily, from, to)
 
-	return InsightsRow{
-		MonitorID:           m.ID,
-		MonitorName:         m.Name,
-		MonitorType:         m.Type,
-		GroupID:             m.GroupID,
-		AvailabilityPercent: metrics.AvailabilityPercent,
-		OutageCount:         metrics.OutageCount,
-		DowntimeSeconds:     int64(metrics.DownSeconds),
-		FlapCount:           metrics.FlapCount,
-		LatencyAvgMs:        avg,
-		LatencySampleN:      sampleN,
-		CoveragePercent:     metrics.CoveragePercent,
-		Qualification:       metrics.Qualification,
-	}
+	row := insightsRowOf(m)
+	row.AvailabilityPercent = metrics.AvailabilityPercent
+	row.OutageCount = metrics.OutageCount
+	row.DowntimeSeconds = int64(metrics.DownSeconds)
+	row.FlapCount = metrics.FlapCount
+	row.LatencyAvgMs = avg
+	row.LatencySampleN = sampleN
+	row.CoveragePercent = metrics.CoveragePercent
+	row.Qualification = metrics.Qualification
+	return row
 }
 
 // observationSecondsFromRollups estimates trustworthy observation coverage from

@@ -11,6 +11,12 @@ at the bottom.
 
 ## [Unreleased]
 
+### Fixed
+
+- Insights over 30 or 90 days no longer reads every status change of monitors whose
+  overall health history is stored. The result did not use them, and reading them took
+  most of a minute on a hub with flapping monitors.
+
 ## [0.7.3] — 2026-12-29
 
 This version makes slow pages fast on hubs with a long history and repairs upgrades of

@@ -21,16 +21,19 @@ func (s *InsightsService) SetProjectionReader(r insightsProjectionReader) {
 	s.projections = r
 }
 
-// applyOverallProjection replaces pooled heartbeat reliability with policy
-// durations. Latency is cleared: an overall ranking must not average pings
-// from different vantage points. An empty interval list leaves the row alone.
-func applyOverallProjection(row InsightsRow, intervals []domain.MonitorHealthInterval, from, to time.Time) InsightsRow {
+// overallRow ranks a monitor by policy durations. It needs nothing from the
+// heartbeat path: every measured field comes from the intervals. Latency stays
+// empty, because an overall ranking must not average pings from different
+// vantage points. It returns false when the intervals say nothing about the
+// window, and the heartbeat path has to answer.
+func overallRow(m *domain.Monitor, intervals []domain.MonitorHealthInterval, from, to time.Time) (InsightsRow, bool) {
+	row := insightsRowOf(m)
 	if len(intervals) == 0 {
-		return row
+		return row, false
 	}
 	from, to = from.UTC(), to.UTC()
 	if !from.Before(to) {
-		return row
+		return row, false
 	}
 	ordered := append([]domain.MonitorHealthInterval(nil), intervals...)
 	sort.SliceStable(ordered, func(i, j int) bool {
@@ -107,32 +110,27 @@ func applyOverallProjection(row InsightsRow, intervals []domain.MonitorHealthInt
 		havePrevious = true
 	}
 	if covered == 0 {
-		return row
+		return row, false
 	}
 	if gap := to.Sub(from) - covered; gap > 0 {
 		durations.Unknown += gap
 	}
 	coverage, err := CalculateHealthCoverage(durations)
 	if err != nil {
-		return row
+		return row, false
 	}
 	row.AvailabilityPercent = coverage.UptimePercent
 	row.DowntimeSeconds = int64(durations.Down / time.Second)
 	if coverage.CoveragePercent != nil {
 		row.CoveragePercent = *coverage.CoveragePercent
-	} else {
-		row.CoveragePercent = 0
 	}
 	row.OutageCount = outages
 	row.FlapCount = flaps
-	row.LatencyAvgMs = nil
-	row.LatencySampleN = 0
+	row.Qualification = QualificationInsufficient
 	if coverage.Known > 0 && coverage.CoveragePercent != nil && *coverage.CoveragePercent >= MinCoverageToQualify*100 {
 		row.Qualification = QualificationQualified
-	} else {
-		row.Qualification = QualificationInsufficient
 	}
-	return row
+	return row, true
 }
 
 func confirmedFlip(previous, current domain.Status) bool {

@@ -2597,8 +2597,12 @@ ON DUPLICATE KEY UPDATE
 `InsightsService` resolves visibility through `AccessService` on every request,
 then intersects the monitor allowlist, type and resolved descendant group IDs
 in the monitor repository. An empty restricted monitor or group set returns no
-rows. The transition, leading-state and hourly/daily aggregate reads run
-concurrently with a shared UTC window; a failed read cancels its siblings.
+rows. The stored overall history (`monitor_health_history`) is read first. It
+answers for a monitor completely, so only monitors without it in the window go
+on to the heartbeat path: status changes cost one table row each, which adds up
+over 30 days. There, the transition, leading-state and hourly/daily aggregate
+reads run concurrently with the same UTC window; a failed read cancels its
+siblings.
 SQLite retains its single-connection pool, so this read concurrency primarily
 benefits MariaDB.
 
@@ -2618,7 +2622,8 @@ local and bounded; Redis is not required. There are no schema changes.
 
 `ports.InsightsObserver` connects this service to the existing Prometheus adapter.
 `phoenix_insights_stage_duration_seconds{stage}` records `visibility`, `groups`,
-`monitors`, `transitions`, `leading`, `aggregates`, `calculate`, `sort` and `total`.
+`monitors`, `overall`, `transitions`, `leading`, `aggregates`, `calculate`, `sort`
+and `total`. `transitions` to `calculate` appear only for the heartbeat path.
 Read timings include connection-pool wait; `total` covers the service call, not
 HTTP serialization. `phoenix_insights_cache_total{outcome}` counts `hit`, `miss`
 and `shared`. Labels never contain user IDs, monitor IDs or request filters.
