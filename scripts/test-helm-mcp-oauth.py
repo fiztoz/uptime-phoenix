@@ -62,9 +62,14 @@ class MCPOAuthChart(unittest.TestCase):
         self.assertIsNone(env_value(api, "MCP_OAUTH_ENABLED"))
         self.assertIsNotNone(env_value(api, "MCP_OAUTH_CLIENTS"))
 
-    def test_requires_clients(self):
-        self.values["mcpOAuth"]["clients"] = []
-        self.refused("requires at least one entry")
+    def test_known_apps(self):
+        self.assertNotIn("MCP_OAUTH_KNOWN_APPS", self.manifest("deployment.yaml"))
+        self.values["mcpOAuth"]["knownApps"] = True
+        self.assertEqual(env_value(self.manifest("deployment.yaml"), "MCP_OAUTH_KNOWN_APPS"), "true")
+        self.values["mcpOAuth"] = {"enabled": True}
+        api = self.manifest("deployment.yaml")
+        self.assertEqual(env_value(api, "MCP_OAUTH_ENABLED"), "true")
+        self.assertNotIn("MCP_OAUTH_CLIENTS", api)
 
     def test_requires_https_origin(self):
         for url in ("", "http://phoenix.test", "https://phoenix.test/phoenix"):

@@ -1660,10 +1660,21 @@ external application's grant. Unattended API keys remain a separate path.
 
 `MCPOAuthPolicy` implements the initial validation rules:
 
-- Public clients are pre-registered by the operator. A client has one exact
-  callback and a trusted display name. No dynamic registration, wildcards,
-  client-supplied branding, query or fragment. This initial profile requires
-  HTTPS, except for fixed-port HTTP on literal `127.0.0.1` or `[::1]`.
+- A public client is either registered by the operator or known to Phoenix.
+  A registered client has one exact callback and a trusted display name. No
+  dynamic registration, wildcards, client-supplied branding, query or fragment.
+  Callbacks require HTTPS, except for fixed-port HTTP on `localhost`,
+  `127.0.0.1` or `[::1]`.
+- Known apps (`mcp_oauth_known_apps.go`) identify themselves with the URL of
+  their Client ID Metadata Document, which discovery then advertises as
+  supported. Phoenix ships a reviewed copy of each identity and never fetches the
+  URL: no internet access is needed, a request cannot make the hub call out, and
+  any other URL is refused. Their loopback callbacks may use any port, as RFC 8252
+  §7.3 requires; the presented port is sealed in the handoff cookie, stored with
+  the grant and matched exactly at exchange. They are allowed when no client is
+  registered, or with `MCP_OAUTH_KNOWN_APPS=true`, so upgrading never widens an
+  operator's list. To add one, copy its published name and callbacks and add its
+  command to `web/src/lib/oauth/connect.ts`.
 - The audience is the configured public origin plus `/api/mcp`, never an
   inbound Host or forwarded header. Require that exact resource at both
   authorization and exchange. The only permitted scope is `mcp:read`, even
@@ -1804,7 +1815,7 @@ grant cascades to its history. Upgrade indexes pre-existing refresh digests;
 downgrade revokes rotated grants before discarding their replay history.
 
 **Token endpoint.** `POST /oauth/token` serves
-pre-registered public clients: `authorization_code` with S256 PKCE, and
+public clients: `authorization_code` with S256 PKCE, and
 `refresh_token` rotation. It requires HTTPS on the configured host, as the
 browser routes do; otherwise it answers 403 with no body. The body must be
 `application/x-www-form-urlencoded` (an optional `charset=utf-8` only), at
@@ -1967,7 +1978,7 @@ and the row is then removed as already disconnected.
 
 **Configuration (opt-in).** OAuth for external MCP
 clients is off unless `MCP_OAUTH_ENABLED=true`. `MCP_OAUTH_CLIENTS` is the
-operator's client registry: exactly one JSON array of at most 64 objects,
+operator's client registry: empty for the known apps, or exactly one JSON array of at most 64 objects,
 each with exactly `id`, `name` and `redirect_uri`, under 64 KiB. Startup
 validates it through `MCPOAuthPolicy` whenever it is set, even while
 disabled, so a mistake shows up before anyone depends on it. It requires

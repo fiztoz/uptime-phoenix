@@ -9,8 +9,12 @@
 	 * Each connection is separate, even for the same app, and is revoked on its
 	 * own after an explicit confirmation. Nothing here retries by itself; a
 	 * repeated revoke is safe because the server then reports it already gone.
+	 *
+	 * Where the server accepts the apps Phoenix knows, "Connect an app" shows the
+	 * command for each. After a copy, the list refreshes for up to ten minutes,
+	 * and only while the page is visible, so the new connection appears by itself.
 	 */
-	import { onMount } from 'svelte';
+	import { onMount, untrack } from 'svelte';
 	import { toast } from 'svelte-sonner';
 	import { SvelteSet } from 'svelte/reactivity';
 	import { Plug, TriangleAlert } from '@lucide/svelte';
@@ -18,6 +22,8 @@
 	import { auth } from '#lib/stores/auth.svelte.js';
 	import { confirmAction } from '#lib/stores/confirm.svelte.js';
 	import EmptyState from '#lib/components/EmptyState.svelte';
+	import ConnectApp from '#lib/components/settings/ConnectApp.svelte';
+	import { mcpAddress, type ConnectGuide } from '#lib/oauth/connect.js';
 	import * as m from '#lib/paraglide/messages.js';
 	import {
 		listApplications,
@@ -33,6 +39,13 @@
 	let more = $state<'idle' | 'loading' | 'error'>('idle');
 	let retrying = $state(false);
 	const revoking = new SvelteSet<string>();
+	let address = $state<string | null>(null);
+	let connecting = $state(false);
+	let waiting = $state<ConnectGuide | null>(null);
+	let connected = $state<string | null>(null);
+
+	const LOOK_EVERY_MS = 3_000;
+	const LOOK_FOR_MS = 10 * 60_000;
 
 	const sectionIcon = 'h-5 w-5 text-muted-foreground';
 	const when = (iso: string) =>
@@ -115,6 +128,49 @@
 		}
 	}
 
+	$effect(() => {
+		const guide = waiting;
+		if (!guide) return;
+		connected = null;
+		const before = new Set(untrack(() => apps).map((app) => app.grantId));
+		const stopAt = Date.now() + LOOK_FOR_MS;
+		let stopped = false;
+		let timer: ReturnType<typeof setTimeout>;
+		const look = async () => {
+			const token = api.getAuthHeader();
+			if (token && !document.hidden) {
+				const result = await listApplications(token);
+				if (stopped) return;
+				if (
+					result.kind === 'ok' &&
+					result.page.applications.some(
+						(app) => app.clientId === guide.clientId && !before.has(app.grantId)
+					)
+				) {
+					apps = result.page.applications;
+					next = result.page.nextBeforeId;
+					more = 'idle';
+					connected = guide.clientId;
+					waiting = null;
+					return;
+				}
+			}
+			if (Date.now() < stopAt) timer = setTimeout(look, LOOK_EVERY_MS);
+			else waiting = null;
+		};
+		timer = setTimeout(look, LOOK_EVERY_MS);
+		return () => {
+			stopped = true;
+			clearTimeout(timer);
+		};
+	});
+
+	function toggleConnect() {
+		connecting = !connecting;
+		waiting = null;
+		connected = null;
+	}
+
 	async function retry() {
 		retrying = true;
 		await load();
@@ -123,6 +179,7 @@
 
 	onMount(() => {
 		void load();
+		void mcpAddress().then((found) => (address = found));
 	});
 
 	const buttonBase =
@@ -140,13 +197,30 @@
 			<span class="grid h-9 w-9 shrink-0 place-items-center rounded-lg bg-elevated"
 				><Plug class={sectionIcon} aria-hidden="true" /></span
 			>
-			<div class="min-w-0">
+			<div class="min-w-0 flex-1">
 				<h2 id="connected-apps-heading" class="text-sm font-semibold tracking-tight">
 					{m.connected_apps_title()}
 				</h2>
 				<p class="text-xs text-muted-foreground">{m.connected_apps_help()}</p>
 			</div>
+			{#if address && phase === 'ready'}
+				<button
+					type="button"
+					onclick={toggleConnect}
+					aria-expanded={connecting}
+					class="{buttonBase} shrink-0 {connecting
+						? 'border-border hover:bg-accent hover:text-accent-foreground'
+						: 'border-primary bg-primary text-primary-foreground hover:bg-primary/90'}"
+					data-testid="connect-app-toggle"
+				>
+					{connecting ? m.connect_app_close() : m.connect_app_open()}
+				</button>
+			{/if}
 		</div>
+
+		{#if address && phase === 'ready' && connecting}
+			<ConnectApp url={address} bind:waiting {connected} />
+		{/if}
 
 		{#if phase === 'refused'}
 			<p class="mt-4 rounded-lg border border-danger/25 bg-danger/10 p-3 text-sm text-danger" role="alert">
@@ -199,7 +273,8 @@
 								<p class="mt-1 text-xs text-muted-foreground">{m.connected_apps_unavailable_help()}</p>
 							{/if}
 							<dl class="mt-1 flex flex-wrap gap-x-4 gap-y-1 text-xs text-muted-foreground">
-								{#if app.clientName !== null}
+								<!-- An app Phoenix knows has a long web address as its ID; its name is enough. -->
+								{#if app.clientName !== null && !app.clientId.startsWith('https://')}
 									<div class="flex min-w-0 gap-1">
 										<dt>{m.connected_apps_client_id()}</dt>
 										<dd class="font-mono break-all text-foreground/80">{app.clientId}</dd>

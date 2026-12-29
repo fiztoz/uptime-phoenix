@@ -618,6 +618,11 @@ The parser and origin tests pin the accepted shapes: unknown fields, null
 entries, trailing data, size and count are rejected, and host case and a
 default port are normalized.
 
+The apps Phoenix knows are covered by `TestMCPOAuthKnownApp*`
+(`internal/core/services`): the exact callbacks each one uses, lookalikes that
+must be refused, and a whole sign-in on a port chosen by the app. Before a
+release that changes them, connect the real tools: they can change what they send.
+
 `TestNewMCPOAuthRuntime` builds the runtime as `run.go` does and mounts it
 in the production router. Discovery and an authorization redirect must work
 through the trusted proxy, and the same HTTPS claim from another peer must
@@ -665,8 +670,8 @@ On **each** engine require:
 
 The MariaDB gate requires all six. The Helm test renders `mcpOAuth` and
 requires `MCP_OAUTH_ENABLED` only in the pods that serve the API. Render
-must fail without clients, an https `config.publicUrl` or
-`TRUSTED_PROXY_CIDRS`, or with an unknown client field.
+must fail without an https `config.publicUrl` or `TRUSTED_PROXY_CIDRS`, or with
+an unknown client field. Without clients, the known apps are allowed.
 
 ### MCP OAuth token endpoint
 

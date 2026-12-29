@@ -47,10 +47,13 @@ type mcpOAuthClientConfig struct {
 	RedirectURI string `json:"redirect_uri"`
 }
 
-// parseMCPOAuthClients reads MCP_OAUTH_CLIENTS: exactly one JSON array of
-// pre-registered public clients, each {"id","name","redirect_uri"}. The
+// parseMCPOAuthClients reads MCP_OAUTH_CLIENTS: nothing, or exactly one JSON array
+// of pre-registered public clients, each {"id","name","redirect_uri"}. The
 // policy validates every value; this only rejects a malformed document.
 func parseMCPOAuthClients(raw string) ([]services.MCPOAuthClient, error) {
+	if strings.TrimSpace(raw) == "" {
+		return nil, nil
+	}
 	if len(raw) > maxMCPOAuthClientsBytes {
 		return nil, fmt.Errorf("MCP_OAUTH_CLIENTS: larger than %d bytes", maxMCPOAuthClientsBytes)
 	}
@@ -63,8 +66,8 @@ func parseMCPOAuthClients(raw string) ([]services.MCPOAuthClient, error) {
 	if _, err := dec.Token(); !errors.Is(err, io.EOF) {
 		return nil, errors.New("MCP_OAUTH_CLIENTS: unexpected data after the JSON array")
 	}
-	if len(entries) == 0 || len(entries) > maxMCPOAuthClients {
-		return nil, fmt.Errorf("MCP_OAUTH_CLIENTS: must list between 1 and %d clients", maxMCPOAuthClients)
+	if entries == nil || len(entries) > maxMCPOAuthClients {
+		return nil, fmt.Errorf("MCP_OAUTH_CLIENTS: must be an array of at most %d clients", maxMCPOAuthClients)
 	}
 	clients := make([]services.MCPOAuthClient, 0, len(entries))
 	for i, e := range entries {
@@ -99,7 +102,7 @@ func mcpOAuthOrigin(publicURL string) (string, error) {
 
 // mcpOAuthPolicy builds the one policy every OAuth component shares, from
 // PUBLIC_URL and MCP_OAUTH_CLIENTS validated as a unit.
-func mcpOAuthPolicy(publicURL, clientsRaw string) (*services.MCPOAuthPolicy, error) {
+func mcpOAuthPolicy(publicURL, clientsRaw string, knownApps bool) (*services.MCPOAuthPolicy, error) {
 	origin, err := mcpOAuthOrigin(publicURL)
 	if err != nil {
 		return nil, err
@@ -112,6 +115,9 @@ func mcpOAuthPolicy(publicURL, clientsRaw string) (*services.MCPOAuthPolicy, err
 	if err != nil {
 		return nil, fmt.Errorf("MCP_OAUTH_CLIENTS: %w", err)
 	}
+	if knownApps {
+		policy = policy.WithKnownApps()
+	}
 	return policy, nil
 }
 
@@ -121,7 +127,7 @@ func validateMCPOAuthConfig(cfg Config) error {
 	if !cfg.MCPOAuthEnabled && strings.TrimSpace(cfg.MCPOAuthClients) == "" {
 		return nil
 	}
-	if _, err := mcpOAuthPolicy(cfg.PublicURL, cfg.MCPOAuthClients); err != nil {
+	if _, err := mcpOAuthPolicy(cfg.PublicURL, cfg.MCPOAuthClients, cfg.MCPOAuthKnownApps); err != nil {
 		return err
 	}
 	if cfg.MCPOAuthEnabled {
@@ -140,7 +146,7 @@ func validateMCPOAuthConfig(cfg Config) error {
 // check /api/mcp uses and the routes that issue its tokens, from one policy
 // and one store. The browser handoff key is JWT_SECRET, domain-separated.
 func newMCPOAuthRuntime(cfg Config, db *bun.DB, trusted []netip.Prefix) (*services.MCPOAuthAccess, *httppkg.MCPOAuthRoutes, error) {
-	policy, err := mcpOAuthPolicy(cfg.PublicURL, cfg.MCPOAuthClients)
+	policy, err := mcpOAuthPolicy(cfg.PublicURL, cfg.MCPOAuthClients, cfg.MCPOAuthKnownApps)
 	if err != nil {
 		return nil, nil, err
 	}

@@ -45,14 +45,17 @@ gateway access also needs an appropriate `ext:` scope on an API key.
 
 ## Connect an MCP app with sign-in (OAuth)
 
-If your administrator has turned on OAuth and registered your MCP app, you
-can connect it without an API key:
+If your administrator has turned on OAuth, you can connect an MCP app without
+an API key:
 
-1. Add `https://phoenix.example.com/api/mcp` to the app. It opens Phoenix in
-   your browser.
-2. Sign in if Phoenix asks you to.
+1. Open **Settings → Connected apps** and choose **Connect an app**.
+2. Pick your app, copy the command and run it in a terminal. Your browser opens
+   Phoenix. Sign in if it asks you to.
 3. Check the request: your account, the app's name and ID, where it sends
    you back, the resource and the time left. Choose **Allow** or **Deny**.
+
+Phoenix knows Claude Code, Codex, Pi, Hermes and Antigravity, so there is no app
+ID, port or key to enter. The settings page shows when the app is connected.
 
 The app then reads Phoenix as you, read-only (`mcp:read`), with whatever
 monitors you can see at the time of each call. It gets the monitor, health,
@@ -62,9 +65,10 @@ administrator. Its access tokens last ten minutes and the connection at
 most 30 days. To cut it off, open **Settings → Connected apps** and choose
 **Disconnect**; the app's next call is refused.
 
-The app must support a pre-registered client ID and a fixed callback
-address. Phoenix has no dynamic client registration, so an app that relies
-on it cannot connect this way; use an API key instead.
+Any other app needs an operator to register it below, and must support a
+pre-registered client ID and a fixed callback address. Phoenix has no dynamic
+client registration, so an app that relies on it cannot connect this way; use an
+API key instead.
 
 ### Turn on OAuth (operators)
 
@@ -73,9 +77,17 @@ OAuth is off by default. To turn it on, set:
 | Setting | Value |
 | --- | --- |
 | `MCP_OAUTH_ENABLED` | `true` |
-| `MCP_OAUTH_CLIENTS` | A JSON array of up to 64 apps, each with exactly `id`, `name` and `redirect_uri` |
 | `PUBLIC_URL` | Phoenix's `https` origin with no path. It is the issuer, the MCP audience and the only host the OAuth routes answer on. |
 | `TRUSTED_PROXY_CIDRS` | The HTTPS proxy in front of Phoenix, which must send `X-Forwarded-Proto: https`. Phoenix does not terminate TLS, so it refuses to start OAuth without one. |
+
+That allows the apps Phoenix knows and no others. Phoenix never contacts their
+makers: it carries a copy of the identity each one publishes. To allow other apps,
+register them:
+
+| Setting | Value |
+| --- | --- |
+| `MCP_OAUTH_CLIENTS` | A JSON array of up to 64 apps, each with exactly `id`, `name` and `redirect_uri`. With any app listed, only listed apps may connect. |
+| `MCP_OAUTH_KNOWN_APPS` | `true` also allows the apps Phoenix knows next to that list |
 
 ```sh
 MCP_OAUTH_CLIENTS='[{"id":"desktop-assistant","name":"Desktop Assistant","redirect_uri":"http://127.0.0.1:33418/callback"}]'
@@ -89,75 +101,19 @@ two different callbacks. The
 Startup checks the whole configuration and refuses a mistake with a message
 naming it.
 
-With Helm, set `mcpOAuth.enabled` and `mcpOAuth.clients` (`id`, `name`,
-`redirectUri`), plus `config.publicUrl` and `TRUSTED_PROXY_CIDRS` in
-`config.env`. The chart checks the same prerequisites when it renders.
+With Helm, set `mcpOAuth.enabled`, plus `config.publicUrl` and
+`TRUSTED_PROXY_CIDRS` in `config.env`. The chart checks the same prerequisites
+when it renders.
 
 ```yaml
 mcpOAuth:
   enabled: true
-  clients:
-    - id: desktop-assistant
-      name: Desktop Assistant
-      redirectUri: http://127.0.0.1:33418/callback
-```
-
-#### Claude Code
-
-Claude Code calls back on `http://localhost:PORT/callback`. Register it with a
-port that is free on your users' computers:
-
-```yaml
-    - id: claude-code
-      name: Claude Code
-      redirectUri: http://localhost:33418/callback
-```
-
-Each user then adds Phoenix once and signs in:
-
-```sh
-claude mcp add --scope user --transport http --client-id claude-code \
-  --callback-port 33418 phoenix https://phoenix.example.com/api/mcp
-claude mcp login phoenix
-```
-
-#### Codex and Pi
-
-Both call back on `127.0.0.1`. Give each app its own entry and port:
-
-```yaml
-    - id: codex
-      name: Codex
-      redirectUri: http://127.0.0.1:33419/callback
-    - id: pi
-      name: Pi
-      redirectUri: http://127.0.0.1:33420/callback
-```
-
-For Codex, add this to `~/.codex/config.toml`, then run `codex mcp login phoenix`.
-Keep the port in `callback_url`: without it Codex picks a random one, which Phoenix
-refuses.
-
-```toml
-[mcp_servers.phoenix]
-url = "https://phoenix.example.com/api/mcp"
-
-[mcp_servers.phoenix.oauth]
-client_id = "codex"
-callback_url = "http://127.0.0.1:33419/callback"
-```
-
-For Pi, add this to `~/.pi/agent/mcp.json`, then run `pi mcp login phoenix`:
-
-```json
-{
-  "mcpServers": {
-    "phoenix": {
-      "url": "https://phoenix.example.com/api/mcp",
-      "oauth": { "clientId": "pi", "callbackPort": 33420 }
-    }
-  }
-}
+  # Only for apps Phoenix doesn't know:
+  # knownApps: true
+  # clients:
+  #   - id: desktop-assistant
+  #     name: Desktop Assistant
+  #     redirectUri: http://127.0.0.1:33418/callback
 ```
 
 Each client IP may start 30 authorizations and make 30 token requests a
@@ -169,7 +125,8 @@ To stop all OAuth access, set `MCP_OAUTH_ENABLED=false`. The OAuth routes
 then answer 404 and `/api/mcp` stops accepting the tokens. Connections stay
 stored and work again if you turn OAuth back on before they expire.
 Removing an app from `MCP_OAUTH_CLIENTS` ends its connections, because every
-token is checked against the current registration.
+token is checked against the current registration. So does listing other apps
+without `MCP_OAUTH_KNOWN_APPS=true`, for the apps Phoenix knows.
 
 ## Read health changes
 

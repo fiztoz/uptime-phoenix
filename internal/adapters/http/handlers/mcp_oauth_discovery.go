@@ -44,13 +44,14 @@ type mcpAuthorizationServerView struct {
 	CodeChallengeMethodsSupported              []string `json:"code_challenge_methods_supported"`
 	ScopesSupported                            []string `json:"scopes_supported"`
 	AuthorizationResponseIssParameterSupported bool     `json:"authorization_response_iss_parameter_supported"`
+	ClientIDMetadataDocumentSupported          bool     `json:"client_id_metadata_document_supported,omitempty"`
 }
 
 // MCPOAuthDiscoveryHandlers publishes RFC 9728 protected-resource metadata
 // and RFC 8414 authorization-server metadata for external MCP clients. Every
 // value comes from the configured policy, never from a request's Host or
 // forwarding headers, and it advertises only what is implemented: public
-// pre-registered clients, the code flow with S256 PKCE, refresh rotation and
+// clients, registered or known to Phoenix, the code flow with S256 PKCE, refresh rotation and
 // the one read scope. No registration, revocation or OpenID endpoints.
 // NewRouter mounts both documents only with the rest of the OAuth runtime
 // (MCP_OAUTH_ENABLED): advertising a server that cannot complete a flow would
@@ -83,6 +84,8 @@ func NewMCPOAuthDiscoveryHandlers(policy *services.MCPOAuthPolicy) *MCPOAuthDisc
 			ScopesSupported:                   scopes,
 			// The consent callback always carries iss (RFC 9207).
 			AuthorizationResponseIssParameterSupported: true,
+			// Tells the apps Phoenix knows to identify themselves.
+			ClientIDMetadataDocumentSupported: policy.KnownApps(),
 		},
 	}
 }

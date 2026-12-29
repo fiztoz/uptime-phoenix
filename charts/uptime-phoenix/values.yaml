@@ -552,8 +552,10 @@ config:
   env: []
 
 # ── OAuth for external MCP clients (opt-in) ───────────────────────────────────
-# Lets a pre-registered MCP app (for example a desktop assistant) connect to
-# /api/mcp after the user signs in and approves it, instead of with an API key.
+# Lets an MCP app connect to /api/mcp after the user signs in and approves it,
+# instead of with an API key. Phoenix knows Claude Code, Codex, Pi, Hermes and
+# Antigravity, so `enabled: true` is enough for them. Users connect them under
+# Settings → Connected apps.
 # Access is read-only (mcp:read), uses the user's own monitor visibility, and
 # each user can disconnect it under Settings → Connected apps.
 # Enabling requires config.publicUrl to be an https origin and config.env to set
@@ -561,9 +563,12 @@ config:
 # Rendered only into the pods that serve the API. See docs/guides/mcp.md.
 mcpOAuth:
   enabled: false
+  # Listing other apps below allows only those. Set this to true to allow the
+  # apps Phoenix knows as well.
+  knownApps: false
   # Pre-registered public clients, each with exactly id, name and redirectUri:
   # one exact callback, https or http on localhost / 127.0.0.1 / [::1] with a
-  # fixed port. Claude Code uses http://localhost:PORT/callback.
+  # fixed port.
   #   - id: desktop-assistant
   #     name: Desktop Assistant
   #     redirectUri: http://127.0.0.1:33418/callback

@@ -59,5 +59,5 @@ func (s *MCPOAuthBrowser) Decide(ctx context.Context, cookie string, userID int6
 	}
 	// Policy forbids any existing query or fragment. Preserve the exact
 	// registered callback; encode the opaque client state as one parameter.
-	return s.policy.clients[req.ClientID].RedirectURI + "?" + response.Encode(), nil
+	return s.binding(req).RedirectURI + "?" + response.Encode(), nil
 }

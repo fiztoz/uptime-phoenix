@@ -34,20 +34,25 @@ const MCPOAuthScope = "mcp:read"
 
 // MCPOAuthPolicy snapshots the trusted registrations and the one MCP audience.
 type MCPOAuthPolicy struct {
-	resource string
-	clients  map[string]MCPOAuthClient
+	resource  string
+	clients   map[string]MCPOAuthClient
+	knownApps bool
 }
 
 // NewMCPOAuthPolicy builds a read-only policy from a trusted public origin.
-// Request Host and forwarding headers must never supply this origin.
+// Request Host and forwarding headers must never supply this origin. Without any
+// registration it accepts the apps Phoenix knows; next to registrations, they need
+// WithKnownApps.
 func NewMCPOAuthPolicy(publicOrigin string, clients []MCPOAuthClient) (*MCPOAuthPolicy, error) {
 	origin, ok := mcpOAuthURL(publicOrigin)
-	if !ok || (origin.Path != "" && origin.Path != "/") || len(clients) == 0 {
-		return nil, errors.New("MCP OAuth requires a public origin and registered clients")
+	if !ok || (origin.Path != "" && origin.Path != "/") {
+		return nil, errors.New("MCP OAuth requires a public origin")
 	}
 	p := &MCPOAuthPolicy{
 		resource: strings.TrimSuffix(publicOrigin, "/") + "/api/mcp",
 		clients:  make(map[string]MCPOAuthClient, len(clients)),
+
+		knownApps: len(clients) == 0,
 	}
 	for i, client := range clients {
 		_, duplicate := p.clients[client.ID]
@@ -62,6 +67,28 @@ func NewMCPOAuthPolicy(publicOrigin string, clients []MCPOAuthClient) (*MCPOAuth
 	return p, nil
 }
 
+// WithKnownApps also accepts the apps Phoenix knows, next to the registered ones.
+func (p *MCPOAuthPolicy) WithKnownApps() *MCPOAuthPolicy {
+	q := *p
+	q.knownApps = true
+	return &q
+}
+
+// KnownApps reports whether apps may identify themselves with a metadata document.
+func (p *MCPOAuthPolicy) KnownApps() bool { return p.knownApps }
+
+// client resolves the app and callback a request names, or nothing. The IDs of known
+// apps are URLs, which a registration cannot use, so the two never overlap.
+func (p *MCPOAuthPolicy) client(id, callback string) (MCPOAuthClient, bool) {
+	if c, ok := p.clients[id]; ok && callback == c.RedirectURI {
+		return c, true
+	}
+	if app, ok := mcpKnownApps[id]; ok && p.knownApps && app.allows(callback) {
+		return MCPOAuthClient{ID: id, Name: app.name, RedirectURI: callback}, true
+	}
+	return MCPOAuthClient{}, false
+}
+
 func (p *MCPOAuthPolicy) origin() string {
 	return strings.TrimSuffix(p.resource, "/api/mcp")
 }
@@ -72,7 +99,11 @@ func (p *MCPOAuthPolicy) Origin() string { return p.origin() }
 // Resource returns the one MCP audience every grant is bound to.
 func (p *MCPOAuthPolicy) Resource() string { return p.resource }
 
-var mcpClientID = regexp.MustCompile(`^[A-Za-z0-9._~-]{1,128}$`)
+var (
+	mcpClientID = regexp.MustCompile(`^[A-Za-z0-9._~-]{1,128}$`)
+	// A stored grant may name a known app, whose ID is a URL.
+	mcpStoredClientID = regexp.MustCompile(`^[!-~]{1,128}$`)
+)
 
 // Registration accepts only simple absolute HTTPS URLs, or fixed-port HTTP
 // callbacks on this computer. Claude Code can only call back on localhost, so that
@@ -107,13 +138,13 @@ func (p *MCPOAuthPolicy) ValidateAuthorization(b MCPOAuthBinding, responseType, 
 	if responseType != "code" || challengeMethod != "S256" || !p.validBinding(b) {
 		return MCPOAuthClient{}, ErrMCPOAuthRequest
 	}
-	return p.clients[b.ClientID], nil
+	client, _ := p.client(b.ClientID, b.RedirectURI)
+	return client, nil
 }
 
 func (p *MCPOAuthPolicy) validBinding(b MCPOAuthBinding) bool {
-	client, ok := p.clients[b.ClientID]
-	return ok && b.Scope == MCPOAuthScope && b.Resource == p.resource &&
-		b.RedirectURI == client.RedirectURI && canonicalBase64URL32(b.CodeChallenge)
+	_, ok := p.client(b.ClientID, b.RedirectURI)
+	return ok && b.Scope == MCPOAuthScope && b.Resource == p.resource && canonicalBase64URL32(b.CodeChallenge)
 }
 
 // Both S256 challenges and the random portion of our codes encode 32 bytes.

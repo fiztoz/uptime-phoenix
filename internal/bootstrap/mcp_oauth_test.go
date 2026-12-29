@@ -33,9 +33,8 @@ func TestParseMCPOAuthClients(t *testing.T) {
 	}
 	many := "[" + strings.TrimSuffix(strings.Repeat(`{"id":"a","name":"a","redirect_uri":"https://a.example/cb"},`, maxMCPOAuthClients+1), ",") + "]"
 	for name, raw := range map[string]string{
-		"empty":         "",
 		"object":        `{"id":"desktop"}`,
-		"empty-array":   `[]`,
+		"null":          `null`,
 		"null-entry":    `[null]`,
 		"unknown-field": `[{"id":"d","name":"D","redirect_uri":"https://d.example/cb","secret":"s"}]`,
 		"trailing-data": mcpTestClients + `[]`,
@@ -46,6 +45,21 @@ func TestParseMCPOAuthClients(t *testing.T) {
 	} {
 		if _, err := parseMCPOAuthClients(raw); err == nil {
 			t.Errorf("%s: accepted", name)
+		}
+	}
+}
+
+// Without a list, or next to one when asked, the apps Phoenix knows may connect.
+func TestMCPOAuthKnownAppsConfig(t *testing.T) {
+	t.Parallel()
+	for _, c := range []struct {
+		clients   string
+		knownApps bool
+		want      bool
+	}{{"", false, true}, {" ", false, true}, {"[]", false, true}, {mcpTestClients, false, false}, {mcpTestClients, true, true}} {
+		policy, err := mcpOAuthPolicy("https://phoenix.example", c.clients, c.knownApps)
+		if err != nil || policy.KnownApps() != c.want {
+			t.Errorf("%q with known apps %v: %v", c.clients, c.knownApps, err)
 		}
 	}
 }
@@ -79,7 +93,7 @@ func TestMCPOAuthOrigin(t *testing.T) {
 
 func TestMCPOAuthPolicyConfig(t *testing.T) {
 	t.Parallel()
-	if _, err := mcpOAuthPolicy("https://phoenix.example", mcpTestClients); err != nil {
+	if _, err := mcpOAuthPolicy("https://phoenix.example", mcpTestClients, false); err != nil {
 		t.Fatalf("valid configuration: %v", err)
 	}
 	for name, raw := range map[string]string{
@@ -90,7 +104,7 @@ func TestMCPOAuthPolicyConfig(t *testing.T) {
 		"callback-query":   `[{"id":"d","name":"D","redirect_uri":"https://d.example/cb?x=1"}]`,
 		"callback-missing": `[{"id":"d","name":"D"}]`,
 	} {
-		if _, err := mcpOAuthPolicy("https://phoenix.example", raw); err == nil {
+		if _, err := mcpOAuthPolicy("https://phoenix.example", raw, false); err == nil {
 			t.Errorf("%s: accepted", name)
 		}
 	}
@@ -122,11 +136,11 @@ func TestLoadConfigMCPOAuth(t *testing.T) {
 		t.Fatalf("prepared registry: %v", err)
 	}
 	for name, args := range map[string][3]string{
-		"registry-without-https":  {"false", mcpTestClients, "http://phoenix.example"},
-		"registry-without-url":    {"false", mcpTestClients, ""},
-		"malformed-registry":      {"false", `[{"id":"desktop"}`, "https://phoenix.example"},
-		"enabled-without-clients": {"true", "", "https://phoenix.example"},
-		"enabled-not-boolean":     {"maybe", mcpTestClients, "https://phoenix.example"},
+		"registry-without-https": {"false", mcpTestClients, "http://phoenix.example"},
+		"registry-without-url":   {"false", mcpTestClients, ""},
+		"malformed-registry":     {"false", `[{"id":"desktop"}`, "https://phoenix.example"},
+		"enabled-without-https":  {"true", "", "http://phoenix.example"},
+		"enabled-not-boolean":    {"maybe", mcpTestClients, "https://phoenix.example"},
 	} {
 		if err := load(args[0], args[1], args[2]); err == nil || errors.Is(err, errMCPOAuthNeedsProxy) {
 			t.Errorf("%s: want a configuration error, got %v", name, err)
@@ -135,6 +149,9 @@ func TestLoadConfigMCPOAuth(t *testing.T) {
 	// A complete, valid configuration switches it on.
 	if err := load("true", mcpTestClients, "https://phoenix.example"); err != nil {
 		t.Fatalf("enabled: %v", err)
+	}
+	if err := load("true", "", "https://phoenix.example"); err != nil {
+		t.Fatalf("enabled for the known apps: %v", err)
 	}
 	// Phoenix sees HTTPS only through a trusted proxy, so enabling it without
 	// one is refused; a prepared registry does not need one yet.

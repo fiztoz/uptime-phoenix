@@ -43,7 +43,7 @@ func (s *MCPOAuthAccess) ListOwned(ctx context.Context, userID, beforeID int64) 
 	page := MCPOAuthApplicationPage{Applications: make([]MCPOAuthApplication, 0, len(grants))}
 	previous := beforeID
 	for _, g := range grants {
-		if g.UserID != userID || g.ID <= 0 || (previous != 0 && g.ID >= previous) || !mcpClientID.MatchString(g.Binding.ClientID) {
+		if g.UserID != userID || g.ID <= 0 || (previous != 0 && g.ID >= previous) || !mcpStoredClientID.MatchString(g.Binding.ClientID) {
 			return empty, errors.New("invalid MCP application page")
 		}
 		if len(page.Applications) == mcpApplicationsPageSize {
@@ -58,7 +58,8 @@ func (s *MCPOAuthAccess) ListOwned(ctx context.Context, userID, beforeID int64) 
 			app.LastUsedAt = time.Unix(g.LastUsedAt, 0).UTC()
 		}
 		if s.policy.validBinding(g.Binding) {
-			app.ClientName = s.policy.clients[g.Binding.ClientID].Name
+			client, _ := s.policy.client(g.Binding.ClientID, g.Binding.RedirectURI)
+			app.ClientName = client.Name
 			app.EffectiveScope = g.Binding.Scope
 		}
 		page.Applications = append(page.Applications, app)

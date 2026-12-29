@@ -8,8 +8,8 @@ config.env. Mirrors the startup checks so a mistake fails at render time.
 {{- $clients := $oauth.clients | default list -}}
 {{- if or $oauth.enabled $clients -}}
 {{- range .Values.config.env | default list -}}
-{{- if has .name (list "MCP_OAUTH_ENABLED" "MCP_OAUTH_CLIENTS") -}}
-{{- fail (printf "remove %s from config.env: mcpOAuth.enabled and mcpOAuth.clients set it" .name) -}}
+{{- if has .name (list "MCP_OAUTH_ENABLED" "MCP_OAUTH_CLIENTS" "MCP_OAUTH_KNOWN_APPS") -}}
+{{- fail (printf "remove %s from config.env: mcpOAuth sets it" .name) -}}
 {{- end -}}
 {{- end -}}
 {{- $entries := list -}}
@@ -28,9 +28,6 @@ config.env. Mirrors the startup checks so a mistake fails at render time.
 {{- $entries = append $entries (dict "id" (toString $c.id) "name" (toString $c.name) "redirect_uri" (toString $c.redirectUri)) -}}
 {{- end -}}
 {{- if $oauth.enabled -}}
-{{- if not $entries -}}
-{{- fail "mcpOAuth.enabled requires at least one entry in mcpOAuth.clients" -}}
-{{- end -}}
 {{- $origin := .Values.config.publicUrl | default "" | trimSuffix "/" -}}
 {{- if not (regexMatch `^https://([A-Za-z0-9.-]+|\[[0-9a-fA-F:]+\])(:[0-9]+)?$` $origin) -}}
 {{- fail "mcpOAuth.enabled requires config.publicUrl to be an https origin with no path" -}}
@@ -44,8 +41,14 @@ config.env. Mirrors the startup checks so a mistake fails at render time.
 {{- end }}
 - name: MCP_OAUTH_ENABLED
   value: "true"
+{{- if $oauth.knownApps }}
+- name: MCP_OAUTH_KNOWN_APPS
+  value: "true"
 {{- end }}
+{{- end }}
+{{- if $entries }}
 - name: MCP_OAUTH_CLIENTS
   value: {{ toJson $entries | quote }}
+{{- end }}
 {{- end -}}
 {{- end -}}

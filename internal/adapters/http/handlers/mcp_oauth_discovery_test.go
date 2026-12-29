@@ -92,6 +92,12 @@ func TestMCPOAuthDiscoveryHTTP(t *testing.T) {
 		"authorization_response_iss_parameter_supported": true
 	}`)
 
+	// Apps identify themselves only where Phoenix accepts the ones it knows.
+	e.GET("/known", handlers.NewMCPOAuthDiscoveryHandlers(policy.WithKnownApps()).AuthorizationServer)
+	if known := get(t, "/known"); known["client_id_metadata_document_supported"] != true {
+		t.Fatalf("known apps are not advertised: %v", known)
+	}
+
 	// What is advertised is what the mounted endpoints actually do.
 	authorize := func(method, scope string) int {
 		t.Helper()

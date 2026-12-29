@@ -46,7 +46,7 @@ func TestMCPOAuthRegistration(t *testing.T) {
 			t.Fatal("accepted invalid registration")
 		}
 	}
-	reject(origin)
+	reject("")
 	reject(origin, client, client)
 	reject(origin, MCPOAuthClient{ID: "bad id", Name: client.Name, RedirectURI: client.RedirectURI})
 	reject(origin, MCPOAuthClient{ID: client.ID, Name: "bad\nname", RedirectURI: client.RedirectURI})

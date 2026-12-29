@@ -188,3 +188,54 @@ test("an unclear disconnect keeps the row and is never resent automatically", as
     page.getByText("No apps are connected to your account."),
   ).toBeVisible();
 });
+
+test("connecting an app shows its command and then the new connection", async ({
+  page,
+}) => {
+  await loginViaUI(page);
+  const address = "https://phoenix.example/api/mcp";
+  const claude = "https://claude.ai/oauth/claude-code-client-metadata";
+  await page.route("**/.well-known/oauth-authorization-server", (route) =>
+    route.fulfill({
+      json: {
+        issuer: "https://phoenix.example",
+        client_id_metadata_document_supported: true,
+      },
+    }),
+  );
+  let applications = [app(7)];
+  await page.route(`${LIST}*`, (route) =>
+    route.fulfill({ json: { applications } }),
+  );
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.goto(`${BASE_URL}/settings#connected-apps`);
+  await page.getByTestId("connect-app-toggle").click();
+
+  // Every command fits the card, with its Copy button, on a phone.
+  const panel = page.getByTestId("connect-app");
+  const command = page.getByTestId("connect-app-command");
+  const copy = panel.getByRole("button");
+  for (const name of ["Codex", "Pi", "Hermes", "Antigravity", "Claude Code"]) {
+    await panel.getByText(name, { exact: true }).click();
+    await expect(command).toContainText(address);
+    const card = (await panel.boundingBox())!;
+    for (const part of [command, copy]) {
+      const box = (await part.boundingBox())!;
+      expect(box.x).toBeGreaterThanOrEqual(card.x);
+      expect(box.x + box.width).toBeLessThanOrEqual(card.x + card.width);
+    }
+  }
+
+  // A connection that was already there is not mistaken for the new one.
+  await copy.click();
+  await expect(page.getByTestId("connect-app-waiting")).toBeVisible();
+  applications = [
+    app(8, { client_id: claude, client_name: "Claude Code" }),
+    app(7),
+  ];
+  await expect(page.getByTestId("connect-app-done")).toHaveText(
+    "Claude Code is connected",
+  );
+  await expect(row(page, 8)).toBeVisible();
+  await expect(row(page, 7)).toBeVisible();
+});

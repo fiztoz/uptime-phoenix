@@ -67,6 +67,15 @@ func TestMCPOAuthApplications(t *testing.T) {
 			t.Fatal("stale binding inherited current registration")
 		}
 	}
+	known := grant(5)
+	known.Binding.ClientID, known.Binding.RedirectURI = claudeCodeApp, "http://localhost:55783/callback"
+	store.owned = []domain.MCPOAuthIssuedGrant{known}
+	for policy, name := range map[*MCPOAuthPolicy]string{p.WithKnownApps(): "Claude Code", p: ""} {
+		page, err = NewMCPOAuthAccess(policy, store).ListOwned(ctx, 7, 0)
+		if err != nil || len(page.Applications) != 1 || page.Applications[0].ClientName != name || page.Applications[0].ClientID != claudeCodeApp {
+			t.Fatalf("known app: want name %q, got %+v, %v", name, page, err)
+		}
+	}
 	foreign := grant(2)
 	foreign.UserID = 9
 	for _, bad := range []domain.MCPOAuthIssuedGrant{foreign, grant(0), grant(3), grant(4)} {

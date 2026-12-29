@@ -85,13 +85,17 @@ type Config struct {
 
 	// MCPOAuthEnabled turns on OAuth for external MCP clients: authorization,
 	// consent, token, discovery, Connected Applications and OAuth bearer access
-	// at /api/mcp. It requires MCP_OAUTH_CLIENTS, an https PUBLIC_URL and the
+	// at /api/mcp. It requires an https PUBLIC_URL and the
 	// HTTPS proxy in TRUSTED_PROXY_CIDRS.
 	MCPOAuthEnabled bool `env:"MCP_OAUTH_ENABLED" envDefault:"false"`
 	// MCPOAuthClients is a JSON array of pre-registered public clients, each
-	// {"id","name","redirect_uri"}. Validated whenever set, against an https
-	// PUBLIC_URL. See docs/ARCHITECTURE.md (External MCP authorization).
+	// {"id","name","redirect_uri"}. Empty means the apps Phoenix knows: Claude
+	// Code, Codex, Pi, Hermes and Antigravity. Validated whenever set, against an
+	// https PUBLIC_URL. See docs/ARCHITECTURE.md (External MCP authorization).
 	MCPOAuthClients string `env:"MCP_OAUTH_CLIENTS" envDefault:""`
+	// MCPOAuthKnownApps also allows the apps Phoenix knows when
+	// MCP_OAUTH_CLIENTS lists others.
+	MCPOAuthKnownApps bool `env:"MCP_OAUTH_KNOWN_APPS" envDefault:"false"`
 	// MCPAutomationEnabled switches on MCP write access (L01): owners can make
 	// an enrolled key in settings, and that key can prepare plans that the
 	// owner approves in Phoenix with a passkey. Off by default. Switched off,

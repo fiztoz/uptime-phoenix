@@ -67,10 +67,12 @@ type mcpBrowserRequest struct {
 	Challenge    string `json:"challenge"`
 	Scope        string `json:"scope"`
 	State        []byte `json:"state"` // bounded base64, even for HTML-sensitive bytes
+	// Callback is set only for a known app, which picks its port at each sign-in.
+	Callback string `json:"callback,omitempty"`
 }
 
-// Pin the exact trusted label and callback without copying a potentially
-// 2 KiB URL into a cookie. None of these validated fields can contain NUL.
+// Pin the exact trusted label and callback without copying a registered,
+// potentially 2 KiB URL into a cookie. None of these validated fields can contain NUL.
 func browserRegistration(client MCPOAuthClient) string {
 	sum := sha256.Sum256([]byte(client.ID + "\x00" + client.Name + "\x00" + client.RedirectURI))
 	return base64.RawURLEncoding.EncodeToString(sum[:])
@@ -85,10 +87,14 @@ func (s *MCPOAuthBrowser) Begin(b MCPOAuthBinding, responseType, method, state s
 	if err != nil || len(state) == 0 || len(state) > 512 || strings.IndexFunc(state, func(r rune) bool { return r < 0x20 || r > 0x7e }) >= 0 {
 		return "", ErrMCPOAuthRequest
 	}
-	payload, err := json.Marshal(mcpBrowserRequest{
+	req := mcpBrowserRequest{
 		IssuedAt: s.now().Unix(), ClientID: client.ID, Registration: browserRegistration(client),
 		Challenge: b.CodeChallenge, Scope: b.Scope, State: []byte(state),
-	})
+	}
+	if _, registered := s.policy.clients[client.ID]; !registered {
+		req.Callback = client.RedirectURI
+	}
+	payload, err := json.Marshal(req)
 	if err != nil {
 		return "", err
 	}
@@ -117,17 +123,22 @@ func (s *MCPOAuthBrowser) open(cookie string) (mcpBrowserRequest, error) {
 		return mcpBrowserRequest{}, ErrMCPOAuthRequest
 	}
 	now := s.now().Unix()
-	client := s.policy.clients[req.ClientID]
+	binding := s.binding(req)
+	client, _ := s.policy.client(binding.ClientID, binding.RedirectURI)
 	if req.IssuedAt > now || now-req.IssuedAt >= domain.MCPOAuthRequestLifetimeSeconds ||
-		!s.policy.validBinding(s.binding(req)) || browserRegistration(client) != req.Registration {
+		!s.policy.validBinding(binding) || browserRegistration(client) != req.Registration {
 		return mcpBrowserRequest{}, ErrMCPOAuthRequest
 	}
 	return req, nil
 }
 
 func (s *MCPOAuthBrowser) binding(req mcpBrowserRequest) MCPOAuthBinding {
+	callback := req.Callback
+	if client, registered := s.policy.clients[req.ClientID]; registered {
+		callback = client.RedirectURI
+	}
 	return MCPOAuthBinding{
-		ClientID: req.ClientID, RedirectURI: s.policy.clients[req.ClientID].RedirectURI,
+		ClientID: req.ClientID, RedirectURI: callback,
 		Resource: s.policy.resource, Scope: req.Scope, CodeChallenge: req.Challenge,
 	}
 }
@@ -161,7 +172,8 @@ func (s *MCPOAuthBrowser) Review(cookie string, userID int64, session string) (M
 	if left <= 0 {
 		return MCPOAuthReview{}, ErrMCPOAuthRequest
 	}
-	client := s.policy.clients[req.ClientID]
+	binding := s.binding(req)
+	client, _ := s.policy.client(binding.ClientID, binding.RedirectURI)
 	return MCPOAuthReview{
 		ID: s.reviewID(cookie, userID, session), ClientID: client.ID, Name: client.Name,
 		RedirectURI: client.RedirectURI, Resource: s.policy.resource, Scope: req.Scope,
