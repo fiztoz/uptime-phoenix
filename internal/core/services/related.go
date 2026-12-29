@@ -30,7 +30,8 @@ type RelatedFailures struct {
 }
 
 // Related returns at most 20 visible monitors with down evidence overlapping the target.
-// It examines at most 100 visible monitors and says when there are more.
+// It examines at most 100 visible monitors and their newest 100 status changes.
+// Truncated says that something was left out.
 func (s *InvestigationService) Related(ctx context.Context, access *AccessService, userID, id int64, from, to string, now time.Time) (*RelatedFailures, error) {
 	if access == nil {
 		return nil, domain.ErrValidation
@@ -45,7 +46,16 @@ func (s *InvestigationService) Related(ctx context.Context, access *AccessServic
 	}
 	out := &RelatedFailures{MonitorID: id, AsOf: target.AsOf, Relation: "time_overlap", Failures: []RelatedFailure{}, Truncated: more}
 	out.Window = target.Window
-	targetDown := downSpans(target.Observations)
+	targetDown, partial, err := s.downPeriods(ctx, target)
+	if err != nil {
+		return nil, err
+	}
+	if len(targetDown) == 0 {
+		// Nothing can overlap, so the other monitors need no reading.
+		out.Truncated = partial
+		return out, nil
+	}
+	out.Truncated = out.Truncated || partial
 	for _, other := range ids {
 		if other == id || len(out.Failures) == relatedLimit {
 			if other != id && len(out.Failures) == relatedLimit {
@@ -57,7 +67,12 @@ func (s *InvestigationService) Related(ctx context.Context, access *AccessServic
 		if err != nil {
 			return nil, err
 		}
-		if seconds := overlapSeconds(targetDown, downSpans(item.Observations)); seconds > 0 {
+		down, partial, err := s.downPeriods(ctx, item)
+		if err != nil {
+			return nil, err
+		}
+		out.Truncated = out.Truncated || partial
+		if seconds := overlapSeconds(targetDown, down); seconds > 0 {
 			out.Failures = append(out.Failures, RelatedFailure{MonitorID: other, OverlapSeconds: seconds})
 		}
 	}

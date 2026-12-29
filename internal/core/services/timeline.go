@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"sort"
+	"strings"
 	"time"
 
 	"github.com/fiztoz/uptime-phoenix/internal/core/ports"
@@ -46,7 +47,24 @@ func (s *InvestigationService) Timeline(ctx context.Context, userID, id int64, f
 	out := &MonitorTimeline{MonitorID: evidence.MonitorID, AsOf: evidence.AsOf, Scope: evidence.Scope, Events: []TimelineEvent{}, Truncated: evidence.Truncated}
 	out.Window = evidence.Window
 	out.Coverage.Gaps = append([]string{}, evidence.Coverage.Gaps...)
-	for _, observation := range evidence.Observations {
+	observations := evidence.Observations
+	if evidence.Scope == "local" && len(observations) > 0 {
+		changes, more, ok, err := s.statusChanges(ctx, id, evidence.Window.From, evidence.Window.To)
+		if err != nil {
+			return nil, err
+		}
+		if ok {
+			// The newest check shows how the window ended. Every other check
+			// that repeats a status is not a boundary.
+			observations, out.Truncated = observations[:1], more
+			for _, change := range changes {
+				if at := change.Time.UTC(); !at.Equal(observations[0].Time) {
+					observations = append(observations, InvestigationObservation{Time: at, Status: strings.ToLower(change.Status.String())})
+				}
+			}
+		}
+	}
+	for _, observation := range observations {
 		out.add(TimelineEvent{Time: observation.Time, Kind: "observation_" + observation.Status})
 		if observation.End != nil {
 			out.add(TimelineEvent{Time: *observation.End, Kind: "observation_ended"})

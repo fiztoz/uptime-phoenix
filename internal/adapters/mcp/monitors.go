@@ -119,7 +119,7 @@ func registerMonitors(s *sdk.Server, r *Reads, p principal) {
 		})
 	}
 	if r.Investigation != nil {
-		readTool(s, "phoenix_investigate_monitor", "Read current pause, maintenance and alert context alongside up to 100 recent local samples or periods of one overall status, newest first. Missing evidence is not downtime.", func(ctx context.Context, a investigationArgs) (*services.Investigation, error) {
+		readTool(s, "phoenix_investigate_monitor", "Read current pause, maintenance and alert context alongside up to 100 recent local samples or periods of one overall status, newest first. For what happened over more than an hour or two, read phoenix_get_incident_timeline first. Missing evidence is not downtime.", func(ctx context.Context, a investigationArgs) (*services.Investigation, error) {
 			if a.BeforeTime != "" || a.BeforeID != 0 {
 				return r.Investigation.InvestigateBefore(ctx, p.UserID, a.MonitorID, a.From, a.To, a.BeforeTime, a.BeforeID, time.Now())
 			}
@@ -128,10 +128,10 @@ func registerMonitors(s *sdk.Server, r *Reads, p principal) {
 		readTool(s, "phoenix_get_availability_report", "Read existing 24-hour and 30-day sample uptime for one visible local monitor. Overall monitors return a coverage gap instead of local samples.", func(ctx context.Context, a monitorArgs) (*services.AvailabilityReport, error) {
 			return r.Investigation.Availability(ctx, p.UserID, a.MonitorID, time.Now())
 		})
-		readTool(s, "phoenix_find_related_failures", "List visible monitors whose down evidence overlaps one monitor. This is time overlap, not a diagnosed cause.", func(ctx context.Context, a investigationArgs) (*services.RelatedFailures, error) {
+		readTool(s, "phoenix_find_related_failures", "List visible monitors that were down at the same time as one monitor. This is time overlap, not a diagnosed cause. Truncated means that monitors or status changes were left out.", func(ctx context.Context, a investigationArgs) (*services.RelatedFailures, error) {
 			return r.Investigation.Related(ctx, r.Access, p.UserID, a.MonitorID, a.From, a.To, time.Now())
 		})
-		readTool(s, "phoenix_get_incident_timeline", "Read up to 100 recent observation, alert, and maintenance boundaries for one visible monitor. Titles and messages are omitted.", func(ctx context.Context, a monitorWindowArgs) (*services.MonitorTimeline, error) {
+		readTool(s, "phoenix_get_incident_timeline", "Read up to 100 status changes, alerts and maintenance boundaries for one visible monitor in a window of up to 30 days, newest first, with its newest check. Titles and messages are omitted.", func(ctx context.Context, a monitorWindowArgs) (*services.MonitorTimeline, error) {
 			return r.Investigation.Timeline(ctx, p.UserID, a.MonitorID, a.From, a.To, time.Now())
 		})
 		readTool(s, "phoenix_compare_monitors", "Compare two or three explicitly selected visible monitors. A hidden monitor fails the entire comparison.", func(ctx context.Context, a comparisonArgs) (*services.MonitorComparison, error) {
