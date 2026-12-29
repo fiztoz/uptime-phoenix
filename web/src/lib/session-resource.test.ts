@@ -115,3 +115,54 @@ test("projection changes preserve first paint but supersede pending reads", asyn
   resource.clear();
   expect(resource.peek()).toBeUndefined();
 });
+
+test("a steady stream of projection changes costs one more read, not an endless loop", async () => {
+  let calls = 0;
+  const resource = createSessionResource(
+    async () => {
+      const call = ++calls;
+      if (call > 5) throw new Error("still reading");
+      resource.invalidate();
+      return [call];
+    },
+    () => "session",
+  );
+  expect(await resource.refresh()).toEqual([2]);
+  expect(calls).toBe(2);
+  expect(resource.peek()).toEqual([2]);
+});
+
+test("a write during the second read is still joined", async () => {
+  let calls = 0;
+  const resource = createSessionResource(
+    async () => {
+      const call = ++calls;
+      if (call === 1) resource.invalidate();
+      if (call === 2) resource.clear();
+      return [call];
+    },
+    () => "session",
+  );
+  expect(await resource.refresh()).toEqual([3]);
+  expect(resource.peek()).toEqual([3]);
+});
+
+test("a superseded read that finishes last does not replace the newer one", async () => {
+  const finish: ((value: string[]) => void)[] = [];
+  const resource = createSessionResource(
+    () => new Promise<string[]>((resolve) => finish.push(resolve)),
+    () => "session",
+  );
+  const first = resource.refresh();
+  resource.invalidate();
+  const second = resource.refresh();
+  finish[1](["newer"]);
+  expect(await second).toEqual(["newer"]);
+  finish[0](["older"]);
+  await Promise.resolve();
+  await Promise.resolve();
+  expect(resource.peek()).toEqual(["newer"]);
+  while (finish.length < 3) await Promise.resolve();
+  finish[2](["newest"]);
+  expect(await first).toEqual(["newest"]);
+});
