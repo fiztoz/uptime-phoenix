@@ -11,6 +11,29 @@ at the bottom.
 
 ## [Unreleased]
 
+### Changed
+
+- Hub migration 113 on MariaDB (114 on SQLite) adds an index to the overall health
+  history. An older hub version refuses to start on the upgraded database.
+
+### Fixed
+
+- A remote probe that was installed over SSH can be upgraded from the hub again. More than
+  15 minutes after the installation, "Check files" marked the finished installation as
+  interrupted, and the hub then refused every upgrade ("The probe is not eligible for this
+  upgrade right now"). Probes that are already marked can be upgraded as well.
+- Insights no longer reads the whole overall health history of every monitor to show the
+  last day or week. It also finds the last status change before that time with less work
+  when the database has not read it recently.
+- The dashboard asks for its Insights preview at most twice per visit. Before, it asked
+  again each time that a live update arrived during the request.
+- The page of a monitor no longer reads every check of the last 30 days to list its last
+  100 status changes. On a hub with a long history this took minutes, and the page then
+  asked again.
+- Monitors with a remote probe use the stored overall history for that list, for overall
+  charts of more than 24 hours and on public status pages. Raw checks are read only for
+  time that is not stored yet.
+
 ## [0.7.2] — 2026-12-29
 
 This version repairs the overall health timeline on hubs with a long history and has no
