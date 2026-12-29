@@ -11,10 +11,19 @@ at the bottom.
 
 ## [Unreleased]
 
+## [0.7.3] — 2026-12-29
+
+This version makes slow pages fast on hubs with a long history and repairs upgrades of
+remote probes. It has a database migration, so make a backup first. See the
+[upgrade notes](#upgrade-notes-for-073).
+
 ### Changed
 
 - Hub migration 113 on MariaDB (114 on SQLite) adds an index to the overall health
   history. An older hub version refuses to start on the upgraded database.
+- Browsers keep the files of the web app and load them again only after they changed. The
+  hub compresses scripts and styles, and the tab icon has 5 KB instead of 936 KB. Before,
+  every full page load transferred about 2 MB.
 
 ### Fixed
 
@@ -33,6 +42,22 @@ at the bottom.
 - Monitors with a remote probe use the stored overall history for that list, for overall
   charts of more than 24 hours and on public status pages. Raw checks are read only for
   time that is not stored yet.
+- An open page no longer keeps a record of every live update, so its memory use does not
+  grow on a wall display.
+
+<a id="upgrade-notes-for-073"></a>
+
+### Upgrade notes
+
+- From a version before 0.7.0, follow the [upgrade notes for 0.7.0](#upgrade-notes-for-070)
+  as well, and read those [for 0.7.1](#upgrade-notes-for-071) and
+  [for 0.7.2](#upgrade-notes-for-072).
+- Make a database backup first. After the migration, 0.7.2 and older versions do not start
+  on the database, so the backup is the only way back.
+- The migration adds one index and changes no stored data.
+- Only the hub needs this version. 0.7.1 and 0.7.2 probes keep working with a 0.7.3 hub.
+- `helm upgrade --reuse-values` keeps the old chart's pins for probes installed over SSH.
+  Pass your values file instead, or use `--reset-then-reuse-values`.
 
 ## [0.7.2] — 2026-12-29
 
