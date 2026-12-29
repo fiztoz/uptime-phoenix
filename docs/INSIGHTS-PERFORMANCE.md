@@ -35,7 +35,7 @@ new key reflects the actual authorized monitor set. Cached responses keep their
 original `from`/`to`, making their data window explicit rather than implying a
 fresh calculation.
 
-Since the version after 0.7.3, monitors with stored overall history skip the
+Since 0.7.4, monitors with stored overall history skip the
 heartbeat reads: every value from them was replaced by that history anyway. On a
 hub with 70 monitors, 30 days of status changes took 43 seconds to read from disk.
 `TestInsightsReadsHeartbeatsOnlyWithoutOverallHistory` guards this.

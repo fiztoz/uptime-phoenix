@@ -11,11 +11,35 @@ at the bottom.
 
 ## [Unreleased]
 
+## [0.7.4] — 2026-12-29
+
+This version lets Claude Code connect to Phoenix with browser sign-in and makes long
+Insights periods faster. It has no database migration. See the
+[upgrade notes](#upgrade-notes-for-074).
+
 ### Fixed
 
 - Insights over 30 or 90 days no longer reads every status change of monitors whose
   overall health history is stored. The result did not use them, and reading them took
   most of a minute on a hub with flapping monitors.
+- MCP browser sign-in works with Claude Code. Phoenix now accepts a registered callback
+  on `http://localhost:PORT`, the only kind Claude Code uses, next to `127.0.0.1` and
+  `[::1]`. [Set it up](docs/guides/mcp.md#claude-code).
+- The Local region no longer shows its configuration as pending until the next settings
+  change. This happened when a database error interrupted a hub that had already saved a
+  copy of the settings. Checks always used the current settings.
+- The Local region no longer shows the date of the last settings change as "Last seen".
+
+<a id="upgrade-notes-for-074"></a>
+
+### Upgrade notes
+
+- From a version before 0.7.3, follow the [upgrade notes for 0.7.3](#upgrade-notes-for-073)
+  as well. They include a database migration.
+- From 0.7.3 there is nothing to do. You can go back to 0.7.3, but remove any `localhost`
+  callback from `mcpOAuth.clients` first: 0.7.3 refuses to start with one.
+- MCP browser sign-in stays off until you [turn it on](docs/guides/mcp.md#turn-on-oauth-operators).
+- Remote probes keep working on 0.7.3.
 
 ## [0.7.3] — 2026-12-29
 
