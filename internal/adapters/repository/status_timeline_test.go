@@ -110,8 +110,16 @@ func TestStoredStatusHistoryMatchesRawEvidence(t *testing.T) {
 
 			// Twelve bursts of checks over 60 hours, with nothing in between.
 			seq := int64(0)
+			connections := repository.NewProbeConnectorStore(r.f.db)
 			burst := func(startMinute int64, checks int, jitter int64) {
 				t.Helper()
+				// A session lasts a minute, and comparing takes longer than that on
+				// a slow machine. Connect again, as a probe does.
+				lease, err := connections.AcquireConnector(ctx, r.session.ProbeID, r.session.OwnerID)
+				if err != nil {
+					t.Fatal(err)
+				}
+				r.session.ConnectionGeneration = lease.Generation
 				events := make([]domain.ProbeReplayEvent, 0, checks)
 				for i := range int64(checks) {
 					seq++
