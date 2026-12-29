@@ -25,7 +25,7 @@ your personal configuration and revoke it in Phoenix when you remove access.
 | `phoenix_whoami` | Authenticated user, role, credential scopes, and extension access |
 | `phoenix_list_monitors` | Up to 100 visible monitors, filtered by status, checker type, tag, group ID or name query |
 | `phoenix_get_monitor` | Settings, redacted configuration and standard monitor statistics |
-| `phoenix_monitor_heartbeats` | Up to 500 newest checks since an RFC3339 instant within 30 days. The default window is 24 hours. Multi-probe monitors return retained policy intervals. |
+| `phoenix_monitor_heartbeats` | Up to 500 newest checks since an RFC3339 instant within 30 days. The default window is 24 hours. Multi-probe monitors return periods of one overall status. |
 | `phoenix_monitor_stats` | Current latency, mean positive ping over 24 hours, uptime over 24 hours and 30 days, and available TLS expiry |
 | `phoenix_get_health_changes` | Visible monitors with evidence since an RFC3339 instant. Hidden monitors are omitted. |
 | `phoenix_get_health_summary` | Counts of visible monitors by current health. Paused is separate from recorded status, and unknown is not up. |
@@ -173,7 +173,7 @@ token is checked against the current registration.
 
 ## Read health changes
 
-`phoenix_get_health_changes` requires `since` as an RFC3339 instant no more than 30 days ago. REST callers use `GET /api/automation/v1/health/changes?since=2026-12-12T11:00:00Z`. The response contains only delegated visible monitors and marks truncation at 100 monitors. It does not treat missing evidence as healthy. Unrestricted administrator visibility is rejected until a bounded storage query exists; delegated access remains available.
+`phoenix_get_health_changes` requires `since` as an RFC3339 instant no more than 30 days ago. REST callers use `GET /api/automation/v1/health/changes?since=2026-12-12T11:00:00Z`. The response contains only monitors the caller can see. It examines at most 100 of them and sets `truncated` when there are more. It does not treat missing evidence as healthy.
 
 ## Summarize visible health
 
@@ -223,7 +223,7 @@ labels, individual timestamps, connection details or raw diagnostics are returne
 
 ## Find overlapping failures
 
-`phoenix_find_related_failures` uses `monitor_id`, `from`, and `to`. REST callers use `GET /api/automation/v1/monitors/{id}/related-failures`. It returns at most 20 other visible monitors with overlapping down evidence and labels the relation `time_overlap`. It does not identify a cause, include hidden monitors, or scan an unrestricted administrator's full fleet.
+`phoenix_find_related_failures` uses `monitor_id`, `from`, and `to`. REST callers use `GET /api/automation/v1/monitors/{id}/related-failures`. It returns at most 20 other visible monitors with overlapping down evidence and labels the relation `time_overlap`. It examines at most 100 visible monitors and sets `truncated` when there are more. It does not identify a cause or include hidden monitors.
 
 ## Investigate one monitor
 
@@ -248,8 +248,8 @@ checker message, credentials, probe ID or maintenance title is returned.
   the response's `window.from` and `window.to`, and send `next_before_time` and
   `next_before_id` as `before_time` and `before_id` to get the next older page.
   A timestamp alone is not a cursor: several checks can share it.
-- `scope: overall` reports retained policy intervals with exclusive `end` and
-  no latency. Use a shorter window if truncated; overall pages do not accept
+- `scope: overall` reports periods of one overall status with exclusive `end`
+  and no latency. A day without a status change is one entry. Use a shorter window if truncated; overall pages do not accept
   the local cursor. Never interpret an
   empty array, `unknown`, or a gap as either healthy or down.
 - `current` describes **now**, not the historical window. `paused` means checks

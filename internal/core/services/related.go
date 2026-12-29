@@ -30,29 +30,22 @@ type RelatedFailures struct {
 }
 
 // Related returns at most 20 visible monitors with down evidence overlapping the target.
-// Unrestricted visibility is rejected until a bounded storage query exists.
+// It examines at most 100 visible monitors and says when there are more.
 func (s *InvestigationService) Related(ctx context.Context, access *AccessService, userID, id int64, from, to string, now time.Time) (*RelatedFailures, error) {
 	if access == nil {
 		return nil, domain.ErrValidation
 	}
-	all, ids, err := access.VisibleMonitorIDs(ctx, userID)
+	ids, more, err := s.scanMonitorIDs(ctx, access, userID)
 	if err != nil {
 		return nil, err
-	}
-	if all {
-		return nil, domain.ErrValidation
 	}
 	target, err := s.Investigate(ctx, userID, id, from, to, now)
 	if err != nil {
 		return nil, err
 	}
-	out := &RelatedFailures{MonitorID: id, AsOf: target.AsOf, Relation: "time_overlap", Failures: []RelatedFailure{}}
+	out := &RelatedFailures{MonitorID: id, AsOf: target.AsOf, Relation: "time_overlap", Failures: []RelatedFailure{}, Truncated: more}
 	out.Window = target.Window
 	targetDown := downSpans(target.Observations)
-	if len(ids) > healthChangeLimit {
-		ids = ids[:healthChangeLimit]
-		out.Truncated = true
-	}
 	for _, other := range ids {
 		if other == id || len(out.Failures) == relatedLimit {
 			if other != id && len(out.Failures) == relatedLimit {

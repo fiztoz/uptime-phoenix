@@ -206,6 +206,16 @@ func verifyMCPReadAPI(t *testing.T, engine string) {
 	for i := 0; i < 101; i++ {
 		createMonitor(t, ctx, repos, admin.ID, fmt.Sprintf("page-check-%03d", i))
 	}
+	// An administrator sees every monitor. The fleet reads stop at 100 of them.
+	since := at.Add(-time.Hour).Format(time.RFC3339)
+	var changes services.HealthChanges
+	if err := json.Unmarshal([]byte(call(a, "get_health_changes", map[string]any{"since": since}, false)), &changes); err != nil {
+		t.Fatal(err)
+	}
+	if !changes.Truncated || len(changes.Changes) != 100 {
+		t.Fatalf("administrator changes: %d truncated=%v", len(changes.Changes), changes.Truncated)
+	}
+	call(a, "find_related_failures", map[string]any{"monitor_id": visible.ID, "from": since}, false)
 	hidden, err = repos.monitors.GetByID(ctx, hidden.ID)
 	if err != nil {
 		t.Fatal(err)

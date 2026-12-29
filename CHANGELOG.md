@@ -13,8 +13,9 @@ at the bottom.
 
 ## [0.7.4] — 2026-12-29
 
-This version lets Claude Code connect to Phoenix with browser sign-in and makes long
-Insights periods faster. It has no database migration. See the
+This version lets Claude Code connect to Phoenix with browser sign-in, lets MCP apps read
+more than the last two hours of multi-region monitors, and makes long Insights periods
+faster. It has no database migration. See the
 [upgrade notes](#upgrade-notes-for-074).
 
 ### Fixed
@@ -25,6 +26,13 @@ Insights periods faster. It has no database migration. See the
 - MCP browser sign-in works with Claude Code. Phoenix now accepts a registered callback
   on `http://localhost:PORT`, the only kind Claude Code uses, next to `127.0.0.1` and
   `[::1]`. [Set it up](docs/guides/mcp.md#claude-code).
+- MCP tools and the automation API show the whole requested period of a monitor that is
+  checked from more than one region. They returned at most 100 one-minute entries, so a
+  question about the last day saw less than two hours. Now one entry covers the time until
+  the status changes.
+- `phoenix_get_health_changes` and `phoenix_find_related_failures` work for administrators
+  and others who can see every monitor. They were always refused as invalid arguments. Both
+  examine at most 100 monitors.
 - The Local region no longer shows its configuration as pending until the next settings
   change. This happened when a database error interrupted a hub that had already saved a
   copy of the settings. Checks always used the current settings.

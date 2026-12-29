@@ -44,4 +44,9 @@ func TestRelatedFailureIsOverlapNotHiddenMembership(t *testing.T) {
 			t.Fatal("hidden monitor included")
 		}
 	}
+	admin := h.addUser(t, "admin", true)
+	out, err = svc.Related(t.Context(), h.svc, admin, visible, at.Add(-time.Hour).Format(time.RFC3339), now.Format(time.RFC3339), now)
+	if err != nil || len(out.Failures) != 2 || out.Truncated {
+		t.Fatalf("administrator: %+v %v", out, err)
+	}
 }

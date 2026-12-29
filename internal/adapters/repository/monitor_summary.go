@@ -2,6 +2,8 @@ package repository
 
 import (
 	"context"
+	"fmt"
+	"slices"
 	"time"
 
 	"github.com/uptrace/bun"
@@ -75,25 +77,30 @@ func CountHeartbeats(ctx context.Context, db *bun.DB, id int64, from, to time.Ti
 	return c, err
 }
 
+// RecentPolicyHistory returns the newest limit periods of one overall status
+// that overlap [from, to), newest first and clipped to the window. History is
+// stored minute by minute, so a limit on rows covered under two hours.
 func (r *RegionalCommitStore) RecentPolicyHistory(ctx context.Context, id int64, from, to time.Time, limit int) ([]domain.MonitorHealthInterval, error) {
-	var rows []monitorHealthHistoryModel
-	query, err := overlappingHistory(ctx, r.db, r.db.NewSelect().Model(&rows), id, from, to)
+	from, to = from.UTC(), to.UTC()
+	var spans []domain.MonitorHealthInterval
+	// A minute that is replaced between the two reads would leave a hole.
+	err := r.db.RunInTx(ctx, historyTxOptions(r.db), func(ctx context.Context, tx bun.Tx) error {
+		byMonitor, err := readStatusSpans(ctx, tx, []int64{id}, from, to)
+		spans = byMonitor[id]
+		return err
+	})
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("read recent status: %w", err)
 	}
-	if err := query.Order("started_at DESC", "id DESC").Limit(int64(limit)).Scan(ctx); err != nil {
-		return nil, err
-	}
-	out := make([]domain.MonitorHealthInterval, 0, len(rows))
-	for _, row := range rows {
-		iv := row.interval()
-		if iv.From.Before(from) {
-			iv.From = from
+	spans = spans[max(0, len(spans)-limit):]
+	slices.Reverse(spans)
+	for i := range spans {
+		if spans[i].From.Before(from) {
+			spans[i].From = from
 		}
-		if iv.To.IsZero() || iv.To.After(to) {
-			iv.To = to
+		if spans[i].To.IsZero() || spans[i].To.After(to) {
+			spans[i].To = to
 		}
-		out = append(out, iv)
 	}
-	return out, nil
+	return spans, nil
 }

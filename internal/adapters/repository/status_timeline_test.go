@@ -387,9 +387,9 @@ func TestHealthHistoryReadersMatchFullScan(t *testing.T) {
 					if err != nil {
 						t.Fatal(err)
 					}
-					newest := slices.Clone(clipped)
+					newest := mergeStatusSpans(clipped)
 					slices.Reverse(newest)
-					requireSameLines(t, what+": recent", describe(recent), describe(newest[:min(9, len(newest))]))
+					requireSameLines(t, what+": recent", statusSpans(recent), statusSpans(newest[:min(9, len(newest))]))
 					chart, err := store.AbsoluteOverallChart(ctx, id, from, to, 500)
 					if err != nil {
 						t.Fatal(err)
@@ -440,7 +440,7 @@ func TestHealthHistoryReadsBoundedMariaDB(t *testing.T) {
 			return err
 		}},
 		// The limit is above what the window holds, so only a bound stops it.
-		{"recent intervals", 1, false, func() error {
+		{"recent intervals", 1, true, func() error {
 			_, err := store.RecentPolicyHistory(t.Context(), r.monitor, from, to, 500)
 			return err
 		}},

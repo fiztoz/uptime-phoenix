@@ -27,6 +27,10 @@ type HeartbeatCounts struct {
 type HeartbeatCountReader interface {
 	HeartbeatCounts(context.Context, int64, time.Time, time.Time) (HeartbeatCounts, error)
 }
+
+// RecentPolicyHistoryReader reads the newest periods of one overall status,
+// newest first. The last argument limits periods, not stored rows. Periods
+// carry only From, To and Status.
 type RecentPolicyHistoryReader interface {
 	RecentPolicyHistory(context.Context, int64, time.Time, time.Time, int) ([]domain.MonitorHealthInterval, error)
 }
