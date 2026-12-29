@@ -11,6 +11,55 @@ at the bottom.
 
 ## [Unreleased]
 
+## [0.7.6] — 2026-12-30
+
+The monitor page is rebuilt for monitors that are checked from several regions, and their
+status and uptime now follow the monitor's health rule everywhere. This version has one
+small database migration, which adds an empty table. See the
+[upgrade notes](#upgrade-notes-for-076).
+
+### Added
+
+- **Response time of every region on one chart.** The overall view had no response time at
+  all. It now draws one line per region, with each average, and marks when the monitor was
+  down.
+- **Regional incidents can be deleted**, one at a time or all resolved ones, by an
+  administrator. Check history and uptime stay as they are. Open incidents can't be deleted.
+
+### Changed
+
+- Regional incidents show the open ones and the five newest resolved ones, with the cause
+  and how long each lasted. "Show more" loads more, up to 200, and the list can be collapsed.
+  It used to show every incident ever, oldest first, with the message of the check that
+  ended it.
+- Regional health is one line per region: recent checks, response time and status. Times,
+  connection and configuration are under **Check details**, and a problem with them still
+  shows on the line.
+- The overall view shows how many regions are up, instead of two empty response-time cards.
+
+### Fixed
+
+- Monitors checked from several regions could show as up while a region was down. The
+  monitor list, header and dashboard used the newest check of any region instead of the
+  monitor's health rule.
+- Uptime over 24 hours and 30 days, status badges and MCP statistics now follow the health
+  rule too. They counted the checks of all regions together, so one region's outage hardly
+  lowered them. **These monitors can show a lower uptime than before.**
+- "All systems operational" no longer shows while the status of a monitor is still loading
+  or unknown.
+
+<a id="upgrade-notes-for-076"></a>
+
+### Upgrade notes
+
+- Back up the database before you upgrade. Once this version has run, 0.7.5 doesn't start
+  on that database, and the backup is the only way back.
+- From a version before 0.7.3, follow the [upgrade notes for 0.7.3](#upgrade-notes-for-073)
+  as well. They include a larger database migration.
+- Monitors checked from several regions can show a lower uptime than before. It is the
+  uptime by their health rule.
+- Remote probes keep working on 0.7.3.
+
 ## [0.7.5] — 2026-12-30
 
 This version makes it easy to connect an MCP app, and MCP answers about the past now cover
