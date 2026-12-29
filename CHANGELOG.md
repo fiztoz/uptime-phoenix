@@ -11,6 +11,46 @@ at the bottom.
 
 ## [Unreleased]
 
+## [0.7.5] — 2026-12-30
+
+This version makes it easy to connect an MCP app, and MCP answers about the past now cover
+the whole requested period. It has no database migration. See the
+[upgrade notes](#upgrade-notes-for-075).
+
+### Added
+
+- **Connect an app** in Settings → Connected apps. Pick Claude Code, Codex, Pi, Hermes
+  or Antigravity, copy one command and click Allow. There is no app ID, port or key to
+  enter, and the page shows when the app is connected.
+
+### Changed
+
+- `mcpOAuth.enabled: true` is now enough to turn on MCP browser sign-in: Phoenix knows
+  these five apps. If you list apps in `mcpOAuth.clients`, still only those are allowed,
+  until you also set `mcpOAuth.knownApps: true`.
+
+### Fixed
+
+- `phoenix_get_incident_timeline` and the timeline API list status changes instead of every
+  check. At one check a minute, 100 events covered less than two hours, and outages and
+  alerts before that were missing.
+- `phoenix_find_related_failures` compares the whole requested period. It looked at the
+  newest 100 checks of each monitor and did not say so. `truncated` now also tells when
+  status changes were left out.
+
+<a id="upgrade-notes-for-075"></a>
+
+### Upgrade notes
+
+- From a version before 0.7.3, follow the [upgrade notes for 0.7.3](#upgrade-notes-for-073)
+  as well. They include a database migration.
+- MCP browser sign-in stays off until you [turn it on](docs/guides/mcp.md#turn-on-oauth-operators).
+  If you listed apps in `mcpOAuth.clients` for 0.7.4, they keep working. Remove the list to
+  allow the five apps Phoenix knows.
+- Before you go back to 0.7.4, disconnect the apps that were connected with **Connect an
+  app** in Settings → Connected apps. 0.7.4 cannot show that list while they are connected.
+- Remote probes keep working on 0.7.3.
+
 ## [0.7.4] — 2026-12-29
 
 This version lets Claude Code connect to Phoenix with browser sign-in, lets MCP apps read
@@ -25,7 +65,7 @@ faster. It has no database migration. See the
   most of a minute on a hub with flapping monitors.
 - MCP browser sign-in works with Claude Code. Phoenix now accepts a registered callback
   on `http://localhost:PORT`, the only kind Claude Code uses, next to `127.0.0.1` and
-  `[::1]`. [Set it up](docs/guides/mcp.md#claude-code).
+  `[::1]`. [Turn it on](docs/guides/mcp.md#turn-on-oauth-operators).
 - MCP tools and the automation API show the whole requested period of a monitor that is
   checked from more than one region. They returned at most 100 one-minute entries, so a
   question about the last day saw less than two hours. Now one entry covers the time until
