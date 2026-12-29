@@ -11,14 +11,33 @@ at the bottom.
 
 ## [Unreleased]
 
+## [0.7.2] — 2026-12-29
+
+This version repairs the overall health timeline on hubs with a long history and has no
+database migration. See the [upgrade notes](#upgrade-notes-for-072).
+
 ### Fixed
 
 - The overall health timeline stopped for good once a monitor had a long history. The
   worker read that whole history for every minute it added, ran into its 10-second limit
   ("probe history recomputation failed" in the log, with `processed` 0) and kept the
   database busy. It now reads only what a minute needs, and up to 60 waiting minutes of a
-  monitor at once, so the missing part of the timeline fills in after the upgrade. There
-  is no migration.
+  monitor at once.
+
+<a id="upgrade-notes-for-072"></a>
+
+### Upgrade notes
+
+- From a version before 0.7.0, follow the [upgrade notes for 0.7.0](#upgrade-notes-for-070)
+  as well, and read those [for 0.7.1](#upgrade-notes-for-071).
+- From 0.7.0 or 0.7.1 there is no migration, so both still accept the database if you have
+  to go back.
+- If the timeline had stopped, it fills in by itself after the upgrade, from the oldest
+  missing minute to the newest. The latest hours come last. The database is busier until
+  then.
+- Only the hub needs this version. 0.7.1 probes keep working with a 0.7.2 hub.
+- `helm upgrade --reuse-values` keeps the old chart's pins for probes installed over SSH.
+  Pass your values file instead, or use `--reset-then-reuse-values`.
 
 ## [0.7.1] — 2026-12-28
 
