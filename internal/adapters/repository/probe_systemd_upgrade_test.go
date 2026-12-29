@@ -300,6 +300,8 @@ func TestProbeSystemdUpgradeStore(t *testing.T) {
 				}
 			})
 			t.Run("Expiry", func(t *testing.T) { testUpgradeExpiry(t, newM8UpgEnv(t, engine)) })
+			t.Run("LongInstalledProbe", func(t *testing.T) { testUpgradeLongInstalled(t, newM8UpgEnv(t, engine)) })
+			t.Run("UnfinishedInstall", func(t *testing.T) { testUpgradeUnfinishedInstall(t, newM8UpgEnv(t, engine)) })
 		})
 	}
 }
@@ -603,4 +605,69 @@ func testUpgradeExpiry(t *testing.T, e *m8UpgEnv) {
 		t.Fatalf("refusals changed the unknown grant: %s", state)
 	}
 	e.rows(2)
+}
+
+// testUpgradeLongInstalled upgrades a probe whose install deadline passed long
+// ago. The file check in front of every upgrade observes the install, and that
+// observation records the old deadline on the finished install. The upgrade
+// must still be admitted and run to its verified end.
+func testUpgradeLongInstalled(t *testing.T, e *m8UpgEnv) {
+	t.Helper()
+	ctx := t.Context()
+	m8ActExpire(t, e.f, e.install)
+	m8InstallExpire(t, e.f, e.install)
+
+	journal := repository.NewProbeInstallJournalStore(e.f.db)
+	observed, err := journal.ObserveInstall(ctx, e.install)
+	if err != nil {
+		t.Fatalf("observe the install as the file check does: %v", err)
+	}
+	if observed.State != domain.ProbeInstallInterrupted || observed.ErrorCode != "deadline_expired" {
+		t.Fatalf("observed install = %s/%s, want the expired state this test is about", observed.State, observed.ErrorCode)
+	}
+
+	op, fresh := e.start(1)
+	if !fresh || op.State != "queued" {
+		t.Fatalf("upgrade of a long-installed probe: fresh=%v op=%+v", fresh, op)
+	}
+	if err := e.store.Consume(ctx, op.Intent, m8UpgradeNonce(1)); err != nil {
+		t.Fatalf("consume: %v", err)
+	}
+	e.reconnect(e.target.Version)
+	if err := e.store.Confirm(ctx, op.Intent); err != nil {
+		t.Fatalf("confirm: %v", err)
+	}
+	if err := e.store.Finish(ctx, op.Intent, "verified"); err != nil {
+		t.Fatalf("finish: %v", err)
+	}
+	e.pinOK(e.target.Version)
+}
+
+// testUpgradeUnfinishedInstall proves that only the passed deadline is
+// forgiven. An install interrupted for any other reason, or one with a step
+// whose outcome is unknown, is not a base for an upgrade.
+func testUpgradeUnfinishedInstall(t *testing.T, e *m8UpgEnv) {
+	t.Helper()
+	ctx := t.Context()
+	refused := func(what string) {
+		t.Helper()
+		if _, _, err := e.store.Start(ctx, e.request(1, e.target)); !errors.Is(err, ports.ErrConflict) {
+			t.Fatalf("%s must conflict, got %v", what, err)
+		}
+		e.rows(0)
+	}
+	if _, err := e.f.db.ExecContext(ctx, "UPDATE probe_install_operations SET state = 'interrupted', error_code = 'owner_interrupted' WHERE operation_id = ?", e.install); err != nil {
+		t.Fatal(err)
+	}
+	refused("an owner-interrupted install")
+
+	m8ActExpire(t, e.f, e.install)
+	m8InstallExpire(t, e.f, e.install)
+	if _, err := e.f.db.ExecContext(ctx, "UPDATE probe_install_operations SET error_code = 'deadline_expired', updated_at = deadline_at WHERE operation_id = ?", e.install); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := e.f.db.ExecContext(ctx, "UPDATE probe_install_resources SET state = 'unknown', error_code = 'deadline_expired', finished_at = (SELECT deadline_at FROM probe_install_operations WHERE operation_id = ?) WHERE operation_id = ? AND kind = 'service'", e.install, e.install); err != nil {
+		t.Fatal(err)
+	}
+	refused("an expired install with an unknown step")
 }

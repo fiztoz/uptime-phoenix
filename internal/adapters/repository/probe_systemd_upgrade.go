@@ -31,13 +31,33 @@ type upgradeRow struct {
 	Nonce                                                  *string
 }
 
+// upgradeInstallComplete reports whether every install step was applied. The
+// install deadline limits the installation, not the life of the probe: reading
+// a finished install after that deadline still records it as interrupted, and
+// the file check in front of every upgrade is such a read. Whether the probe is
+// enrolled and live is checked separately, by upgradeEnrollment and upgradeLive.
+func upgradeInstallComplete(op domain.ProbeInstallOperation) bool {
+	switch {
+	case op.State == domain.ProbeInstallResourcesReady:
+		return true
+	case op.State != domain.ProbeInstallInterrupted || op.ErrorCode != "deadline_expired":
+		return false
+	}
+	for _, r := range op.Resources {
+		if r.State != domain.ProbeInstallResourceApplied {
+			return false
+		}
+	}
+	return len(op.Resources) > 0
+}
+
 func upgradeStage(g probeInstallGraph) (domain.ProbeBinaryStageIntent, error) {
 	var zero domain.ProbeBinaryStageIntent
 	op, err := g.receipt()
 	if err != nil {
 		return zero, err
 	}
-	if op.State != domain.ProbeInstallResourcesReady || op.Identity.Mode != domain.ProbeInstallSystemd {
+	if !upgradeInstallComplete(op) || op.Identity.Mode != domain.ProbeInstallSystemd {
 		return zero, ports.ErrConflict
 	}
 	for _, r := range op.Resources {
