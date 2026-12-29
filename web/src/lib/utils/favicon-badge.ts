@@ -7,7 +7,9 @@ let canvas: HTMLCanvasElement | null = null;
 let baseImage: HTMLImageElement | null = null;
 let currentBadge: "none" | "down" = "none";
 
-const FAVICON_HREF = "/brand/phoenix-mascot.png";
+// A 64px copy of phoenix-mascot.png. Every page loads it, and the original has
+// almost 1 MB.
+const FAVICON_HREF = "/brand/favicon.png";
 const BADGE_COLOR = "#ef4444"; // red-500
 const BADGE_RADIUS = 5;
 

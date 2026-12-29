@@ -11,8 +11,8 @@ declare global {
 
   interface Window {
     /**
-     * E2E hook: append-only log of WS events observed by the realtime store
-     * (see lib/stores/ws.svelte.ts `appendWsDebugEvent`). Tests reset this via
+     * E2E hook: log of the newest WS events observed by the realtime store
+     * (see lib/ws-debug-log.ts). Tests reset this via
      * `page.addInitScript` before asserting on WS activity.
      */
     __phoenixWsEventLog?: Array<{

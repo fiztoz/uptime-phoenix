@@ -72,7 +72,7 @@ The brand mark is a compact baby phoenix holding a circular live-status node. It
 **Usage rules:**
 - In the sidebar brand lockup: `<BrandMark size={22} />` inside a `h-9 w-9 rounded-xl border border-border bg-elevated shadow-lg shadow-primary/20` container.
 - In loading state: `<BrandMark size={22} />` + `<span class="animate-pulse-dot">Loading…</span>`.
-- As favicon: use `/brand/phoenix-mascot.png`; the dynamic badge utility composes its down-state badge over this same transparent source.
+- As favicon: use `/brand/favicon.png`, a 64×64 copy of `phoenix-mascot.png`; the dynamic badge utility composes its down-state badge over this same transparent image. Export it again when the master changes.
 - `mono={true}` for any context where the ember gradient would clash (e.g., inside a danger-toned surface).
 
 ### Wordmark
@@ -943,6 +943,7 @@ Firefox thin scrollbar: `scrollbar-width: thin; scrollbar-color: oklch(1 0 0 / 0
 | All design tokens (CSS vars + Tailwind) | `web/src/app.css` |
 | Uptime Phoenix mascot brand mark component | `web/src/lib/components/BrandMark.svelte` |
 | Approved mascot artwork and favicon source | `web/static/brand/phoenix-mascot.png` |
+| Favicon, 64×64 copy of the artwork | `web/static/brand/favicon.png` |
 | Static fallback favicon SVG | `web/static/favicon.svg` |
 | Skeleton primitive | `web/src/lib/components/Skeleton.svelte` |
 | Empty-state primitive | `web/src/lib/components/EmptyState.svelte` |

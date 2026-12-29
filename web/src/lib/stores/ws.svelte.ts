@@ -9,6 +9,7 @@
 import { dashboardInsights } from "#lib/api/insights.js";
 import { monitorGroupsCatalog } from "#lib/api/monitorGroups.js";
 import { api } from "#lib/api/client.js";
+import { appendBounded, type WsDebugEvent } from "#lib/ws-debug-log.js";
 import { websocketURL } from "#lib/ws-url.js";
 import type { Status } from "#lib/monitor-types.js";
 import {
@@ -143,19 +144,13 @@ export interface WsEvent {
   payload: unknown;
 }
 
-export interface WsDebugEvent {
-  type: string;
-  monitorId?: number;
-  at: string;
-}
-
 function appendWsDebugEvent(type: string, monitorId?: number) {
   if (typeof globalThis === "undefined") return;
   const w = globalThis as typeof globalThis & {
     __phoenixWsEventLog?: WsDebugEvent[];
   };
   if (!w.__phoenixWsEventLog) w.__phoenixWsEventLog = [];
-  w.__phoenixWsEventLog.push({
+  appendBounded(w.__phoenixWsEventLog, {
     type,
     monitorId,
     at: new Date().toISOString(),
