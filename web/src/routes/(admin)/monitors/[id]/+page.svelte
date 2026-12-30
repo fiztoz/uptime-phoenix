@@ -48,6 +48,7 @@
   import Skeleton from "#lib/components/Skeleton.svelte";
   import WebMcpConsent from "#lib/components/WebMcpConsent.svelte";
   import { monitorsApi } from "#lib/api/monitors.js";
+  import { errorCode } from "#lib/api/probes.js";
   import type { Monitor } from "#lib/stores/ws.svelte.js";
   import {
     acceptLiveHeartbeat,
@@ -1010,7 +1011,11 @@
       if (chartRange) writeChartRange(url, chartRange, chartZone);
       void goto(url);
     } catch (e: any) {
-      toast.error(e?.message || m.monitor_detail_page_clone_failed());
+      toast.error(
+        errorCode(e) === "clone_credentials_forbidden"
+          ? m.monitor_detail_clone_credentials_forbidden()
+          : e?.message || m.monitor_detail_page_clone_failed(),
+      );
     } finally {
       actionLoading = false;
     }

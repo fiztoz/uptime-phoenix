@@ -168,7 +168,7 @@
         ]
       : []),
     ...(connectedAppsShown ? [{ id: "connected-apps", label: m.connected_apps_title() }] : []),
-    ...(automationKeysShown ? [{ id: "automation-keys", label: "Automation Keys" }] : []),
+    ...(automationKeysShown ? [{ id: "automation-keys", label: m.settings_nav_automation_keys() }] : []),
     ...(canManageKeys ? [{ id: "api-keys", label: isAdmin ? "API Keys" : m.access_my_keys() }] : []),
   ]);
 

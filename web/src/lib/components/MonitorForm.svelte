@@ -452,13 +452,13 @@
     if (key === "interval") {
       const n = Number(formData.interval);
       const ok = Number.isFinite(n) && n >= 10;
-      setFieldError(key, ok ? null : "Interval must be at least 10 seconds");
+      setFieldError(key, ok ? null : m.monitor_form_interval_min());
       return ok;
     }
     if (key === "timeout") {
       const n = Number(formData.timeout);
       const ok = Number.isFinite(n) && n >= 1;
-      setFieldError(key, ok ? null : "Timeout must be at least 1 second");
+      setFieldError(key, ok ? null : m.monitor_form_timeout_min());
       return ok;
     }
     const cfg = monitorTypeConfig[selectedType];
@@ -529,7 +529,7 @@
       recordError(
         "interval",
         "monitor-interval",
-        "Interval must be at least 10 seconds",
+        m.monitor_form_interval_min(),
       );
     }
     const timeoutVal = Number(formData.timeout);
@@ -537,7 +537,7 @@
       recordError(
         "timeout",
         "monitor-timeout",
-        "Timeout must be at least 1 second",
+        m.monitor_form_timeout_min(),
       );
     }
     if (

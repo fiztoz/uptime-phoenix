@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"sync"
 	"testing"
 
@@ -1073,8 +1074,9 @@ func TestRBAC_Clone_CrossUserAllowedWithViewAndCreate_HiddenReturns404(t *testin
 	// (d) A visible monitor that stores credentials needs an admin, because the
 	// clone's owner could point the copied credentials at another host.
 	secretPath := "/api/monitors/" + intToStr(secretMon.ID) + "/clone"
-	if rec := h.do(t, http.MethodPost, secretPath, h.creatorToken, nil); rec.Code != http.StatusForbidden {
-		t.Fatalf("creator secret clone = %d (%s); want 403", rec.Code, rec.Body.String())
+	if rec := h.do(t, http.MethodPost, secretPath, h.creatorToken, nil); rec.Code != http.StatusForbidden ||
+		!strings.Contains(rec.Body.String(), `"code":"clone_credentials_forbidden"`) {
+		t.Fatalf("creator secret clone = %d (%s); want 403 with its code", rec.Code, rec.Body.String())
 	}
 	if rec := h.do(t, http.MethodPost, secretPath, h.adminToken, nil); rec.Code != http.StatusCreated {
 		t.Fatalf("admin secret clone = %d (%s); want 201", rec.Code, rec.Body.String())
