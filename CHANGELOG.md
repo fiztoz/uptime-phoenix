@@ -21,7 +21,8 @@ keyboard, a phone and the light theme. It has no database migration. See the
 
 - **An administrator can filter the status notices by status page** and start a new notice
   from the same page. It also links to the live alerts.
-- The Alerts page has a **Refresh** button and can show the full text of long messages.
+- The Alerts page updates by itself when a monitor changes its status. It also has a
+  **Refresh** button and can show the full text of long messages.
 - Maintenance windows show whether they are in progress, scheduled, recurring, ended or
   disabled. A window in the past was shown as active. The form can filter the monitors and
   select them all at once.
@@ -64,13 +65,6 @@ keyboard, a phone and the light theme. It has no database migration. See the
 - The password fields for two-factor sign-in and for passkeys in Settings no longer fill each
   other.
 - A date and time field accepts a time without a date and then uses today.
-
-### Known problems
-
-- The page jumps to the top when you search or filter on the dashboard, or choose another
-  period, time zone or region on the page of a monitor.
-- The Alerts page usually does not update by itself when an alert starts or ends. Use
-  **Refresh**.
 
 <a id="upgrade-notes-for-079"></a>
 
