@@ -579,7 +579,9 @@
                   onclick={() => toggleExpanded(alert.id)}
                   class="mt-1 text-xs font-medium text-primary hover:underline"
                 >
-                  {expandedAlertIds[alert.id] ? "Show less" : "Show more"}
+                  {expandedAlertIds[alert.id]
+                    ? m.alerts_message_show_less()
+                    : m.alerts_message_show_more()}
                 </button>
               {/if}
               <p class="mt-2 text-xs text-muted-foreground">

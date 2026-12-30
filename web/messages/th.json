@@ -1499,5 +1499,21 @@
   "monitor_detail_clone_message": "การดำเนินการนี้จะสร้างสำเนาของ \"{name}\" ด้วยการตั้งค่าเดียวกัน",
   "settings_back_to_top": "บนสุด",
   "notifications_channels_heading": "ช่องทางการแจ้งเตือน",
-  "monitors_clear_filters": "ล้างตัวกรอง"
+  "monitors_clear_filters": "ล้างตัวกรอง",
+  "monitor_form_interval_min": "ช่วงเวลาต้องไม่น้อยกว่า 10 วินาที",
+  "monitor_form_timeout_min": "Timeout ต้องไม่น้อยกว่า 1 วินาที",
+  "alerts_message_show_more": "แสดงเพิ่มเติม",
+  "alerts_message_show_less": "แสดงน้อยลง",
+  "probes_toast_status_updated": "อัปเดตสถานะโพรบแล้ว",
+  "probes_toast_enrollment_started": "เริ่มการลงทะเบียนแล้ว",
+  "probes_toast_rotation_started": "เริ่มเปลี่ยนข้อมูลรับรองแล้ว",
+  "probes_toast_reset_requested": "ส่งคำขอรีเซ็ตสตรีมแล้ว",
+  "probes_toast_deleted": "ลบโพรบแล้ว",
+  "settings_nav_automation_keys": "คีย์สำหรับระบบอัตโนมัติ",
+  "monitor_detail_clone_credentials_forbidden": "เฉพาะผู้ดูแลระบบเท่านั้นที่โคลนมอนิเตอร์ของผู้ใช้อื่นที่มีข้อมูลรับรองได้",
+  "status_page_health_no_services": "ไม่มีบริการ",
+  "status_page_health_empty_title": "ยังไม่ได้ตั้งค่าบริการ",
+  "status_page_health_empty_subtitle": "เพิ่มมอนิเตอร์ในหน้าสถานะนี้เพื่อแสดงความพร้อมใช้งานแบบเรียลไทม์",
+  "status_page_health_unknown_title": "ไม่ทราบสถานะ",
+  "status_page_health_unknown_subtitle": "มีบริการอย่างน้อยหนึ่งรายการที่ยังไม่ได้รายงานสถานะ"
 }

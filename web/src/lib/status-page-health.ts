@@ -1,3 +1,5 @@
+import * as m from "#lib/paraglide/messages.js";
+
 export type IncidentStyle = "info" | "warning" | "danger" | "success";
 export type OverallLevel = "empty" | "operational" | "degraded" | "outage";
 
@@ -64,7 +66,10 @@ export const BANNER_TOKENS: Record<
   }
 > = {
   empty: {
-    label: "No services",
+    // Read on access, so the label follows the active language.
+    get label() {
+      return m.status_page_health_no_services();
+    },
     tint: "border-border bg-card/80",
     chip: "bg-muted text-muted-foreground",
     pill: "border-border bg-muted/60 text-muted-foreground",
@@ -125,8 +130,8 @@ export function bannerCopy(
 ): { title: string; subtitle: string } {
   if (level === "empty") {
     return {
-      title: "No services configured",
-      subtitle: "Add monitors to this status page to show live availability.",
+      title: m.status_page_health_empty_title(),
+      subtitle: m.status_page_health_empty_subtitle(),
     };
   }
   if (level === "operational") {
@@ -138,8 +143,8 @@ export function bannerCopy(
   if (level === "degraded") {
     if (activeIncidentCount === 0) {
       return {
-        title: "Status Unknown",
-        subtitle: "One or more services have not reported status yet",
+        title: m.status_page_health_unknown_title(),
+        subtitle: m.status_page_health_unknown_subtitle(),
       };
     }
     return {
@@ -169,7 +174,7 @@ export function footerCopy(
 
   switch (level) {
     case "empty":
-      return "No services configured";
+      return m.status_page_health_empty_title();
     case "operational":
       return "All systems operational";
     case "degraded":

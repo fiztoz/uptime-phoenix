@@ -129,7 +129,7 @@
         enabled: !probe.enabled,
         revision: probe.revision,
       });
-    }, "Probe status updated");
+    }, m.probes_toast_status_updated());
   }
   function enroll(event: SubmitEvent) {
     event.preventDefault();
@@ -142,7 +142,7 @@
           submittedToken,
           enrollmentStream.trim(),
         );
-    }, "Enrollment started");
+    }, m.probes_toast_enrollment_started());
   }
   function rotate() {
     void run(async () => {
@@ -151,7 +151,7 @@
           probe.id,
           (BigInt(probe.credential_version) + 1n).toString(),
         );
-    }, "Credential rotation started");
+    }, m.probes_toast_rotation_started());
   }
   function reset(event: SubmitEvent) {
     event.preventDefault();
@@ -159,7 +159,7 @@
     void run(async () => {
       if (probe)
         receipt = await probesApi.reset(probe.id, stream, resetOperationId);
-    }, "Stream reset requested");
+    }, m.probes_toast_reset_requested());
   }
   function confirmAction(event: SubmitEvent) {
     event.preventDefault();
@@ -167,7 +167,7 @@
       if (!probe) return;
       if (destructive === "delete") {
         await probesApi.remove(probe.id);
-        toast.success("Probe deleted");
+        toast.success(m.probes_toast_deleted());
         await goto(resolve("probes"));
       } else {
         const result = await probesApi.revoke(probe.id, reason);
