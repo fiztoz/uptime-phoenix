@@ -11,6 +11,82 @@ at the bottom.
 
 ## [Unreleased]
 
+## [0.7.9] — 2026-12-31
+
+This version reworks the admin pages: a grouped menu, clearer forms and better use with a
+keyboard, a phone and the light theme. It has no database migration. See the
+[upgrade notes](#upgrade-notes-for-079).
+
+### Added
+
+- **An administrator can filter the status notices by status page** and start a new notice
+  from the same page. It also links to the live alerts.
+- The Alerts page has a **Refresh** button and can show the full text of long messages.
+- Maintenance windows show whether they are in progress, scheduled, recurring, ended or
+  disabled. A window in the past was shown as active. The form can filter the monitors and
+  select them all at once.
+- A backup file can be dropped on the Backup page. The result of an import also counts
+  monitor groups, group notification links and probes.
+- The new texts are in English and Thai.
+
+### Changed
+
+- The menu is grouped by task. **Incidents** is now called **Status Notices**, because it
+  lists the notices on your status pages, not the outages of your monitors. Its address is
+  still `/incidents`.
+- The status in the top bar opens the dashboard, with only the monitors that are down if
+  there are any. The second copy of it at the bottom of the menu is gone.
+- The monitor form shows each error next to its field and keeps its buttons in view. If you
+  changed a field, Escape or a click outside the form asks before it discards the change.
+  **Cancel** and **X** still close it at once.
+- The monitor form no longer saves an interval below 10 seconds or a timeout below 1 second.
+- The form of an HTTP monitor no longer has "Request timeout (s)". It never had an effect,
+  because every check uses the **Timeout** of the monitor. The request body is only shown
+  for POST, PUT and PATCH.
+- Cloning a monitor asks for confirmation first.
+- The time zone of the monitor page can be chosen without opening the custom range, and the
+  recent checks and the status history follow it.
+- Text and buttons have more contrast, above all in the light theme. Insights shows cards
+  instead of a wide table on a phone.
+
+### Fixed
+
+- Cloning a monitor of another user always failed, even for an administrator. An
+  administrator can now clone the monitors of every user. Others can clone one that they can
+  see if they may create monitors in its folder. Only an administrator can clone another
+  user's monitor that stores credentials, such as a password or a token, or any monitor that
+  remote probes check.
+- A public status page without monitors said that all systems are operational. It now says
+  that no services are configured. A page with a monitor that has not reported yet no longer
+  says "0 active incidents in progress".
+- Backup: if you edited the pasted JSON after its review, the import still used the text from
+  before the edit. An edit now needs a new review.
+- The password fields for two-factor sign-in and for passkeys in Settings no longer fill each
+  other.
+- A date and time field accepts a time without a date and then uses today.
+
+### Known problems
+
+- The page jumps to the top when you search or filter on the dashboard, or choose another
+  period, time zone or region on the page of a monitor.
+- The Alerts page usually does not update by itself when an alert starts or ends. Use
+  **Refresh**.
+
+<a id="upgrade-notes-for-079"></a>
+
+### Upgrade notes
+
+- Nothing to change in the settings. You can go back to 0.7.8 on the same database.
+- Users who may create monitors can now clone monitors of other users in the folders that
+  they can use. Check who may create monitors if you don't want that.
+- A monitor with an interval below 10 seconds, for example one made through the API, keeps
+  running as it is. To save it in the form, set 10 seconds or more.
+- An HTTP monitor that uses another method than POST, PUT or PATCH still sends its saved
+  request body, but the form no longer shows it. Choose POST for a moment to see or empty it.
+- From an older version, follow the [upgrade notes for 0.7.7](#upgrade-notes-for-077) as
+  well.
+- Remote probes keep working on 0.7.3.
+
 ## [0.7.8] — 2026-12-30
 
 This version only fixes the layout of the Settings page. It has no database migration and
