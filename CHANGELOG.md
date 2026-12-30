@@ -11,6 +11,42 @@ at the bottom.
 
 ## [Unreleased]
 
+## [0.7.7] — 2026-12-30
+
+An administrator can now choose what a connected app may do, and three MCP tools no longer
+run out of time on large databases. This version has no database migration. See the
+[upgrade notes](#upgrade-notes-for-077).
+
+### Added
+
+- **Choose what a connected app may do.** An app that signs in through the browser was always
+  read-only. On the consent page an administrator can now also let it read regional health and
+  incidents, or make changes: pause and resume monitors, acknowledge alerts and create
+  maintenance windows. Every app still starts read-only, and Settings shows what each one may
+  do. Connected apps keep the access they have; to change it, disconnect and connect again.
+
+### Fixed
+
+- Choosing another app under **Settings → Connected apps → Connect an app** scrolled the page
+  away and left it blank. The upload buttons of the status page form had the same fault.
+- The MCP tools `phoenix_list_monitors` and `phoenix_get_health_summary` ran out of time on a
+  database with many checks, because they sorted the whole history of every monitor.
+  `phoenix_find_related_failures` reads far less and is no longer slowed down by them.
+- `phoenix_get_availability_report` gives the uptime of monitors checked from several regions.
+  It used to answer "unavailable".
+
+<a id="upgrade-notes-for-077"></a>
+
+### Upgrade notes
+
+- Nothing to change in the settings. Connected apps stay read-only until you disconnect
+  them and connect them again.
+- You can go back to 0.7.6 on the same database. It refuses an app that was given more than
+  read access, so connect such an app again after going back.
+- From an older version, follow the [upgrade notes for 0.7.6](#upgrade-notes-for-076) as
+  well.
+- Remote probes keep working on 0.7.3.
+
 ## [0.7.6] — 2026-12-30
 
 The monitor page is rebuilt for monitors that are checked from several regions, and their
