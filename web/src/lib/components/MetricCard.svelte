@@ -18,9 +18,8 @@
 <div class="rounded-xl border border-border bg-card p-4">
   <div class="eyebrow">{label}</div>
   <div
-    class="mt-1 text-2xl font-semibold tabular-nums tracking-tight
-		{highlight
-      ? 'underline decoration-success decoration-2 underline-offset-4'
+    class="mt-1 whitespace-nowrap text-2xl font-semibold tabular-nums tracking-tight {highlight
+      ? 'text-foreground'
       : ''}"
   >
     {value}{#if unit}<span

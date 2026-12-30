@@ -12,6 +12,14 @@ const focusableSelector = [
   '[tabindex]:not([tabindex="-1"])',
 ].join(",");
 
+const openOverlaySelector =
+  '[data-select-content][data-state="open"], [data-popover-content][data-state="open"], [role="listbox"]';
+
+/** Returns true when a nested dropdown, popover, or listbox should consume Escape first. */
+export function hasOpenNestedOverlay(root: ParentNode = document): boolean {
+  return root.querySelector(openOverlaySelector) !== null;
+}
+
 /** Keeps keyboard focus inside an open modal and restores it when the modal closes. */
 export function modalFocus(node: HTMLElement, options: ModalFocusOptions) {
   const returnFocus =
@@ -35,6 +43,7 @@ export function modalFocus(node: HTMLElement, options: ModalFocusOptions) {
 
   function handleKeydown(event: KeyboardEvent) {
     if (event.key === "Escape") {
+      if (event.defaultPrevented || hasOpenNestedOverlay()) return;
       event.preventDefault();
       currentOptions.onClose();
       return;

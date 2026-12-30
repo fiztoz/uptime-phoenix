@@ -133,7 +133,7 @@
     {#if !showSignals}
       <div>
         <div
-          class="text-[10px] font-medium uppercase tracking-wider text-faint"
+          class="text-[11px] font-medium uppercase tracking-wider text-faint"
         >
           {m.dashboard_wallboard_response()}
         </div>
@@ -152,7 +152,7 @@
       </div>
     {/if}
     <div class={showSignals ? "" : "text-right"}>
-      <div class="text-[10px] font-medium uppercase tracking-wider text-faint">
+      <div class="text-[11px] font-medium uppercase tracking-wider text-faint">
         {m.dashboard_wallboard_last_check()}
       </div>
       <div class="mt-1 font-mono text-xs tabular-nums text-muted-foreground">

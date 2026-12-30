@@ -305,8 +305,10 @@
 </button>
 
 {#if active}
-	<section
+	<div
 		class="fixed inset-0 z-[100] flex min-h-dvh flex-col overflow-hidden bg-background text-foreground"
+		role="dialog"
+		aria-modal="true"
 		aria-label={m.dashboard_wallboard_title()}
 		data-testid="dashboard-wallboard"
 	>
@@ -408,7 +410,7 @@
 			style:height={statsPx != null ? `${statsPx}px` : undefined}
 		>
 			<div class="flex flex-col justify-center border-r border-border px-4 py-2.5">
-				<div class="text-[10px] font-medium uppercase tracking-wider text-faint">
+				<div class="text-[11px] font-medium uppercase tracking-wider text-faint">
 					{m.dashboard_total_monitors()}
 				</div>
 				<div
@@ -419,7 +421,7 @@
 				</div>
 			</div>
 			<div class="flex flex-col justify-center border-r border-border px-4 py-2.5">
-				<div class="text-[10px] font-medium uppercase tracking-wider text-faint">
+				<div class="text-[11px] font-medium uppercase tracking-wider text-faint">
 					{m.dashboard_up()}
 				</div>
 				<div
@@ -432,7 +434,7 @@
 				</div>
 			</div>
 			<div class="flex flex-col justify-center border-r border-border px-4 py-2.5">
-				<div class="text-[10px] font-medium uppercase tracking-wider text-faint">
+				<div class="text-[11px] font-medium uppercase tracking-wider text-faint">
 					{m.dashboard_down()}
 				</div>
 				<div
@@ -445,7 +447,7 @@
 				</div>
 			</div>
 			<div class="flex flex-col justify-center border-r border-border px-4 py-2.5">
-				<div class="text-[10px] font-medium uppercase tracking-wider text-faint">
+				<div class="text-[11px] font-medium uppercase tracking-wider text-faint">
 					{m.status_pending()}
 				</div>
 				<div
@@ -458,7 +460,7 @@
 				</div>
 			</div>
 			<div class="flex flex-col justify-center border-r border-border px-4 py-2.5">
-				<div class="text-[10px] font-medium uppercase tracking-wider text-faint">
+				<div class="text-[11px] font-medium uppercase tracking-wider text-faint">
 					{m.status_maintenance()}
 				</div>
 				<div
@@ -469,7 +471,7 @@
 				</div>
 			</div>
 			<div class="flex flex-col justify-center border-r border-border px-4 py-2.5">
-				<div class="text-[10px] font-medium uppercase tracking-wider text-faint">
+				<div class="text-[11px] font-medium uppercase tracking-wider text-faint">
 					{m.status_paused()}
 				</div>
 				<div
@@ -480,7 +482,7 @@
 				</div>
 			</div>
 			<div class="flex flex-col justify-center border-r border-border px-4 py-2.5">
-				<div class="text-[10px] font-medium uppercase tracking-wider text-faint">
+				<div class="text-[11px] font-medium uppercase tracking-wider text-faint">
 					{m.dashboard_avg_response()}
 				</div>
 				<div
@@ -491,7 +493,7 @@
 				</div>
 			</div>
 			<div class="flex flex-col justify-center px-4 py-2.5">
-				<div class="text-[10px] font-medium uppercase tracking-wider text-faint">
+				<div class="text-[11px] font-medium uppercase tracking-wider text-faint">
 					{m.dashboard_uptime()}
 				</div>
 				<div
@@ -576,5 +578,5 @@
 			{/if}
 		</div>
 		</div>
-	</section>
+	</div>
 {/if}

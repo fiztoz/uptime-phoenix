@@ -1,6 +1,11 @@
 /// <reference types="bun-types" />
 import { describe, expect, test } from "bun:test";
-import { computeOverall, footerCopy, severityOf } from "./status-page-health";
+import {
+  bannerCopy,
+  computeOverall,
+  footerCopy,
+  severityOf,
+} from "./status-page-health";
 
 describe("computeOverall", () => {
   test("is operational with no downs or active incidents", () => {
@@ -41,6 +46,24 @@ describe("computeOverall", () => {
     expect(severityOf("legacy").style).toBe("info");
     expect(computeOverall([{ status: "up" }], [{}])).toBe("degraded");
   });
+
+  test("is empty when no monitors or active incidents are configured", () => {
+    expect(computeOverall([], [])).toBe("empty");
+    expect(bannerCopy("empty", 0, 0).title).toBe("No services configured");
+  });
+});
+
+describe("bannerCopy", () => {
+  test("reports unknown status instead of zero active incidents when degraded without incidents", () => {
+    expect(bannerCopy("degraded", 0, 0)).toEqual({
+      title: "Status Unknown",
+      subtitle: "One or more services have not reported status yet",
+    });
+    expect(bannerCopy("degraded", 0, 2)).toEqual({
+      title: "Active Incidents",
+      subtitle: "2 active incidents in progress",
+    });
+  });
 });
 
 describe("footerCopy", () => {
@@ -51,6 +74,7 @@ describe("footerCopy", () => {
   });
 
   test("never claims normal operation during degraded health or an outage", () => {
+    expect(footerCopy(undefined, "empty")).toBe("No services configured");
     expect(footerCopy(undefined, "operational")).toBe(
       "All systems operational",
     );

@@ -4,8 +4,9 @@
   Freezes the bar while hovered so live WS updates do not shift segments under the cursor.
 -->
 <script lang="ts">
-  import { timeFormat } from "d3-time-format";
+  import { timeFormat, utcFormat } from "d3-time-format";
   import type { Heartbeat } from "#lib/api/heartbeats.js";
+  import type { ChartZone } from "#lib/chart-range.js";
   import { heartbeatMessage } from "#lib/heartbeat-message.js";
   import { overallReasonTexts } from "#lib/overall-reason-texts.js";
   import { uniqueKeys } from "#lib/utils/chart.js";
@@ -17,6 +18,7 @@
     heartbeats: Heartbeat[];
     maxChecks?: number;
     overall?: boolean;
+    zone?: ChartZone;
     /** Set when the last load failed: shown with a Retry, never as "no checks". */
     loadError?: string | null;
     onRetry?: () => void;
@@ -26,11 +28,21 @@
     heartbeats,
     maxChecks = 60,
     overall = false,
+    zone = "local",
     loadError = null,
     onRetry,
   }: Props = $props();
 
-  const formatTime = timeFormat("%Y-%m-%d %H:%M:%S");
+  const formatLocal = timeFormat("%Y-%m-%d %H:%M:%S");
+  const formatUtc = utcFormat("%Y-%m-%d %H:%M:%S UTC");
+  const localTzLabel = Intl.DateTimeFormat()
+    .resolvedOptions()
+    .timeZone;
+  function formatTime(date: Date): string {
+    return zone === "utc"
+      ? formatUtc(date)
+      : `${formatLocal(date)} ${localTzLabel}`;
+  }
 
   const liveSegments = $derived.by(() => {
     return [...heartbeats]
@@ -41,11 +53,18 @@
   let isHovering = $state(false);
   let frozenSegments = $state<Heartbeat[]>([]);
   let hoveredIndex = $state<number | null>(null);
+  let activeIndex = $state<number | null>(null);
   let barEl = $state<HTMLDivElement | null>(null);
+  let segmentButtons: (HTMLButtonElement | undefined)[] = [];
   let tooltipX = $state(0);
 
   const segments = $derived(isHovering ? frozenSegments : liveSegments);
   const segmentKeys = $derived(uniqueKeys(segments, (hb) => `${hb.id}-${hb.time}`));
+  const rovingIndex = $derived(
+    activeIndex !== null && activeIndex < segments.length
+      ? activeIndex
+      : Math.max(0, segments.length - 1),
+  );
 
   /** Requested window of the strip (the page asks for the last 24h). */
   const WINDOW_HOURS = 24;
@@ -109,12 +128,15 @@
 
   function handleSegmentEnter(index: number, event: MouseEvent | FocusEvent) {
     hoveredIndex = index;
-    const target = event.currentTarget as HTMLDivElement;
+    activeIndex = index;
+    const target = event.currentTarget as HTMLElement;
     const bar = barEl;
     if (!bar) return;
     const barRect = bar.getBoundingClientRect();
     const segRect = target.getBoundingClientRect();
-    tooltipX = segRect.left - barRect.left + segRect.width / 2;
+    const rawX = segRect.left - barRect.left + segRect.width / 2;
+    const halfTip = Math.min(130, barRect.width / 2);
+    tooltipX = Math.max(halfTip, Math.min(barRect.width - halfTip, rawX));
   }
 
   function handleSegmentLeave() {
@@ -130,6 +152,19 @@
     queueMicrotask(() => {
       if (!barEl?.contains(document.activeElement)) handleBarLeave();
     });
+  }
+
+  function handleBarKeydown(event: KeyboardEvent) {
+    if (segments.length === 0) return;
+    let next: number | null = null;
+    if (event.key === "ArrowRight") next = Math.min(segments.length - 1, rovingIndex + 1);
+    else if (event.key === "ArrowLeft") next = Math.max(0, rovingIndex - 1);
+    else if (event.key === "Home") next = 0;
+    else if (event.key === "End") next = segments.length - 1;
+    if (next === null) return;
+    event.preventDefault();
+    activeIndex = next;
+    segmentButtons[next]?.focus();
   }
 
   const hoveredBeat = $derived(
@@ -159,12 +194,13 @@
       <div
         bind:this={barEl}
         class="flex h-8 w-full items-stretch gap-[2px]"
-        role="group"
+        role="toolbar"
         aria-label="Recent check timeline"
         data-testid="recent-check-timeline"
         data-hover-paused={isHovering}
         onmouseenter={handleBarEnter}
         onmouseleave={handleBarLeave}
+        onkeydown={handleBarKeydown}
       >
         {#if layout.lead > 0}
           <!-- Before the first interval: the monitor did not exist yet. -->
@@ -183,6 +219,8 @@
           {@const lines = tooltipLines(hb, index)}
           <button
             type="button"
+            bind:this={segmentButtons[index]}
+            tabindex={index === rovingIndex ? 0 : -1}
             style:flex-grow={layout.weights[index]}
             data-status={hb.status}
             data-start={hb.time}
