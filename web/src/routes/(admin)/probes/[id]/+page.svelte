@@ -7,6 +7,7 @@
   import { goto } from "$app/navigation";
   import { resolve } from "$app/paths";
   import { ArrowLeft } from "@lucide/svelte";
+  import { toast } from "svelte-sonner";
   import { auth } from "#lib/stores/auth.svelte.js";
   import {
     probesApi,
@@ -84,13 +85,15 @@
     refreshes += 1;
     void load();
   }
-  async function run(action: () => Promise<void>) {
+  async function run(action: () => Promise<void>, successMessage?: string) {
     if (busy) return;
     busy = true;
     error = "";
     try {
       await action();
+      if (successMessage) toast.success(successMessage);
     } catch (e) {
+      // Shown in the page. A toast would cover the confirm button on phones.
       error = probeWriteErrorMessage(e, m.probes_save_failed());
     } finally {
       busy = false;
@@ -115,7 +118,7 @@
         revision: formRevision,
       });
       formRevision = probe.revision;
-    });
+    }, m.monitor_form_updated_toast());
   }
   function toggle() {
     void run(async () => {
@@ -126,7 +129,7 @@
         enabled: !probe.enabled,
         revision: probe.revision,
       });
-    });
+    }, "Probe status updated");
   }
   function enroll(event: SubmitEvent) {
     event.preventDefault();
@@ -139,7 +142,7 @@
           submittedToken,
           enrollmentStream.trim(),
         );
-    });
+    }, "Enrollment started");
   }
   function rotate() {
     void run(async () => {
@@ -148,7 +151,7 @@
           probe.id,
           (BigInt(probe.credential_version) + 1n).toString(),
         );
-    });
+    }, "Credential rotation started");
   }
   function reset(event: SubmitEvent) {
     event.preventDefault();
@@ -156,7 +159,7 @@
     void run(async () => {
       if (probe)
         receipt = await probesApi.reset(probe.id, stream, resetOperationId);
-    });
+    }, "Stream reset requested");
   }
   function confirmAction(event: SubmitEvent) {
     event.preventDefault();
@@ -164,6 +167,7 @@
       if (!probe) return;
       if (destructive === "delete") {
         await probesApi.remove(probe.id);
+        toast.success("Probe deleted");
         await goto(resolve("probes"));
       } else {
         const result = await probesApi.revoke(probe.id, reason);

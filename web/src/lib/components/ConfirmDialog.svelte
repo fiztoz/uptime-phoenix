@@ -32,6 +32,8 @@
 
 	function onKeydown(e: KeyboardEvent) {
 		if (e.key === 'Escape') {
+			// The Escape that opened this dialog from a form must not also close it.
+			if (e.defaultPrevented) return;
 			e.preventDefault();
 			confirmController.cancel();
 			return;

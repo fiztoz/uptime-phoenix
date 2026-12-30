@@ -12,6 +12,9 @@
 	let pendingDoc = $state<BackupDocument | Record<string, unknown> | null>(null);
 	let summary = $state<ImportSummary | null>(null);
 	let parseError = $state('');
+	let dragActive = $state(false);
+	let showZeroCounts = $state(false);
+	let confirmEl = $state<HTMLElement | null>(null);
 	const review = $derived(
 		pendingDoc ? inspectBackupDocument(pendingDoc) : null,
 	);
@@ -76,12 +79,20 @@
 			);
 		}
 	}
+	function scrollToConfirm() {
+		queueMicrotask(() => {
+			confirmEl?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+		});
+	}
+
 	function prepareImportFromText() {
 		parseError = '';
 		summary = null;
+		showZeroCounts = false;
 		try {
 			pendingDoc = parseDoc(pasteJSON);
 			confirmImport = true;
+			scrollToConfirm();
 		} catch (e: unknown) {
 			parseError = e instanceof Error ? e.message : m.backup_page_invalid_json();
 			pendingDoc = null;
@@ -89,23 +100,44 @@
 		}
 	}
 
-	async function onFileSelected(ev: Event) {
+	async function loadBackupFile(file: File | undefined) {
+		if (!file) return;
 		parseError = '';
 		summary = null;
-		const input = ev.target as HTMLInputElement;
-		const file = input.files?.[0];
-		if (!file) return;
+		showZeroCounts = false;
 		try {
 			const text = await file.text();
 			pasteJSON = text;
 			pendingDoc = parseDoc(text);
 			confirmImport = true;
+			scrollToConfirm();
 		} catch (e: unknown) {
 			parseError = e instanceof Error ? e.message : m.backup_page_read_file_failed();
 			pendingDoc = null;
 			confirmImport = false;
+		}
+	}
+
+	async function onFileSelected(ev: Event) {
+		const input = ev.target as HTMLInputElement;
+		try {
+			await loadBackupFile(input.files?.[0]);
 		} finally {
 			input.value = '';
+		}
+	}
+
+	async function onDropFile(ev: DragEvent) {
+		ev.preventDefault();
+		dragActive = false;
+		await loadBackupFile(ev.dataTransfer?.files?.[0]);
+	}
+
+	function handlePasteInput() {
+		parseError = '';
+		if (confirmImport || pendingDoc) {
+			confirmImport = false;
+			pendingDoc = null;
 		}
 	}
 
@@ -116,6 +148,7 @@
 			summary = await backupApi.import(pendingDoc);
 			confirmImport = false;
 			pendingDoc = null;
+			pasteJSON = '';
 			const skips = summary.skipped?.length ?? 0;
 			if (skips > 0) {
 				toast.success(m.backup_page_import_finished_skipped({ count: skips }));
@@ -146,15 +179,33 @@
 					{ label: m.nav_notifications(), value: summary.notifications_created },
 					{ label: m.backup_page_row_tags_created(), value: summary.tags_created },
 					{ label: m.backup_page_row_tags_reused(), value: summary.tags_reused },
+					...(summary.monitor_groups_created !== undefined
+						? [{ label: m.backup_summary_groups_created(), value: summary.monitor_groups_created }]
+						: []),
 					{ label: m.nav_monitors(), value: summary.monitors_created },
 					{ label: m.backup_page_row_monitor_tags(), value: summary.monitor_tags_created },
 					{ label: m.backup_page_row_monitor_notifications(), value: summary.monitor_notifications_created },
+					...(summary.group_notifications_created !== undefined
+						? [{ label: m.backup_summary_group_notifications_created(), value: summary.group_notifications_created }]
+						: []),
 					{ label: m.nav_status_pages(), value: summary.status_pages_created },
 					{ label: m.backup_page_row_status_page_monitors(), value: summary.status_page_monitors_created },
 					{ label: m.backup_page_row_cnames(), value: summary.status_page_cnames_created },
 					{ label: m.nav_incidents(), value: summary.incidents_created },
 					{ label: m.backup_page_row_maintenance_windows(), value: summary.maintenance_windows_created },
-					{ label: m.backup_page_row_maintenance_monitors(), value: summary.maintenance_monitors_created }
+					{ label: m.backup_page_row_maintenance_monitors(), value: summary.maintenance_monitors_created },
+					...(summary.probes_created !== undefined
+						? [{ label: m.backup_summary_probes_created(), value: summary.probes_created }]
+						: []),
+					...(summary.probes_reused !== undefined
+						? [{ label: m.backup_summary_probes_reused(), value: summary.probes_reused }]
+						: []),
+					...(summary.monitor_probe_sets_restored !== undefined
+						? [{ label: m.backup_summary_probe_sets_restored(), value: summary.monitor_probe_sets_restored }]
+						: []),
+					...(summary.probes !== undefined
+						? [{ label: m.probes_title(), value: summary.probes }]
+						: [])
 				]
 			: []
 	);
@@ -229,9 +280,19 @@
 					</p>
 				</div>
 
-				<label class="flex cursor-pointer flex-col items-center justify-center gap-2 rounded-lg border border-dashed border-border bg-background/40 px-4 py-6 text-sm text-muted-foreground transition-colors hover:border-primary/40 hover:bg-primary/5">
+				<label
+					ondragover={(e) => {
+						e.preventDefault();
+						dragActive = true;
+					}}
+					ondragleave={() => (dragActive = false)}
+					ondrop={onDropFile}
+					class="flex cursor-pointer flex-col items-center justify-center gap-2 rounded-lg border border-dashed px-4 py-6 text-sm text-muted-foreground transition-colors {dragActive
+						? 'border-primary bg-primary/10 text-foreground'
+						: 'border-border bg-background/40 hover:border-primary/40 hover:bg-primary/5'}"
+				>
 					<FileJson class="h-6 w-6" />
-					<span>{m.backup_page_choose_file_pre()} <code class="text-xs">.json</code> {m.backup_page_choose_file_post()}</span>
+					<span>{m.backup_drop_hint()}</span>
 					<input type="file" accept="application/json,.json" class="hidden" onchange={onFileSelected} />
 				</label>
 
@@ -244,9 +305,10 @@
 						class="min-h-[140px] w-full rounded-lg border border-border bg-background px-3 py-2 font-mono text-xs text-foreground placeholder:text-muted-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
 						placeholder={'{\n  "version": 1,\n  ...\n}'}
 						bind:value={pasteJSON}
+						oninput={handlePasteInput}
 					></textarea>
 					{#if parseError}
-						<p class="mt-1.5 text-sm text-destructive">{parseError}</p>
+						<p class="mt-1.5 text-sm text-destructive" role="alert">{parseError}</p>
 					{/if}
 					<button
 						type="button"
@@ -264,33 +326,51 @@
 
 	<!-- Confirm step -->
 	{#if confirmImport && pendingDoc}
-		<section class="rounded-xl border border-primary/30 bg-primary/5 p-5 shadow-sm">
+		<section
+			bind:this={confirmEl}
+			class="rounded-xl border border-primary/30 bg-primary/5 p-5 shadow-sm"
+		>
 			<h2 class="font-semibold">{m.backup_page_confirm_import_heading()}</h2>
 			<p class="mt-1 text-sm text-muted-foreground">
 				{m.backup_page_confirm_import_body()}
 			</p>
-      {#if review}
-        <p class="mt-3 text-sm">
-          {m.backup_page_review_version({ version: review.version })}
-        </p>
-        <p class="mt-1 text-xs text-muted-foreground">
-          {m.backup_page_review_validation_scope()}
-        </p>
-        <dl
-          class="mt-3 grid gap-2 sm:grid-cols-2"
-          data-testid="backup-review-counts"
-        >
-          {#each Object.entries(review.counts) as [key, count] (key)}
-            <div class="flex justify-between gap-3 text-sm">
-              <dt>{collectionLabels[key as BackupCollection]}</dt>
-              <dd>{count}</dd>
-            </div>
-          {/each}
-        </dl>
-        {#if review.total === 0}<p class="mt-3 text-sm">
-            {m.backup_page_no_objects()}
-          </p>{/if}
-      {/if}
+			{#if review}
+				{@const entries = Object.entries(review.counts)}
+				{@const nonZero = entries.filter(([, count]) => count > 0)}
+				{@const zeroCount = entries.length - nonZero.length}
+				{@const shownEntries = showZeroCounts || nonZero.length === 0 ? entries : nonZero}
+				<p class="mt-3 text-sm">
+					{m.backup_page_review_version({ version: review.version })}
+				</p>
+				<p class="mt-1 text-xs text-muted-foreground">
+					{m.backup_page_review_validation_scope()}
+				</p>
+				<dl
+					class="mt-3 grid gap-2 sm:grid-cols-2"
+					data-testid="backup-review-counts"
+				>
+					{#each shownEntries as [key, count] (key)}
+						<div class="flex justify-between gap-3 text-sm">
+							<dt>{collectionLabels[key as BackupCollection]}</dt>
+							<dd class="tabular-nums">{count}</dd>
+						</div>
+					{/each}
+				</dl>
+				{#if zeroCount > 0 && nonZero.length > 0}
+					<button
+						type="button"
+						onclick={() => (showZeroCounts = !showZeroCounts)}
+						class="mt-2 text-xs font-medium text-muted-foreground underline underline-offset-2 hover:text-foreground"
+					>
+						{showZeroCounts
+							? m.backup_summary_hide_empty()
+							: m.backup_summary_show_empty({ count: zeroCount })}
+					</button>
+				{/if}
+				{#if review.total === 0}<p class="mt-3 text-sm">
+						{m.backup_page_no_objects()}
+					</p>{/if}
+			{/if}
 			<div class="mt-4 flex flex-wrap gap-2">
 				<button type="button" class={primaryBtn} disabled={importing || !review?.total} onclick={runImport}>
 					{importing ? m.backup_page_importing() : m.backup_page_confirm_import_button()}

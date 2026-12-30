@@ -401,10 +401,12 @@
 				{/if}
 
 				<div class="border-t border-border pt-4">
-					<span class="text-sm font-medium">{m.escalation_assign_label()}</span>
+					<label for="mg-escalation" class="text-sm font-medium">{m.escalation_assign_label()}</label>
 					<p class="mt-1 text-xs text-muted-foreground">{m.escalation_assign_help_group()}</p>
 					<div class="mt-2">
 						<Select
+							id="mg-escalation"
+							ariaLabel={m.escalation_assign_label()}
 							options={escalationOptions}
 							value={escalationPolicyId}
 							onValueChange={(v) => (escalationPolicyId = v ?? '')}
@@ -478,20 +480,20 @@
 										<span class="flex flex-wrap items-center gap-1.5">
 											<span class="font-medium">{n.name}</span>
 											<span
-												class="rounded border border-border px-1.5 py-px text-[10px] uppercase tracking-wide text-muted-foreground"
+												class="rounded border border-border px-1.5 py-px text-[11px] uppercase tracking-wide text-muted-foreground"
 											>
 												{n.type}
 											</span>
 											{#if n.is_default}
 												<span
-													class="rounded border border-border px-1.5 py-px text-[10px] uppercase tracking-wide text-muted-foreground"
+													class="rounded border border-border px-1.5 py-px text-[11px] uppercase tracking-wide text-muted-foreground"
 												>
 													{m.monitor_group_form_badge_default()}
 												</span>
 											{/if}
 											{#if !n.active}
 												<span
-													class="rounded border border-warning/40 px-1.5 py-px text-[10px] uppercase tracking-wide text-warning"
+													class="rounded border border-warning/40 px-1.5 py-px text-[11px] uppercase tracking-wide text-warning"
 												>
 													{m.monitor_group_form_badge_inactive()}
 												</span>

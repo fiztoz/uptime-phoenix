@@ -6,6 +6,7 @@
    */
   import DiscordEmbedPreview from "#lib/components/DiscordEmbedPreview.svelte";
   import EmailPreview from "#lib/components/EmailPreview.svelte";
+  import Select from "#lib/components/Select.svelte";
   import {
     DEFAULT_DISCORD_COLORS,
     builtinStatusEmoji,
@@ -261,7 +262,7 @@
         {/if}
       </p>
     </div>
-    <div class="flex flex-col gap-2 sm:items-end">
+    <div class="flex flex-col gap-2 sm:flex-row sm:items-center">
       <div class="grid grid-cols-2 rounded-lg bg-muted p-1">
         <button
           type="button"
@@ -289,16 +290,20 @@
       <label class="sr-only" for="notification-preview-status"
         >{m.notification_template_preview_status()}</label
       >
-      <select
+      <Select
         id="notification-preview-status"
-        bind:value={previewStatus}
-        class="min-h-11 rounded-lg border border-border bg-surface px-3 py-2 text-xs focus:border-primary/40 focus:outline-none focus:ring-2 focus:ring-ring sm:min-h-0"
-      >
-        <option value="DOWN">DOWN</option>
-        <option value="UP">UP</option>
-        <option value="PENDING">PENDING</option>
-        <option value="MAINTENANCE">MAINTENANCE</option>
-      </select>
+        options={[
+          { value: "DOWN", label: "DOWN" },
+          { value: "UP", label: "UP" },
+          { value: "PENDING", label: "PENDING" },
+          { value: "MAINTENANCE", label: "MAINTENANCE" },
+        ]}
+        value={previewStatus}
+        onValueChange={(v) => (previewStatus = v as PreviewStatus)}
+        ariaLabel={m.notification_template_preview_status()}
+        size="sm"
+        class="min-w-36"
+      />
     </div>
   </div>
 

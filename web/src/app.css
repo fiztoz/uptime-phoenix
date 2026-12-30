@@ -28,10 +28,10 @@
   --color-card-foreground: oklch(0.19 0.008 286);
 
   --color-muted: oklch(0.96 0.004 286);
-  --color-muted-foreground: oklch(0.5 0.012 286);
-  --color-faint: oklch(0.62 0.01 286);
+  --color-muted-foreground: oklch(0.43 0.012 286);
+  --color-faint: oklch(0.51 0.01 286);
 
-  --color-primary: oklch(0.62 0.2 32);
+  --color-primary: oklch(0.55 0.2 32);
   --color-primary-foreground: oklch(0.99 0 0);
   --color-secondary: oklch(0.96 0.004 286);
   --color-secondary-foreground: oklch(0.22 0.008 286);
@@ -43,14 +43,14 @@
 
   --color-border: oklch(0.22 0.01 286 / 0.1);
   --color-input: oklch(0.22 0.01 286 / 0.14);
-  --color-ring: oklch(0.62 0.2 32 / 0.45);
+  --color-ring: oklch(0.55 0.2 32 / 0.45);
 
   --color-sidebar: oklch(0.99 0.002 286);
   --color-sidebar-foreground: oklch(0.19 0.008 286);
 
   /* Status (light) */
-  --color-success: oklch(0.6 0.15 150);
-  --color-warning: oklch(0.7 0.15 75);
+  --color-success: oklch(0.48 0.15 150);
+  --color-warning: oklch(0.5 0.15 68);
   --color-danger: oklch(0.58 0.21 25);
   --color-info: oklch(0.56 0.13 250);
 
@@ -82,10 +82,10 @@
 
   --color-muted: oklch(0.27 0.006 286);
   --color-muted-foreground: oklch(0.71 0.012 286);
-  --color-faint: oklch(0.55 0.01 286);
+  --color-faint: oklch(0.63 0.01 286);
 
   --color-primary: oklch(0.68 0.19 35);
-  --color-primary-foreground: oklch(0.99 0 0);
+  --color-primary-foreground: oklch(0.14 0.01 286);
   --color-secondary: oklch(0.235 0.006 286);
   --color-secondary-foreground: oklch(0.97 0 0);
   --color-accent: oklch(0.255 0.006 286);
@@ -120,6 +120,11 @@
 * {
   border-color: var(--color-border);
   scrollbar-width: thin;
+  scrollbar-color: oklch(0.2 0.01 286 / 0.18) transparent;
+}
+
+.dark,
+.dark * {
   scrollbar-color: oklch(1 0 0 / 0.12) transparent;
 }
 
@@ -175,12 +180,20 @@ body {
   height: 10px;
 }
 *::-webkit-scrollbar-thumb {
-  background-color: oklch(1 0 0 / 0.1);
+  background-color: oklch(0.2 0.01 286 / 0.16);
   border-radius: 999px;
   border: 2px solid transparent;
   background-clip: content-box;
 }
 *::-webkit-scrollbar-thumb:hover {
+  background-color: oklch(0.2 0.01 286 / 0.28);
+}
+.dark::-webkit-scrollbar-thumb,
+.dark *::-webkit-scrollbar-thumb {
+  background-color: oklch(1 0 0 / 0.1);
+}
+.dark::-webkit-scrollbar-thumb:hover,
+.dark *::-webkit-scrollbar-thumb:hover {
   background-color: oklch(1 0 0 / 0.18);
 }
 

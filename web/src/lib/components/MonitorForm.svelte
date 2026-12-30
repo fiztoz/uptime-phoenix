@@ -28,6 +28,7 @@
   import { toast } from "svelte-sonner";
   import { AlertTriangle, BookOpen, Braces, Download, X } from "@lucide/svelte";
   import Select from "#lib/components/Select.svelte";
+  import { confirmAction } from "#lib/stores/confirm.svelte.js";
   import ProbeAssignments from "#lib/components/ProbeAssignments.svelte";
   import DockerSetupGuide from "#lib/components/DockerSetupGuide.svelte";
   import MqttSetupGuide from "#lib/components/MqttSetupGuide.svelte";
@@ -35,7 +36,7 @@
   import RabbitmqSetupGuide from "#lib/components/RabbitmqSetupGuide.svelte";
   import S3SetupGuide from "#lib/components/S3SetupGuide.svelte";
   import { modalFocus } from "#lib/actions/modalFocus.js";
-  import { untrack } from "svelte";
+  import { untrack, onMount } from "svelte";
   import * as m from "#lib/paraglide/messages.js";
 
   /** Static guide paths (web/static/docs/*.md). */
@@ -74,6 +75,7 @@
   let open = $state(true);
   let loading = $state(false);
   let selectedType = $state(initialMonitor?.type || "http");
+  let fieldErrors = $state<Record<string, string>>({});
   let dockerGuideOpen = $state(false);
   let mqttGuideOpen = $state(false);
   let databaseGuideOpen = $state(false);
@@ -366,6 +368,125 @@
       .filter((section) => section.fields.length > 0);
   });
 
+  function sectionConfiguredCount(section: VisibleFieldSection): number {
+    let count = 0;
+    for (const field of section.fields) {
+      const value = formData.config[field.key];
+      if (field.type === "checkbox") {
+        if (Boolean(value) && value !== field.default) count += 1;
+      } else if (field.type === "select") {
+        const str = String(value ?? "");
+        if (str && str !== String(field.default ?? "")) count += 1;
+      } else if (String(value ?? "").trim() !== "") {
+        count += 1;
+      }
+    }
+    return count;
+  }
+
+  function isSectionCollapsible(sectionId: string): boolean {
+    return (
+      selectedType === "http" &&
+      (sectionId === "authentication" ||
+        sectionId === "diagnostics" ||
+        sectionId === "success")
+    );
+  }
+
+  function isSectionOpenByDefault(section: VisibleFieldSection): boolean {
+    if (section.id === "authentication" || section.id === "diagnostics") {
+      return sectionConfiguredCount(section) > 0;
+    }
+    return true;
+  }
+
+  function serializeFormState(): string {
+    return JSON.stringify({
+      name: formData.name,
+      description: formData.description,
+      owner: formData.owner,
+      type: selectedType,
+      interval: formData.interval,
+      timeout: formData.timeout,
+      retryInterval: formData.retryInterval,
+      maxRetries: formData.maxRetries,
+      resendInterval: formData.resendInterval,
+      weight: formData.weight,
+      upsideDown: formData.upsideDown,
+      tlsIgnore: formData.tlsIgnore,
+      certExpiryNotify: formData.certExpiryNotify,
+      acceptedStatusCodes: formData.acceptedStatusCodes,
+      config: formData.config,
+      groupId: selectedGroupId,
+      proxyId: selectedProxyId,
+    });
+  }
+
+  let initialSnapshot = $state<string | null>(null);
+  onMount(() => {
+    queueMicrotask(() => {
+      initialSnapshot = serializeFormState();
+    });
+  });
+
+  const isDirty = $derived(
+    initialSnapshot !== null && serializeFormState() !== initialSnapshot,
+  );
+
+  function setFieldError(key: string, message: string | null) {
+    if (message) {
+      fieldErrors = { ...fieldErrors, [key]: message };
+    } else if (key in fieldErrors) {
+      const next = { ...fieldErrors };
+      delete next[key];
+      fieldErrors = next;
+    }
+  }
+
+  function validateField(key: string): boolean {
+    if (key === "name") {
+      const ok = formData.name.trim().length > 0;
+      setFieldError(key, ok ? null : m.monitor_form_name_required());
+      return ok;
+    }
+    if (key === "interval") {
+      const n = Number(formData.interval);
+      const ok = Number.isFinite(n) && n >= 10;
+      setFieldError(key, ok ? null : "Interval must be at least 10 seconds");
+      return ok;
+    }
+    if (key === "timeout") {
+      const n = Number(formData.timeout);
+      const ok = Number.isFinite(n) && n >= 1;
+      setFieldError(key, ok ? null : "Timeout must be at least 1 second");
+      return ok;
+    }
+    const cfg = monitorTypeConfig[selectedType];
+    const field = cfg?.fields.find((f) => f.key === key);
+    if (field?.required && field.key !== "accepted_statuscodes" && isFieldVisible(field)) {
+      const value = formData.config[field.key];
+      const ok =
+        value !== undefined && value !== null && String(value).trim() !== "";
+      setFieldError(
+        `cfg-${field.key}`,
+        ok ? null : m.monitor_form_field_required({ label: field.label }),
+      );
+      return ok;
+    }
+    return true;
+  }
+
+  function focusInvalidField(elementId: string) {
+    queueMicrotask(() => {
+      const el = document.getElementById(elementId);
+      if (!el) return;
+      const details = el.closest("details");
+      if (details) details.open = true;
+      el.scrollIntoView({ behavior: "smooth", block: "center" });
+      el.focus();
+    });
+  }
+
   let jsonAssertionSummary = $derived.by(() => {
     if (selectedType !== "http") return null;
     const path = String(getFieldValue("json_query") || "").trim();
@@ -390,13 +511,34 @@
   });
 
   async function handleSubmit() {
+    const nextErrors: Record<string, string> = {};
+    let firstInvalidId: string | null = null;
+    const recordError = (key: string, elId: string, msg: string) => {
+      nextErrors[key] = msg;
+      if (!firstInvalidId) firstInvalidId = elId;
+    };
+
     if (!formData.name.trim()) {
-      toast.error(m.monitor_form_name_required());
-      return;
+      recordError("name", "monitor-name", m.monitor_form_name_required());
     }
     if (!selectedType) {
-      toast.error(m.monitor_form_type_required());
-      return;
+      recordError("type", "monitor-type", m.monitor_form_type_required());
+    }
+    const intervalVal = Number(formData.interval);
+    if (!Number.isFinite(intervalVal) || intervalVal < 10) {
+      recordError(
+        "interval",
+        "monitor-interval",
+        "Interval must be at least 10 seconds",
+      );
+    }
+    const timeoutVal = Number(formData.timeout);
+    if (!Number.isFinite(timeoutVal) || timeoutVal < 1) {
+      recordError(
+        "timeout",
+        "monitor-timeout",
+        "Timeout must be at least 1 second",
+      );
     }
     if (
       !monitor &&
@@ -405,6 +547,7 @@
       auth.user?.can_create_top_level_monitors !== true
     ) {
       toast.error(m.monitor_form_group_required());
+      fieldErrors = nextErrors;
       return;
     }
 
@@ -418,8 +561,11 @@
         value === null ||
         String(value).trim() === ""
       ) {
-        toast.error(m.monitor_form_field_required({ label: field.label }));
-        return;
+        recordError(
+          `cfg-${field.key}`,
+          `cfg-${field.key}`,
+          m.monitor_form_field_required({ label: field.label }),
+        );
       }
     }
     // HTTP auth sub-fields: required only when their method is selected.
@@ -428,34 +574,34 @@
       const need = (key: string, label: string) => {
         const v = formData.config[key];
         if (v === undefined || v === null || String(v).trim() === "") {
-          toast.error(m.monitor_form_field_required({ label }));
+          recordError(
+            `cfg-${key}`,
+            `cfg-${key}`,
+            m.monitor_form_field_required({ label }),
+          );
           return false;
         }
         return true;
       };
       if (method === "basic") {
-        if (
-          !need("auth_username", "Username") ||
-          !need("auth_password", "Password")
-        )
-          return;
+        need("auth_username", "Username");
+        need("auth_password", "Password");
       } else if (method === "bearer") {
-        if (!need("auth_bearer_token", "Bearer Token")) return;
+        need("auth_bearer_token", "Bearer Token");
       } else if (method === "oauth2_cc") {
-        if (
-          !need("oauth2_token_url", "Token URL") ||
-          !need("oauth2_client_id", "Client ID") ||
-          !need("oauth2_client_secret", "Client Secret")
-        ) {
-          return;
-        }
+        need("oauth2_token_url", "Token URL");
+        need("oauth2_client_id", "Client ID");
+        need("oauth2_client_secret", "Client Secret");
       }
 
       const jsonQuery = String(formData.config.json_query || "").trim();
       const jsonOperator = String(formData.config.json_operator || "exists");
       if (!jsonQuery && jsonOperator !== "exists") {
-        toast.error(m.monitor_form_json_path_required());
-        return;
+        recordError(
+          "cfg-json_query",
+          "cfg-json_query",
+          m.monitor_form_json_path_required(),
+        );
       }
     }
 
@@ -469,10 +615,21 @@
         }
         const n = Number(raw);
         if (!Number.isFinite(n) || n < 1 || n > 100) {
-          toast.error(m.monitor_form_percent_range({ label: field.label }));
-          return;
+          recordError(
+            `cfg-${key}`,
+            `cfg-${key}`,
+            m.monitor_form_percent_range({ label: field.label }),
+          );
         }
       }
+    }
+
+    fieldErrors = nextErrors;
+    if (firstInvalidId) {
+      const firstMessage = Object.values(nextErrors)[0];
+      if (firstMessage) toast.error(firstMessage);
+      focusInvalidField(firstInvalidId);
+      return;
     }
 
     loading = true;
@@ -632,6 +789,19 @@
     onClose?.();
   }
 
+  async function handleBackdropClose() {
+    if (isDirty) {
+      const discard = await confirmAction({
+        title: m.monitor_form_unsaved_title(),
+        message: m.monitor_form_unsaved_message(),
+        confirmLabel: m.monitor_form_discard(),
+        destructive: true,
+      });
+      if (!discard) return;
+    }
+    close();
+  }
+
   /** Localized section headings for the type picker (General / Passive / …). */
   const typeSelectGroups = $derived(
     buildMonitorTypeSelectGroups(
@@ -665,23 +835,21 @@
   <div
     class="fixed inset-0 z-50 flex items-end justify-center bg-black/60 p-0 backdrop-blur-sm sm:items-center sm:p-4"
   >
-    <button
-      type="button"
-      tabindex="-1"
-      class="absolute inset-0 cursor-default"
-      onclick={close}
-      aria-label={m.btn_close()}
-    ></button>
     <div
-      use:modalFocus={{ onClose: close, initialFocus: "#monitor-name" }}
-      class="relative z-10 max-h-[90dvh] w-full max-w-2xl overflow-y-auto rounded-t-xl border border-border bg-card p-4 shadow-xl sm:rounded-xl sm:p-6"
+      role="presentation"
+      class="absolute inset-0"
+      onclick={handleBackdropClose}
+    ></div>
+    <div
+      use:modalFocus={{ onClose: handleBackdropClose, initialFocus: "#monitor-name" }}
+      class="relative z-10 flex max-h-[90dvh] w-full max-w-2xl flex-col overflow-hidden rounded-t-xl border border-border bg-card shadow-xl sm:rounded-xl"
       role="dialog"
       aria-modal="true"
       aria-labelledby="monitor-form-title"
       tabindex="-1"
     >
       <div
-        class="flex items-center justify-between border-b border-border pb-4"
+        class="flex shrink-0 items-center justify-between border-b border-border px-4 py-4 sm:px-6"
       >
         <h3
           id="monitor-form-title"
@@ -697,7 +865,15 @@
         >
       </div>
 
-      <div class="mt-6 space-y-6">
+      <form
+        id="monitor-form"
+        novalidate
+        onsubmit={(e) => {
+          e.preventDefault();
+          handleSubmit();
+        }}
+        class="min-h-0 flex-1 space-y-6 overflow-y-auto px-4 py-5 sm:px-6"
+      >
         <!-- Common fields -->
         <div class="grid grid-cols-1 gap-4 md:grid-cols-2">
           <div>
@@ -708,9 +884,18 @@
               id="monitor-name"
               type="text"
               bind:value={formData.name}
-              class="{inputClass} mt-1"
+              oninput={() => fieldErrors.name && validateField("name")}
+              onblur={() => validateField("name")}
+              aria-invalid={fieldErrors.name ? "true" : undefined}
+              aria-describedby={fieldErrors.name ? "monitor-name-error" : undefined}
+              class="{inputClass} mt-1 {fieldErrors.name ? 'border-danger/60' : ''}"
               placeholder={m.monitor_form_name_placeholder()}
             />
+            {#if fieldErrors.name}
+              <p id="monitor-name-error" class="mt-1 text-xs text-danger" role="alert">
+                {fieldErrors.name}
+              </p>
+            {/if}
           </div>
 
           <div>
@@ -722,7 +907,10 @@
                 id="monitor-type"
                 groups={typeSelectGroups}
                 value={selectedType}
-                onValueChange={(v) => (selectedType = v)}
+                onValueChange={(v) => {
+                  selectedType = v;
+                  fieldErrors = {};
+                }}
                 disabled={!!monitor}
                 placeholder={m.monitor_form_type_placeholder()}
                 class="w-full disabled:opacity-60"
@@ -738,9 +926,17 @@
               id="monitor-interval"
               type="number"
               bind:value={formData.interval}
+              onblur={() => validateField("interval")}
+              aria-invalid={fieldErrors.interval ? "true" : undefined}
+              aria-describedby={fieldErrors.interval ? "monitor-interval-error" : undefined}
               min="10"
-              class="{inputClass} mt-1"
+              class="{inputClass} mt-1 {fieldErrors.interval ? 'border-danger/60' : ''}"
             />
+            {#if fieldErrors.interval}
+              <p id="monitor-interval-error" class="mt-1 text-xs text-danger" role="alert">
+                {fieldErrors.interval}
+              </p>
+            {/if}
           </div>
 
           <div>
@@ -751,10 +947,18 @@
               id="monitor-timeout"
               type="number"
               bind:value={formData.timeout}
+              onblur={() => validateField("timeout")}
+              aria-invalid={fieldErrors.timeout ? "true" : undefined}
+              aria-describedby={fieldErrors.timeout ? "monitor-timeout-error" : undefined}
               min="1"
               step="0.5"
-              class="{inputClass} mt-1"
+              class="{inputClass} mt-1 {fieldErrors.timeout ? 'border-danger/60' : ''}"
             />
+            {#if fieldErrors.timeout}
+              <p id="monitor-timeout-error" class="mt-1 text-xs text-danger" role="alert">
+                {fieldErrors.timeout}
+              </p>
+            {/if}
           </div>
         </div>
 
@@ -1004,31 +1208,7 @@
           {/if}
 
           <div class="space-y-6">
-            {#each visibleFieldSections as section, sectionIndex (section.id)}
-              <section
-                class:border-t={sectionIndex > 0}
-                class:border-border={sectionIndex > 0}
-                class:pt-6={sectionIndex > 0}
-                aria-labelledby={section.label
-                  ? `monitor-config-${section.id}`
-                  : undefined}
-              >
-                {#if section.label}
-                  <div class="mb-4">
-                    <h5
-                      id="monitor-config-{section.id}"
-                      class="text-sm font-semibold tracking-tight text-foreground"
-                    >
-                      {section.label}
-                    </h5>
-                    {#if section.description}
-                      <p class="mt-1 text-xs text-muted-foreground">
-                        {section.description}
-                      </p>
-                    {/if}
-                  </div>
-                {/if}
-
+            {#snippet sectionFieldsGrid(section: VisibleFieldSection)}
                 <div class="grid grid-cols-1 gap-x-4 gap-y-4 md:grid-cols-2">
                   {#each section.fields as field (field.key)}
                     {#if field.type === "checkbox"}
@@ -1043,7 +1223,7 @@
                                 field.key,
                                 (e.target as HTMLInputElement).checked,
                               )}
-                            class="h-4 w-4 rounded border-border"
+                            class="h-4 w-4 rounded border-border accent-primary"
                           />
                           <label
                             for="cfg-{field.key}"
@@ -1113,51 +1293,82 @@
                           <textarea
                             id="cfg-{field.key}"
                             value={getFieldValue(field.key) as string}
-                            oninput={(e) =>
+                            oninput={(e) => {
                               updateConfigField(
                                 field.key,
                                 (e.target as HTMLTextAreaElement).value,
-                              )}
+                              );
+                              if (fieldErrors[`cfg-${field.key}`]) {
+                                validateField(field.key);
+                              }
+                            }}
+                            onblur={() => validateField(field.key)}
+                            aria-invalid={fieldErrors[`cfg-${field.key}`] ? "true" : undefined}
+                            aria-describedby={fieldErrors[`cfg-${field.key}`] ? `cfg-${field.key}-error` : undefined}
                             rows="4"
                             placeholder={field.placeholder}
-                            class="{inputClass} mt-1 font-mono text-xs"
+                            class="{inputClass} mt-1 font-mono text-xs {fieldErrors[`cfg-${field.key}`] ? 'border-danger/60' : ''}"
                           ></textarea>
                         {:else if field.type === "password"}
                           <input
                             id="cfg-{field.key}"
                             type="password"
                             value={getFieldValue(field.key) as string}
-                            oninput={(e) =>
+                            oninput={(e) => {
                               updateConfigField(
                                 field.key,
                                 (e.target as HTMLInputElement).value,
-                              )}
+                              );
+                              if (fieldErrors[`cfg-${field.key}`]) {
+                                validateField(field.key);
+                              }
+                            }}
+                            onblur={() => validateField(field.key)}
+                            aria-invalid={fieldErrors[`cfg-${field.key}`] ? "true" : undefined}
+                            aria-describedby={fieldErrors[`cfg-${field.key}`] ? `cfg-${field.key}-error` : undefined}
                             placeholder={field.placeholder}
                             autocomplete="off"
-                            class="{inputClass} mt-1 font-mono text-xs"
+                            class="{inputClass} mt-1 font-mono text-xs {fieldErrors[`cfg-${field.key}`] ? 'border-danger/60' : ''}"
                           />
                         {:else}
                           <input
                             id="cfg-{field.key}"
                             type="text"
                             value={getFieldValue(field.key) as string}
-                            oninput={(e) =>
+                            oninput={(e) => {
                               updateConfigField(
                                 field.key,
                                 (e.target as HTMLInputElement).value,
-                              )}
-                            onblur={() =>
-                              field.key === "url" &&
-                              selectedType === "http" &&
-                              updateConfigField(
-                                field.key,
-                                normalizeHttpUrl(getFieldValue(field.key)),
-                              )}
+                              );
+                              if (fieldErrors[`cfg-${field.key}`]) {
+                                validateField(field.key);
+                              }
+                            }}
+                            onblur={() => {
+                              if (field.key === "url" && selectedType === "http") {
+                                updateConfigField(
+                                  field.key,
+                                  normalizeHttpUrl(getFieldValue(field.key)),
+                                );
+                              }
+                              validateField(field.key);
+                            }}
+                            aria-invalid={fieldErrors[`cfg-${field.key}`] ? "true" : undefined}
+                            aria-describedby={fieldErrors[`cfg-${field.key}`] ? `cfg-${field.key}-error` : undefined}
                             placeholder={field.placeholder}
                             class="{inputClass} mt-1 {field.monospace
                               ? 'font-mono text-xs'
-                              : ''}"
+                              : ''} {fieldErrors[`cfg-${field.key}`] ? 'border-danger/60' : ''}"
                           />
+                        {/if}
+                        {#if fieldErrors[`cfg-${field.key}`]}
+                          <p
+                            id="cfg-{field.key}-error"
+                            class="mt-1 text-xs text-danger"
+                            role="alert"
+                          >
+                            {fieldErrors[`cfg-${field.key}`]}
+                          </p>
                         {/if}
                         {#if field.help}
                           <p class="mt-1 text-xs text-muted-foreground">
@@ -1193,7 +1404,59 @@
                     </div>
                   {/if}
                 </div>
-              </section>
+            {/snippet}
+
+            {#each visibleFieldSections as section, sectionIndex (section.id)}
+              {@const configured = sectionConfiguredCount(section)}
+              {#if isSectionCollapsible(section.id)}
+                <details
+                  open={isSectionOpenByDefault(section)}
+                  class="rounded-xl border border-border bg-surface/30 px-4 py-3"
+                >
+                  <summary class="flex cursor-pointer list-none items-center justify-between gap-2 text-sm font-semibold tracking-tight text-foreground [&::-webkit-details-marker]:hidden">
+                    <span>{section.label}</span>
+                    {#if configured > 0}
+                      <span class="rounded-full border border-primary/25 bg-primary/10 px-2 py-0.5 text-[11px] font-medium text-primary">
+                        {m.monitor_form_configured_count({ count: configured })}
+                      </span>
+                    {/if}
+                  </summary>
+                  {#if section.description}
+                    <p class="mt-1 text-xs text-muted-foreground">
+                      {section.description}
+                    </p>
+                  {/if}
+                  <div class="mt-4">
+                    {@render sectionFieldsGrid(section)}
+                  </div>
+                </details>
+              {:else}
+                <section
+                  class:border-t={sectionIndex > 0}
+                  class:border-border={sectionIndex > 0}
+                  class:pt-6={sectionIndex > 0}
+                  aria-labelledby={section.label
+                    ? `monitor-config-${section.id}`
+                    : undefined}
+                >
+                  {#if section.label}
+                    <div class="mb-4">
+                      <h5
+                        id="monitor-config-{section.id}"
+                        class="text-sm font-semibold tracking-tight text-foreground"
+                      >
+                        {section.label}
+                      </h5>
+                      {#if section.description}
+                        <p class="mt-1 text-xs text-muted-foreground">
+                          {section.description}
+                        </p>
+                      {/if}
+                    </div>
+                  {/if}
+                  {@render sectionFieldsGrid(section)}
+                </section>
+              {/if}
             {/each}
           </div>
         </div>
@@ -1206,18 +1469,18 @@
           />
         {/if}
 
-        <!-- Advanced settings (applies to all monitor types) -->
-        <div class="border-t border-border pt-6">
-          <h4 class="mb-3 text-sm font-semibold text-muted-foreground">
+        <!-- Advanced settings (applies to all monitor types; kept open by default for E2E & quick access) -->
+        <details open class="rounded-xl border border-border bg-surface/30 px-4 py-3">
+          <summary class="cursor-pointer list-none text-sm font-semibold tracking-tight text-foreground [&::-webkit-details-marker]:hidden">
             {m.monitor_form_advanced_heading()}
-          </h4>
-          <div class="grid grid-cols-1 gap-x-4 gap-y-4 md:grid-cols-2">
+          </summary>
+          <div class="mt-4 grid grid-cols-1 gap-x-4 gap-y-4 md:grid-cols-2">
             <div class="md:col-span-2 space-y-3">
               <div class="flex items-start gap-2">
                 <input
                   id="monitor-inherit-owner"
                   type="checkbox"
-                  class="mt-1 h-4 w-4 rounded border-border"
+                  class="mt-1 h-4 w-4 rounded border-border accent-primary"
                   checked={formData.inheritGroupOwner}
                   disabled={selectedGroupId === ""}
                   onchange={(e) =>
@@ -1422,7 +1685,7 @@
                 id="monitor-upside-down"
                 type="checkbox"
                 bind:checked={formData.upsideDown}
-                class="h-4 w-4 rounded border-border"
+                class="h-4 w-4 rounded border-border accent-primary"
               />
               <label for="monitor-upside-down" class="text-sm font-medium"
                 >{m.monitor_form_upside_down_label()}</label
@@ -1436,7 +1699,7 @@
                     id="monitor-tls-ignore"
                     type="checkbox"
                     bind:checked={formData.tlsIgnore}
-                    class="h-4 w-4 rounded border-border"
+                    class="h-4 w-4 rounded border-border accent-primary"
                   />
                   <label for="monitor-tls-ignore" class="text-sm font-medium"
                     >{m.monitor_form_tls_ignore_label()}</label
@@ -1454,7 +1717,7 @@
                     id="monitor-cert-expiry-notify"
                     type="checkbox"
                     bind:checked={formData.certExpiryNotify}
-                    class="h-4 w-4 rounded border-border"
+                    class="h-4 w-4 rounded border-border accent-primary"
                   />
                   <label
                     for="monitor-cert-expiry-notify"
@@ -1468,16 +1731,18 @@
               </div>
             {/if}
           </div>
-        </div>
-      </div>
+        </details>
+      </form>
 
-      <div class="mt-8 flex justify-end gap-3 border-t border-border pt-4">
+      <div
+        class="flex shrink-0 justify-end gap-3 border-t border-border bg-card px-4 py-4 sm:px-6"
+      >
         <button type="button" onclick={close} class={ghostBtn}
           >{m.btn_cancel()}</button
         >
         <button
-          type="button"
-          onclick={handleSubmit}
+          type="submit"
+          form="monitor-form"
           disabled={loading}
           class={primaryBtn}
         >

@@ -1,5 +1,5 @@
 <script lang="ts">
-	import { AlertOctagon, AlertTriangle, CheckCircle } from '@lucide/svelte';
+	import { AlertOctagon, AlertTriangle, CheckCircle, CircleSlash } from '@lucide/svelte';
 	import {
 		BANNER_TOKENS,
 		bannerCopy,
@@ -14,6 +14,7 @@
 	}
 
 	const ICONS: Record<OverallLevel, typeof CheckCircle> = {
+		empty: CircleSlash,
 		operational: CheckCircle,
 		degraded: AlertTriangle,
 		outage: AlertOctagon,

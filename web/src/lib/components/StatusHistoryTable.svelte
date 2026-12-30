@@ -3,8 +3,9 @@
   Status history table (Uptime Kuma style) for important/status-change heartbeats.
 -->
 <script lang="ts">
-  import { timeFormat } from "d3-time-format";
+  import { timeFormat, utcFormat } from "d3-time-format";
   import type { Heartbeat } from "#lib/api/heartbeats.js";
+  import type { ChartZone } from "#lib/chart-range.js";
   import { confirmAction } from "#lib/stores/confirm.svelte.js";
   import { Trash2 } from "@lucide/svelte";
   import LoadErrorNotice from "#lib/components/LoadErrorNotice.svelte";
@@ -18,6 +19,7 @@
     clearing?: boolean;
     /** Used as the type-to-confirm phrase when clearing history. */
     monitorName?: string;
+    zone?: ChartZone;
     /** Set when the last load failed: shown with a Retry, never as "no changes". */
     loadError?: string | null;
     onRetry?: () => void;
@@ -28,11 +30,19 @@
     onClear,
     clearing = false,
     monitorName,
+    zone = "local",
     loadError = null,
     onRetry,
   }: Props = $props();
 
-  const formatDateTime = timeFormat("%Y-%m-%d %H:%M:%S");
+  const formatLocal = timeFormat("%Y-%m-%d %H:%M:%S");
+  const formatUtc = utcFormat("%Y-%m-%d %H:%M:%S UTC");
+  const localTzLabel = Intl.DateTimeFormat().resolvedOptions().timeZone;
+  function formatDateTime(date: Date): string {
+    return zone === "utc"
+      ? formatUtc(date)
+      : `${formatLocal(date)} ${localTzLabel}`;
+  }
 
   const rows = $derived((heartbeats ?? []).slice(0, 100));
   const rowKeys = $derived(uniqueKeys(rows, (hb) => `${hb.id}:${hb.time}`));
@@ -125,7 +135,7 @@
         <thead class="sticky top-0 z-[1] border-b border-border bg-card">
           <tr class="text-left text-xs text-muted-foreground">
             <th class="px-5 py-2.5 font-medium">Status</th>
-            <th class="px-5 py-2.5 font-medium">DateTime</th>
+            <th class="px-5 py-2.5 font-medium">DateTime ({zone === "utc" ? "UTC" : localTzLabel})</th>
             <th class="px-5 py-2.5 font-medium">Message</th>
           </tr>
         </thead>

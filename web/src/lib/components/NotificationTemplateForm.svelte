@@ -195,7 +195,11 @@
   let smtpEditorPane = $state<SMTPEditorPane>(
     initialSMTPConfig.format === "html" ? "html" : "plain",
   );
-  let activeTarget = $state<ActiveTarget>({ kind: "body" });
+  let activeTarget = $state<ActiveTarget>(
+    initialProvider === "smtp" && initialSMTPConfig.format === "html"
+      ? { kind: "smtp_html_body" }
+      : { kind: "body" },
+  );
   let activeInput = $state<HTMLInputElement | HTMLTextAreaElement>();
   let jsonSafe = $state(initialProvider === "webhook");
 
@@ -300,6 +304,8 @@
       smtpConfig = cloneSMTPConfig(undefined, false);
       smtpEditorPane = provider === "smtp" ? "html" : "plain";
       emailPreviewView = provider === "smtp" ? "desktop" : "plain";
+      activeTarget =
+        provider === "smtp" ? { kind: "smtp_html_body" } : { kind: "body" };
     }
   }
 
@@ -593,13 +599,11 @@
   <div
     class="fixed inset-0 z-50 flex items-end justify-center bg-black/60 p-0 backdrop-blur-sm sm:items-center sm:p-4"
   >
-    <button
-      type="button"
-      tabindex="-1"
-      class="absolute inset-0 cursor-default"
+    <div
+      role="presentation"
+      class="absolute inset-0"
       onclick={close}
-      aria-label={m.btn_close()}
-    ></button>
+    ></div>
     <div
       use:modalFocus={{ onClose: close, initialFocus: "#template-name" }}
       class="relative z-10 max-h-[94dvh] w-full max-w-7xl overflow-y-auto rounded-t-xl border border-border bg-card p-4 shadow-xl sm:rounded-xl sm:p-6"
@@ -1212,16 +1216,20 @@
                 <label class="sr-only" for="template-preview-status"
                   >{m.notification_template_preview_status()}</label
                 >
-                <select
+                <Select
                   id="template-preview-status"
-                  bind:value={previewStatus}
-                  class="min-h-11 rounded-lg border border-border bg-surface px-3 py-2 text-xs focus:border-primary/40 focus:outline-none focus:ring-2 focus:ring-ring sm:min-h-0"
-                >
-                  <option value="DOWN">DOWN</option>
-                  <option value="UP">UP</option>
-                  <option value="PENDING">PENDING</option>
-                  <option value="MAINTENANCE">MAINTENANCE</option>
-                </select>
+                  options={[
+                    { value: "DOWN", label: "DOWN" },
+                    { value: "UP", label: "UP" },
+                    { value: "PENDING", label: "PENDING" },
+                    { value: "MAINTENANCE", label: "MAINTENANCE" },
+                  ]}
+                  value={previewStatus}
+                  onValueChange={(v) => (previewStatus = v as PreviewStatus)}
+                  ariaLabel={m.notification_template_preview_status()}
+                  size="sm"
+                  class="min-w-36"
+                />
               </div>
               {#if provider === "smtp" && smtpConfig.format === "html"}
                 <div

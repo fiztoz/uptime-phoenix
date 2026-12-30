@@ -169,7 +169,7 @@
 								<Select.GroupHeading
 									class="px-2.5 {gi === 0
 										? 'pt-1.5'
-										: 'mt-1 border-t border-border/60 pt-2'} pb-1 text-[10px] font-semibold uppercase tracking-wider text-muted-foreground"
+										: 'mt-1 border-t border-border/60 pt-2'} pb-1 text-[11px] font-semibold uppercase tracking-wider text-muted-foreground"
 								>
 									{group.label}
 								</Select.GroupHeading>

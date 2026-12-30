@@ -996,6 +996,12 @@
 
   async function handleClone() {
     if (!monitor) return;
+    const ok = await confirmAction({
+      title: m.monitor_detail_clone_title(),
+      message: m.monitor_detail_clone_message({ name: monitor.name }),
+      confirmLabel: m.monitor_detail_page_clone(),
+    });
+    if (!ok) return;
     actionLoading = true;
     try {
       const cloned = await monitorsApi.clone(monitorId);
@@ -1158,7 +1164,7 @@
   >
 </svelte:head>
 
-<div class="max-w-6xl space-y-6">
+<div class="max-w-7xl space-y-6">
   <button
     onclick={goBack}
     class="inline-flex items-center gap-2 text-sm text-muted-foreground transition-colors hover:text-foreground"
@@ -1380,6 +1386,7 @@
         <RecentCheckBar
           heartbeats={selectedProbeId ? regionalChecks : timelineHeartbeats}
           overall={overallTimeline}
+          zone={chartZone}
           loadError={!selectedProbeId && timelineError
             ? m.monitor_detail_timeline_load_failed()
             : null}
@@ -1398,7 +1405,7 @@
     <!-- Metrics row -->
     <div
       class="grid grid-cols-2 gap-3 {metricCount === 5
-        ? 'lg:grid-cols-5'
+        ? 'sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-5'
         : metricCount === 4
           ? 'lg:grid-cols-4'
           : 'lg:grid-cols-3'} {metricCount % 2
@@ -1520,6 +1527,7 @@
         onClear={isAdminUser ? handleClearHistory : undefined}
         clearing={clearingHistory}
         monitorName={monitor?.name}
+        zone={chartZone}
         loadError={historyError ? m.monitor_detail_history_load_failed() : null}
         onRetry={() => void refreshOverallHistory()}
       />

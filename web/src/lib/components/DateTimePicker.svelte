@@ -151,7 +151,26 @@
 	function applyTime() {
 		hour = sanitizeTime(hour, 23);
 		minute = sanitizeTime(minute, 59);
-		if (selected) commit(localValue({ ...selected, hour: Number(hour), minute: Number(minute) }));
+		const target =
+			selected ??
+			(() => {
+				const today = new Date();
+				viewYear = today.getFullYear();
+				viewMonth = today.getMonth();
+				return {
+					year: today.getFullYear(),
+					month: today.getMonth() + 1,
+					day: today.getDate(),
+					hour: Number(hour),
+					minute: Number(minute),
+				};
+			})();
+		commit(localValue({ ...target, hour: Number(hour), minute: Number(minute) }));
+	}
+
+	function confirmDone() {
+		if (!value) applyTime();
+		open = false;
 	}
 
 	function selectNow() {
@@ -318,9 +337,8 @@
 					>
 					<button
 						type="button"
-						onclick={() => (open = false)}
-						disabled={!value}
-						class="rounded-lg bg-primary px-3 py-2 text-xs font-medium text-primary-foreground transition-colors hover:bg-primary/90 disabled:opacity-50"
+						onclick={confirmDone}
+						class="rounded-lg bg-primary px-3 py-2 text-xs font-medium text-primary-foreground transition-colors hover:bg-primary/90"
 						>Done</button
 					>
 				</div>

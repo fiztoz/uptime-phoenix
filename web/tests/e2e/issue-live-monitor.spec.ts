@@ -584,6 +584,10 @@ test("a late chart response cannot replace a new range or monitor (#266)", async
       page.getByText("3 intervals · 1w", { exact: true }),
     ).toBeVisible();
     await page.getByRole("button", { name: "Clone", exact: true }).click();
+    await page
+      .getByRole("alertdialog")
+      .getByRole("button", { name: "Clone", exact: true })
+      .click();
     await expect(page.getByText(/^4 intervals ·/)).toBeVisible();
     expect(cloned).toBeGreaterThan(0);
   } finally {

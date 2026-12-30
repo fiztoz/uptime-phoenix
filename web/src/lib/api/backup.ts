@@ -37,15 +37,21 @@ export interface ImportSummary {
   notifications_created: number;
   tags_created: number;
   tags_reused: number;
+  monitor_groups_created?: number;
   monitors_created: number;
   monitor_tags_created: number;
   monitor_notifications_created: number;
+  group_notifications_created?: number;
   status_pages_created: number;
   status_page_monitors_created: number;
   status_page_cnames_created: number;
   incidents_created: number;
   maintenance_windows_created: number;
   maintenance_monitors_created: number;
+  probes_created?: number;
+  probes_reused?: number;
+  monitor_probe_sets_restored?: number;
+  probes?: number;
   skipped: ImportSkipped[];
 }
 

@@ -581,6 +581,15 @@
 			ariaLabel={m.dashboard_filters_tags_aria()}
 			size="sm"
 		/>
+		{#if filterActive}
+			<button
+				type="button"
+				onclick={clearFilters}
+				class="inline-flex h-8 shrink-0 items-center gap-1 rounded-lg border border-border px-2.5 text-xs font-medium text-muted-foreground transition-colors hover:bg-accent hover:text-foreground"
+			>
+				{m.monitors_clear_filters()}
+			</button>
+		{/if}
 		{#if hasVisibleGroups}
 			<div class="inline-flex h-8 shrink-0 items-stretch rounded-lg border border-border bg-surface">
 				<button
@@ -639,36 +648,39 @@
 			{#each displayRows as row (row.key)}
 				{#if row.kind === 'group'}
 					<div
-						class="flex items-center gap-2 rounded-xl border border-border bg-muted/20 px-3 py-2.5"
+						class="flex items-center gap-1.5 rounded-xl border border-border bg-muted/20 px-2 py-1.5"
 						style="margin-left: {row.depth * 0.9}rem"
 					>
 						<button
 							type="button"
 							onclick={() => toggleGroupCollapse(row.group)}
-							class="grid h-6 w-6 shrink-0 place-items-center rounded text-muted-foreground hover:bg-accent hover:text-foreground"
-							aria-label={row.collapsed ? m.monitors_page_expand_group() : m.monitors_page_collapse_group()}
+							class="flex min-h-11 min-w-0 flex-1 items-center gap-2 rounded-lg px-1.5 text-left transition-colors hover:bg-accent/50"
+							aria-expanded={!row.collapsed}
+							aria-label={`${row.collapsed ? m.monitors_page_expand_group() : m.monitors_page_collapse_group()}: ${row.group.name}`}
 						>
+							<span class="grid h-5 w-5 shrink-0 place-items-center text-muted-foreground">
+								{#if row.collapsed}
+									<ChevronRight class="h-4 w-4" />
+								{:else}
+									<ChevronDown class="h-4 w-4" />
+								{/if}
+							</span>
 							{#if row.collapsed}
-								<ChevronRight class="h-4 w-4" />
+								<Folder class="h-4 w-4 shrink-0 text-primary/80" />
 							{:else}
-								<ChevronDown class="h-4 w-4" />
+								<FolderOpen class="h-4 w-4 shrink-0 text-primary/80" />
 							{/if}
+							<span class="min-w-0 flex-1 truncate font-medium">{row.group.name}</span>
+							<span class="shrink-0 text-xs text-faint">{row.childCount}</span>
 						</button>
-						{#if row.collapsed}
-							<Folder class="h-4 w-4 shrink-0 text-primary/80" />
-						{:else}
-							<FolderOpen class="h-4 w-4 shrink-0 text-primary/80" />
-						{/if}
-						<span class="min-w-0 flex-1 truncate font-medium">{row.group.name}</span>
-						<span class="text-xs text-faint">{row.childCount}</span>
 						{#if row.status !== null}
 							<StatusPill status={rollupStatusToPillStatus(row.status)} />
 						{/if}
 						{#if row.group.can_edit || row.group.can_edit_metadata}
-							<button onclick={() => openEditGroup(row.group)} class="rounded p-1 hover:bg-accent" aria-label={m.monitors_page_edit_group()}><Edit2 class="h-3.5 w-3.5" /></button>
+							<button type="button" onclick={(e) => { e.stopPropagation(); openEditGroup(row.group); }} class="grid h-11 w-11 shrink-0 place-items-center rounded-lg hover:bg-accent" aria-label={m.monitors_page_edit_group()}><Edit2 class="h-4 w-4" /></button>
 						{/if}
 						{#if row.group.can_edit}
-							<button onclick={() => handleDeleteGroup(row.group)} class="rounded p-1 text-danger hover:bg-accent" aria-label={m.monitors_page_delete_group()}><Trash2 class="h-3.5 w-3.5" /></button>
+							<button type="button" onclick={(e) => { e.stopPropagation(); handleDeleteGroup(row.group); }} class="grid h-11 w-11 shrink-0 place-items-center rounded-lg text-muted-foreground hover:bg-accent hover:text-danger" aria-label={m.monitors_page_delete_group()}><Trash2 class="h-4 w-4" /></button>
 						{/if}
 					</div>
 				{:else}
@@ -693,8 +705,8 @@
 							<div class="mt-2 flex flex-wrap gap-1">
 								{#each row.monitor.tags as tag (tag.id)}
 									<span
-										class="rounded px-1.5 py-0.5 text-[10px] font-medium text-white"
-										style="background-color: {tag.color}"
+										class="rounded border px-1.5 py-0.5 text-[11px] font-medium"
+										style="background-color: color-mix(in oklab, {tag.color} 15%, transparent); border-color: color-mix(in oklab, {tag.color} 35%, transparent); color: {tag.color}"
 									>{tag.name}{#if tag.value}: {tag.value}{/if}</span>
 								{/each}
 							</div>
@@ -728,7 +740,7 @@
 					<th class="px-4 py-3 text-[11px] font-semibold uppercase tracking-wider text-faint">{m.monitors_page_col_status()}</th>
 					<th class="px-4 py-3 text-[11px] font-semibold uppercase tracking-wider text-faint">{m.monitors_target()}</th>
 					<th class="px-4 py-3 text-right text-[11px] font-semibold uppercase tracking-wider text-faint">{m.monitors_page_col_latency()}</th>
-					<th class="w-24 px-4 py-3 text-right text-[11px] font-semibold uppercase tracking-wider text-faint">{m.monitors_page_col_actions()}</th>
+					<th class="px-4 py-3 text-right text-[11px] font-semibold uppercase tracking-wider text-faint">{m.monitors_page_col_actions()}</th>
 				</tr>
 			</thead>
 			<tbody>
@@ -752,37 +764,40 @@
 										<button
 											type="button"
 											onclick={() => toggleGroupCollapse(row.group)}
-											class="grid h-5 w-5 shrink-0 place-items-center rounded text-muted-foreground transition-colors hover:bg-accent hover:text-foreground"
-											aria-label={row.collapsed ? m.monitors_page_expand_group() : m.monitors_page_collapse_group()}
+											class="flex min-w-0 items-center gap-2 rounded py-0.5 pr-2 text-left transition-colors hover:text-primary"
+											aria-expanded={!row.collapsed}
+											aria-label={`${row.collapsed ? m.monitors_page_expand_group() : m.monitors_page_collapse_group()}: ${row.group.name}`}
 										>
+											<span class="grid h-5 w-5 shrink-0 place-items-center text-muted-foreground">
+												{#if row.collapsed}
+													<ChevronRight class="h-4 w-4" />
+												{:else}
+													<ChevronDown class="h-4 w-4" />
+												{/if}
+											</span>
 											{#if row.collapsed}
-												<ChevronRight class="h-4 w-4" />
+												<Folder class="h-4 w-4 shrink-0 text-primary/80" />
 											{:else}
-												<ChevronDown class="h-4 w-4" />
+												<FolderOpen class="h-4 w-4 shrink-0 text-primary/80" />
 											{/if}
+											<span class="truncate">{row.group.name}</span>
+											<span class="text-xs text-faint">{row.childCount}</span>
 										</button>
-										{#if row.collapsed}
-											<Folder class="h-4 w-4 shrink-0 text-primary/80" />
-										{:else}
-											<FolderOpen class="h-4 w-4 shrink-0 text-primary/80" />
-										{/if}
-										<span class="truncate">{row.group.name}</span>
-										<span class="text-xs text-faint">{row.childCount}</span>
 										{#if row.status !== null}
 											<StatusPill status={rollupStatusToPillStatus(row.status)} />
 										{/if}
 									</div>
 								</td>
 								<td class="px-4 py-3"></td>
-								<td class="px-4 py-3 text-right">
+								<td class="px-4 py-3 text-right whitespace-nowrap">
 									<div class="flex justify-end gap-1">
 										{#if row.group.can_edit || row.group.can_edit_metadata}
-											<button onclick={() => openEditGroup(row.group)} class="rounded p-1.5 hover:bg-accent" title={m.monitors_page_edit_group()}>
+											<button type="button" onclick={() => openEditGroup(row.group)} class="rounded p-1.5 text-muted-foreground hover:bg-accent hover:text-foreground" title={m.monitors_page_edit_group()} aria-label={m.monitors_page_edit_group()}>
 												<Edit2 class="h-4 w-4" />
 											</button>
 										{/if}
 										{#if row.group.can_edit}
-											<button onclick={() => handleDeleteGroup(row.group)} class="rounded p-1.5 text-danger hover:bg-accent" title={m.monitors_page_delete_group()}>
+											<button type="button" onclick={() => handleDeleteGroup(row.group)} class="rounded p-1.5 text-muted-foreground hover:bg-accent hover:text-danger" title={m.monitors_page_delete_group()} aria-label={m.monitors_page_delete_group()}>
 												<Trash2 class="h-4 w-4" />
 											</button>
 										{/if}
@@ -793,16 +808,16 @@
 							<tr class="border-b border-border transition-colors last:border-0 hover:bg-accent/40">
 								<td class="px-4 py-3 font-medium">
 									<div class="flex flex-col gap-1" style="padding-left: {row.depth * 1.25}rem">
-										<div class="flex items-center gap-2">
-											<Activity class="h-4 w-4 text-muted-foreground" />
-											{row.monitor.name}
-										</div>
+										<a href={`/monitors/${row.monitor.id}`} class="flex min-w-0 items-center gap-2 text-foreground transition-colors hover:text-primary hover:underline">
+											<Activity class="h-4 w-4 shrink-0 text-muted-foreground" />
+											<span class="truncate">{row.monitor.name}</span>
+										</a>
 										{#if row.monitor.tags?.length}
 											<div class="flex flex-wrap gap-1 pl-6">
 												{#each row.monitor.tags as tag (tag.id)}
 													<span
-														class="rounded px-1.5 py-0.5 text-[10px] font-medium text-white"
-														style="background-color: {tag.color}"
+														class="rounded border px-1.5 py-0.5 text-[11px] font-medium"
+														style="background-color: color-mix(in oklab, {tag.color} 15%, transparent); border-color: color-mix(in oklab, {tag.color} 35%, transparent); color: {tag.color}"
 													>{tag.name}{#if tag.value}: {tag.value}{/if}</span>
 												{/each}
 											</div>
@@ -811,21 +826,20 @@
 								</td>
 								<td class="px-4 py-3 font-mono text-xs text-muted-foreground">{row.monitor.type}</td>
 								<td class="px-4 py-3"><StatusPill status={row.monitor.status} /></td>
-								<td class="px-4 py-3 font-mono text-xs text-muted-foreground truncate max-w-[200px]">{row.monitor.target ?? '-'}</td>
-								<td class="px-4 py-3 text-right tabular-nums text-muted-foreground">
-									{row.ping ?? '-'}
-									{row.ping ? 'ms' : ''}
+								<td class="px-4 py-3 font-mono text-xs text-muted-foreground truncate max-w-xs lg:max-w-md">{row.monitor.target ?? '-'}</td>
+								<td class="px-4 py-3 text-right font-mono text-xs tabular-nums whitespace-nowrap text-muted-foreground">
+									{row.ping != null && row.ping > 0 ? `${row.ping} ms` : row.ping === 0 ? '0 ms' : '—'}
 								</td>
-								<td class="px-4 py-3 text-right">
+								<td class="px-4 py-3 text-right whitespace-nowrap">
 									<div class="flex justify-end gap-1">
-										<a href={`/monitors/${row.monitor.id}`} class="rounded p-1.5 hover:bg-accent" title={m.monitors_page_view_details()}>
+										<a href={`/monitors/${row.monitor.id}`} class="rounded p-1.5 text-muted-foreground hover:bg-accent hover:text-foreground" title={m.monitors_page_view_details()} aria-label={m.monitors_page_view_details()}>
 											<Activity class="h-4 w-4" />
 										</a>
 										{#if userCanEditMonitor(auth.user, row.monitor)}
-											<button onclick={() => openEdit(row.monitor)} class="rounded p-1.5 hover:bg-accent" title={m.btn_edit()}>
+											<button type="button" onclick={() => openEdit(row.monitor)} class="rounded p-1.5 text-muted-foreground hover:bg-accent hover:text-foreground" title={m.btn_edit()} aria-label={m.btn_edit()}>
 												<Edit2 class="h-4 w-4" />
 											</button>
-											<button onclick={() => handleDelete(row.monitor.id, row.monitor.name)} class="rounded p-1.5 text-danger hover:bg-accent" title={m.btn_delete()}>
+											<button type="button" onclick={() => handleDelete(row.monitor.id, row.monitor.name)} class="rounded p-1.5 text-muted-foreground hover:bg-accent hover:text-danger" title={m.btn_delete()} aria-label={m.btn_delete()}>
 												<Trash2 class="h-4 w-4" />
 											</button>
 										{/if}

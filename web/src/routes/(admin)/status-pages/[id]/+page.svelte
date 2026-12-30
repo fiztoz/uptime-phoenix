@@ -29,6 +29,7 @@
 		ArrowUp,
 		ArrowDown,
 		AlertTriangle,
+		ExternalLink,
 	} from '@lucide/svelte';
 	import { goto } from '$app/navigation';
 	import Select from '#lib/components/Select.svelte';
@@ -390,8 +391,18 @@
 				<h1 class="truncate text-2xl font-semibold tracking-tight">
 					{statusPage.title}
 				</h1>
-				<p class="mt-1 font-mono text-sm text-muted-foreground">
-					/{statusPage.slug} • {statusPage.theme} theme
+				<p class="mt-1 flex flex-wrap items-center gap-2 font-mono text-sm text-muted-foreground">
+					<a
+						href="/status/{statusPage.slug}"
+						target="_blank"
+						rel="noopener noreferrer"
+						class="inline-flex items-center gap-1 text-foreground transition-colors hover:text-primary hover:underline"
+					>
+						/status/{statusPage.slug}
+						<ExternalLink class="h-3.5 w-3.5" />
+					</a>
+					<span>•</span>
+					<span>{statusPage.theme} theme</span>
 				</p>
 			</div>
 			<button onclick={() => (showEditForm = true)} class="{ghostBtn} shrink-0"

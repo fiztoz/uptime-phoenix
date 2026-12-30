@@ -188,13 +188,11 @@
   <div
     class="fixed inset-0 z-50 flex items-end justify-center bg-black/60 p-0 backdrop-blur-sm sm:items-center sm:p-4"
   >
-    <button
-      type="button"
-      tabindex="-1"
-      class="absolute inset-0 cursor-default"
+    <div
+      role="presentation"
+      class="absolute inset-0"
       onclick={close}
-      aria-label={m.btn_close()}
-    ></button>
+    ></div>
     <div
       use:modalFocus={{ onClose: close, initialFocus: "#notif-name" }}
       class="relative z-10 max-h-[90dvh] w-full max-w-2xl overflow-y-auto rounded-t-xl border border-border bg-card p-4 shadow-xl sm:rounded-xl sm:p-6"

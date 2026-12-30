@@ -45,7 +45,7 @@
 			{@const Icon = ICONS[severity.style]}
 			{@const latestUpdate = incident.updates?.at(-1)}
 			<div
-				class="rounded-lg border border-border border-l-4 p-4 {severity.card}"
+				class="rounded-lg border p-4 {severity.card}"
 			>
 				<div class="flex items-start gap-3">
 					<span

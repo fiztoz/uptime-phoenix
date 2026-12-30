@@ -222,6 +222,10 @@ export const monitorTypeConfig: Record<string, MonitorTypeMeta> = {
         help: "Sent as the request body",
         section: "request",
         monospace: true,
+        showWhen: {
+          key: "method",
+          values: ["POST", "PUT", "PATCH"],
+        },
       },
       {
         key: "json_query_syntax",
@@ -289,13 +293,6 @@ export const monitorTypeConfig: Record<string, MonitorTypeMeta> = {
         default: false,
         help: "For sites that send blocked requests to a page on another host. Adding or dropping www. is allowed.",
         section: "success",
-      },
-      {
-        key: "timeout",
-        label: "Request timeout (s)",
-        type: "number",
-        default: 10,
-        section: "request",
       },
       // Authentication (no NTLM / mTLS)
       {

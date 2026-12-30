@@ -2,6 +2,7 @@ package services
 
 import (
 	"context"
+	"errors"
 	"sync"
 	"testing"
 	"time"
@@ -117,5 +118,70 @@ func TestMonitorService_Clone_ClearsPushToken(t *testing.T) {
 	}
 	if byNew.ID != cloned.ID {
 		t.Fatalf("cloned token should map to clone id=%d, got %d", cloned.ID, byNew.ID)
+	}
+}
+
+func TestMonitorService_Clone_CrossUserAllowedForCaller(t *testing.T) {
+	repo := newCloneFakeMonitorRepo()
+	bus := newFakeBus()
+	svc := NewMonitorService(repo, bus)
+
+	src := &domain.Monitor{
+		UserID:   2,
+		Name:     "Team API",
+		Type:     "http",
+		Active:   true,
+		Interval: 60,
+		Timeout:  30,
+		Config:   map[string]any{"url": "https://example.com/health"},
+	}
+	if err := svc.Create(context.Background(), src); err != nil {
+		t.Fatalf("create: %v", err)
+	}
+
+	adminClone, err := svc.Clone(context.Background(), src.ID, 1, true)
+	if err != nil {
+		t.Fatalf("admin cross-user clone: %v", err)
+	}
+	if adminClone.UserID != 1 {
+		t.Fatalf("admin clone UserID = %d; want 1", adminClone.UserID)
+	}
+	if adminClone.ID == src.ID {
+		t.Fatalf("admin clone reused source ID %d", src.ID)
+	}
+
+	memberClone, err := svc.Clone(context.Background(), src.ID, 3, false)
+	if err != nil {
+		t.Fatalf("authorized non-admin cross-user local clone: %v", err)
+	}
+	if memberClone.UserID != 3 {
+		t.Fatalf("member clone UserID = %d; want 3", memberClone.UserID)
+	}
+	if src.UserID != 2 {
+		t.Fatalf("source UserID mutated to %d; want 2", src.UserID)
+	}
+}
+
+func TestMonitorService_Clone_CrossUserSecretsNeedAdmin(t *testing.T) {
+	repo := newCloneFakeMonitorRepo()
+	svc := NewMonitorService(repo, newFakeBus())
+	src := &domain.Monitor{
+		UserID: 2, Name: "Team API", Type: "http", Active: true, Interval: 60, Timeout: 30,
+		Config: map[string]any{
+			"url": "https://example.com/health", "auth_method": "basic",
+			"auth_username": "svc", "auth_password": "s3cret",
+		},
+	}
+	if err := svc.Create(context.Background(), src); err != nil {
+		t.Fatalf("create: %v", err)
+	}
+	if _, err := svc.Clone(context.Background(), src.ID, 3, false); !errors.Is(err, ErrSecretCloneForbidden) {
+		t.Fatalf("non-admin cross-user clone err = %v; want ErrSecretCloneForbidden", err)
+	}
+	if _, err := svc.Clone(context.Background(), src.ID, 2, false); err != nil {
+		t.Fatalf("owner clone: %v", err)
+	}
+	if _, err := svc.Clone(context.Background(), src.ID, 1, true); err != nil {
+		t.Fatalf("admin clone: %v", err)
 	}
 }

@@ -533,6 +533,7 @@
 	<EmptyState icon={AlertTriangle} title={m.error_generic()} description={pageError} action={retryPageAction} />
 {:else}
 <div class="space-y-8">
+	<h1 class="sr-only">{m.nav_dashboard()}</h1>
 	<!-- Health summary banner -->
 	{#if totalMonitors > 0}
 		<div
@@ -639,19 +640,23 @@
 				{#each attention as mon (mon.id)}
 					<a
 						href="/monitors/{mon.id}"
-						class="flex flex-wrap items-center gap-3 border-b border-border px-4 py-3 transition-colors last:border-0 hover:bg-accent/50"
+						class="flex flex-col gap-2 border-b border-border px-4 py-3 transition-colors last:border-0 hover:bg-accent/50 sm:flex-row sm:items-center sm:gap-3"
 					>
-						<Activity class="h-4 w-4 shrink-0 text-muted-foreground" />
-						<span class="min-w-0 flex-1 truncate font-medium">{mon.name}</span>
-						<span class="hidden truncate font-mono text-xs text-muted-foreground sm:block"
-							>{mon.target}</span
-						>
-						<StatusPill status={mon.status} />
-						{#each (conditionsByMonitor.get(mon.id) ?? []).filter(
-							(condition) => conditionNeedsAttention(condition, conditionClock),
-						) as condition (`${condition.monitor_id}:${condition.kind}`)}
-							<ConditionChip {condition} now={conditionClock} compact />
-						{/each}
+						<div class="flex min-w-0 flex-1 items-center gap-2.5">
+							<Activity class="h-4 w-4 shrink-0 text-muted-foreground" />
+							<span class="min-w-0 flex-1 truncate font-medium">{mon.name}</span>
+							<span class="hidden truncate font-mono text-xs text-muted-foreground md:block"
+								>{mon.target}</span
+							>
+						</div>
+						<div class="flex flex-wrap items-center gap-2 pl-6 sm:shrink-0 sm:pl-0">
+							<StatusPill status={mon.status} />
+							{#each (conditionsByMonitor.get(mon.id) ?? []).filter(
+								(condition) => conditionNeedsAttention(condition, conditionClock),
+							) as condition (`${condition.monitor_id}:${condition.kind}`)}
+								<ConditionChip {condition} now={conditionClock} compact />
+							{/each}
+						</div>
 					</a>
 				{/each}
 			</div>
@@ -661,7 +666,10 @@
 	{#if reliabilityPreviewLoading || reliabilityPreview.length > 0}
 		<section class="space-y-3">
 			<div class="flex items-center justify-between gap-3">
-				<h2 class="text-sm font-semibold text-muted-foreground">{m.dashboard_reliability_preview_heading()}</h2>
+				<div class="flex flex-wrap items-baseline gap-2">
+					<h2 class="text-sm font-semibold text-muted-foreground">{m.dashboard_reliability_preview_heading()}</h2>
+					<span class="text-xs text-faint">{m.dashboard_insights_scope_note()}</span>
+				</div>
 				<a href="/insights" class="text-sm text-muted-foreground transition-colors hover:text-foreground">{m.dashboard_reliability_view_all()}</a>
 			</div>
 			{#if reliabilityPreviewLoading}

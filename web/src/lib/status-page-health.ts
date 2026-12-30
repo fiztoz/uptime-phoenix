@@ -1,5 +1,5 @@
 export type IncidentStyle = "info" | "warning" | "danger" | "success";
-export type OverallLevel = "operational" | "degraded" | "outage";
+export type OverallLevel = "empty" | "operational" | "degraded" | "outage";
 
 export interface IncidentSeverity {
   style: IncidentStyle;
@@ -23,7 +23,7 @@ const SEVERITY: Record<IncidentStyle, IncidentSeverity> = {
     style: "danger",
     label: "Danger",
     rank: 3,
-    card: "border-l-danger bg-danger/[0.06]",
+    card: "border-danger/30 bg-danger/[0.06]",
     chip: "bg-danger/15 text-danger",
     badge: "border-danger/25 bg-danger/10 text-danger",
   },
@@ -31,7 +31,7 @@ const SEVERITY: Record<IncidentStyle, IncidentSeverity> = {
     style: "warning",
     label: "Warning",
     rank: 2,
-    card: "border-l-warning bg-warning/[0.06]",
+    card: "border-warning/30 bg-warning/[0.06]",
     chip: "bg-warning/15 text-warning",
     badge: "border-warning/25 bg-warning/10 text-warning",
   },
@@ -39,7 +39,7 @@ const SEVERITY: Record<IncidentStyle, IncidentSeverity> = {
     style: "info",
     label: "Info",
     rank: 1,
-    card: "border-l-info bg-info/[0.06]",
+    card: "border-info/30 bg-info/[0.06]",
     chip: "bg-info/15 text-info",
     badge: "border-info/25 bg-info/10 text-info",
   },
@@ -47,7 +47,7 @@ const SEVERITY: Record<IncidentStyle, IncidentSeverity> = {
     style: "success",
     label: "Success",
     rank: 0,
-    card: "border-l-success bg-success/[0.06]",
+    card: "border-success/30 bg-success/[0.06]",
     chip: "bg-success/15 text-success",
     badge: "border-success/25 bg-success/10 text-success",
   },
@@ -63,6 +63,13 @@ export const BANNER_TOKENS: Record<
     dot: string;
   }
 > = {
+  empty: {
+    label: "No services",
+    tint: "border-border bg-card/80",
+    chip: "bg-muted text-muted-foreground",
+    pill: "border-border bg-muted/60 text-muted-foreground",
+    dot: "dot-muted",
+  },
   operational: {
     label: "Operational",
     tint: "border-success/20 bg-success/[0.07]",
@@ -106,6 +113,7 @@ export function computeOverall(
   );
   if (hasDownMonitor || hasDangerIncident) return "outage";
   if (activeIncidents.length > 0 || hasUnknownMonitor) return "degraded";
+  if (monitors.length === 0) return "empty";
   return "operational";
 }
 
@@ -115,6 +123,12 @@ export function bannerCopy(
   downCount: number,
   activeIncidentCount: number,
 ): { title: string; subtitle: string } {
+  if (level === "empty") {
+    return {
+      title: "No services configured",
+      subtitle: "Add monitors to this status page to show live availability.",
+    };
+  }
   if (level === "operational") {
     return {
       title: "All Systems Operational",
@@ -122,6 +136,12 @@ export function bannerCopy(
     };
   }
   if (level === "degraded") {
+    if (activeIncidentCount === 0) {
+      return {
+        title: "Status Unknown",
+        subtitle: "One or more services have not reported status yet",
+      };
+    }
     return {
       title: "Active Incidents",
       subtitle: `${activeIncidentCount} active incident${activeIncidentCount === 1 ? "" : "s"} in progress`,
@@ -148,6 +168,8 @@ export function footerCopy(
   if (custom) return custom;
 
   switch (level) {
+    case "empty":
+      return "No services configured";
     case "operational":
       return "All systems operational";
     case "degraded":

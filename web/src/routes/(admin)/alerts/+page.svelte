@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { BellRing, Check, Search, X } from "@lucide/svelte";
+  import { BellRing, Check, RefreshCw, Search, X } from "@lucide/svelte";
   import {
     alertsApi,
     type Alert,
@@ -31,6 +31,29 @@
   let acking = $state<Record<number, boolean>>({});
   let selectedIds = $state<number[]>([]);
   let bulkAcking = $state(false);
+  let expandedAlertIds = $state<Record<number, boolean>>({});
+  let lastMonitorSignature = "";
+
+  // Live refresh when monitor statuses transition in the WebSocket store.
+  $effect(() => {
+    const signature = realtime.monitors
+      .map((mon) => `${mon.id}:${mon.status}`)
+      .join(",");
+    if (!lastMonitorSignature) {
+      lastMonitorSignature = signature;
+      return;
+    }
+    if (signature === lastMonitorSignature) return;
+    lastMonitorSignature = signature;
+    const timer = setTimeout(() => {
+      if (!busy) void load();
+    }, 800);
+    return () => clearTimeout(timer);
+  });
+
+  function toggleExpanded(id: number) {
+    expandedAlertIds = { ...expandedAlertIds, [id]: !expandedAlertIds[id] };
+  }
 
   let query = $derived(searchQuery.trim().toLowerCase());
 
@@ -299,11 +322,22 @@
         {m.alerts_page_subtitle()}
       </p>
     </div>
-    {#if !loading && !loadError && alerts.length > 0}
-      <p class="tnum text-sm text-muted-foreground" aria-live="polite">
-        {resultSummary()}
-      </p>
-    {/if}
+    <div class="flex flex-wrap items-center gap-3">
+      {#if !loading && !loadError && alerts.length > 0}
+        <p class="tnum text-sm text-muted-foreground" aria-live="polite">
+          {resultSummary()}
+        </p>
+      {/if}
+      <button
+        type="button"
+        onclick={() => void load()}
+        disabled={loading}
+        class="inline-flex items-center gap-1.5 rounded-lg border border-border px-3 py-1.5 text-xs font-medium text-muted-foreground transition-colors hover:bg-accent hover:text-foreground disabled:opacity-50"
+      >
+        <RefreshCw class="h-3.5 w-3.5 {loading ? 'animate-spin' : ''}" />
+        {m.insights_refresh()}
+      </button>
+    </div>
   </div>
 
   <!-- Filter bar -->
@@ -426,29 +460,33 @@
     />
   {:else}
     <div class="overflow-hidden rounded-xl border border-border bg-card">
-      {#if visibleFiringIds.length > 0 || selectedCount > 0}
+      {#if visibleFiringIds.length > 0 || selectedCount > 0 || filterActive}
         <div
           class="flex flex-wrap items-center justify-between gap-3 border-b border-border bg-muted/20 px-5 py-3"
         >
-          <label
-            class="flex min-h-8 cursor-pointer items-center gap-2.5 text-sm font-medium"
-          >
-            <input
-              type="checkbox"
-              checked={allVisibleFiringSelected}
-              indeterminate={someVisibleFiringSelected}
-              disabled={busy || visibleFiringIds.length === 0}
-              onchange={toggleAllVisibleFiring}
-              class="h-4 w-4 rounded border-border accent-primary disabled:cursor-not-allowed disabled:opacity-50"
-              aria-label={m.alerts_select_all_firing()}
-            />
-            <span class="text-foreground">{m.alerts_select_all_firing()}</span>
-            {#if selectedCount > 0}
-              <span class="tnum text-xs text-muted-foreground">
-                {m.alerts_selected_count({ count: selectedCount })}
-              </span>
-            {/if}
-          </label>
+          {#if visibleFiringIds.length > 0 || selectedCount > 0}
+            <label
+              class="flex min-h-8 cursor-pointer items-center gap-2.5 text-sm font-medium"
+            >
+              <input
+                type="checkbox"
+                checked={allVisibleFiringSelected}
+                indeterminate={someVisibleFiringSelected}
+                disabled={busy || visibleFiringIds.length === 0}
+                onchange={toggleAllVisibleFiring}
+                class="h-4 w-4 rounded border-border accent-primary disabled:cursor-not-allowed disabled:opacity-50"
+                aria-label={m.alerts_select_all_firing()}
+              />
+              <span class="text-foreground">{m.alerts_select_all_firing()}</span>
+              {#if selectedCount > 0}
+                <span class="tnum text-xs text-muted-foreground">
+                  {m.alerts_selected_count({ count: selectedCount })}
+                </span>
+              {/if}
+            </label>
+          {:else}
+            <span class="text-xs text-muted-foreground">{resultSummary()}</span>
+          {/if}
           <div class="flex flex-wrap items-center gap-2">
             {#if filterActive && selectedCount === 0}
               <button
@@ -459,17 +497,19 @@
                 {m.alerts_filters_reset()}
               </button>
             {/if}
-            <button
-              type="button"
-              class="inline-flex min-h-8 items-center gap-1.5 rounded-lg bg-primary px-3 py-1.5 text-xs font-medium text-primary-foreground transition-colors hover:bg-primary/90 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:cursor-not-allowed disabled:opacity-50"
-              disabled={selectedCount === 0 || busy}
-              onclick={acknowledgeSelected}
-            >
-              <Check class="size-3.5" />
-              {bulkAcking
-                ? m.alerts_bulk_acking({ count: selectedCount })
-                : m.alerts_bulk_ack()}
-            </button>
+            {#if visibleFiringIds.length > 0 || selectedCount > 0}
+              <button
+                type="button"
+                class="inline-flex min-h-8 items-center gap-1.5 rounded-lg bg-primary px-3 py-1.5 text-xs font-medium text-primary-foreground transition-colors hover:bg-primary/90 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:cursor-not-allowed disabled:opacity-50"
+                disabled={selectedCount === 0 || busy}
+                onclick={acknowledgeSelected}
+              >
+                <Check class="size-3.5" />
+                {bulkAcking
+                  ? m.alerts_bulk_acking({ count: selectedCount })
+                  : m.alerts_bulk_ack()}
+              </button>
+            {/if}
           </div>
         </div>
       {/if}
@@ -526,9 +566,22 @@
                   </span>
                 {/if}
               </div>
-              <p class="mt-1 text-sm text-muted-foreground line-clamp-2">
+              <p
+                class="mt-1 text-sm text-muted-foreground {expandedAlertIds[alert.id]
+                  ? ''
+                  : 'line-clamp-2'}"
+              >
                 {alert.message || "—"}
               </p>
+              {#if (alert.message?.length ?? 0) > 120}
+                <button
+                  type="button"
+                  onclick={() => toggleExpanded(alert.id)}
+                  class="mt-1 text-xs font-medium text-primary hover:underline"
+                >
+                  {expandedAlertIds[alert.id] ? "Show less" : "Show more"}
+                </button>
+              {/if}
               <p class="mt-2 text-xs text-muted-foreground">
                 {m.alerts_page_fired_at({
                   time: new Date(alert.fired_at).toLocaleString(),
