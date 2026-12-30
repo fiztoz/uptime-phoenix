@@ -58,7 +58,7 @@ func TestMCPOAuthBrowserDecision(t *testing.T) {
 		return value
 	}
 	first := begin()
-	review, err := s.Review(first, 7, login)
+	review, err := s.Review(t.Context(), first, 7, login)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -107,7 +107,7 @@ func TestMCPOAuthBrowserDecision(t *testing.T) {
 		// Each success represents a separate request. The real store, not this
 		// recorder, enforces uniqueness across replicas.
 		raw := begin()
-		r, err := s.Review(raw, 7, login)
+		r, err := s.Review(t.Context(), raw, 7, login)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -132,5 +132,87 @@ func TestMCPOAuthBrowserDecision(t *testing.T) {
 		} else if d.Approval == nil || d.Approval.Binding != b || !strings.HasPrefix(q.Get("code"), mcpCodePrefix) || mcpOAuthDigest(q.Get("code")) != d.Approval.CodeDigest || q.Has("error") {
 			t.Fatal("code not bound to reviewed request")
 		}
+	}
+}
+
+type choiceOwners struct {
+	admin bool
+	err   error
+}
+
+func (o choiceOwners) IsAdmin(context.Context, int64) (bool, error) { return o.admin, o.err }
+
+// The owner picks the permission on the consent page. Only an administrator is
+// offered more than reading, and the check runs again when the choice arrives.
+func TestMCPOAuthOwnerChoosesPermissions(t *testing.T) {
+	p, b, _ := mcpOAuthFixture(t)
+	store := new(decisionRecorder)
+	s, err := NewMCPOAuthBrowser(p, strings.Repeat("k", 32), store)
+	if err != nil {
+		t.Fatal(err)
+	}
+	const everything = "mcp:read regional:read mcp"
+	asked := b
+	asked.Scope = everything
+	if _, err := s.Begin(asked, "code", "S256", "s"); err != ErrMCPOAuthRequest {
+		t.Fatal("an app may not ask for more than reading:", err)
+	}
+	decide := func(owners mcpOAuthOwners, decision, scope string) (string, error) {
+		t.Helper()
+		raw, err := s.Begin(b, "code", "S256", "s")
+		if err != nil {
+			t.Fatal(err)
+		}
+		s.SetOwners(choiceOwners{admin: true})
+		r, err := s.Review(t.Context(), raw, 7, "login")
+		if err != nil || r.Offered != (domain.MCPOAuthPermissions{Regional: true, Write: true}) {
+			t.Fatalf("administrator's offer: %+v %v", r.Offered, err)
+		}
+		s.SetOwners(owners)
+		calls := len(store.calls)
+		out, err := s.Decide(t.Context(), raw, 7, "login", MCPOAuthChoice{ReviewID: r.ID, Decision: decision, Scope: scope})
+		if err != nil {
+			if out != "" || len(store.calls) != calls {
+				t.Fatal("refused choice was recorded")
+			}
+			return "", err
+		}
+		if approval := store.calls[calls].Approval; approval != nil {
+			return approval.Binding.Scope, nil
+		}
+		return "", nil
+	}
+	admin := choiceOwners{admin: true}
+	for scope, want := range map[string]string{"": "mcp:read", "mcp:read": "mcp:read", "mcp:read mcp": "mcp:read mcp", everything: everything} {
+		if got, err := decide(admin, "allow", scope); err != nil || got != want {
+			t.Fatalf("chose %q: stored %q, %v", scope, got, err)
+		}
+	}
+	for _, scope := range []string{"mcp", "write", "mcp:read ext:*", "mcp:read mcp regional:read"} {
+		if _, err := decide(admin, "allow", scope); err != ErrMCPOAuthRequest {
+			t.Fatalf("accepted %q: %v", scope, err)
+		}
+	}
+	if _, err := decide(admin, "deny", "mcp:read"); err != ErrMCPOAuthRequest {
+		t.Fatal("a denial carried a permission")
+	}
+	// Demoted between the review and the decision, or never an administrator.
+	if _, err := decide(choiceOwners{}, "allow", "mcp:read mcp"); err != ErrMCPOAuthRequest {
+		t.Fatal("a member allowed changes")
+	}
+	if got, err := decide(choiceOwners{}, "allow", "mcp:read"); err != nil || got != "mcp:read" {
+		t.Fatal("a member could not allow reading:", got, err)
+	}
+	lookup := errors.New("database down")
+	if _, err := decide(choiceOwners{err: lookup}, "allow", "mcp:read mcp"); !errors.Is(err, lookup) {
+		t.Fatal("an unknown role was treated as an answer:", err)
+	}
+	raw, err := s.Begin(b, "code", "S256", "s")
+	if err != nil {
+		t.Fatal(err)
+	}
+	s.SetOwners(choiceOwners{})
+	if r, err := s.Review(t.Context(), raw, 7, "login"); err != nil || r.Offered != (domain.MCPOAuthPermissions{}) {
+		t.Fatalf("a member was offered %+v, %v", r.Offered, err)
 	}
 }

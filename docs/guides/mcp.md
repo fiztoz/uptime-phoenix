@@ -32,7 +32,7 @@ your personal configuration and revoke it in Phoenix when you remove access.
 | `phoenix_get_monitor_regions` | [Redacted regional health](#read-regional-health) for one monitor; requires probes and an explicitly scoped admin-owned key. |
 | `phoenix_get_incident_timeline` | Up to 100 status changes, alerts and maintenance boundaries for one visible monitor, with its newest check. Messages and titles are omitted. |
 | `phoenix_find_related_failures` | Visible monitors whose down evidence overlaps one monitor. This is time overlap, not a diagnosed cause. |
-| `phoenix_get_availability_report` | Existing 24-hour and 30-day sample uptime for one visible local monitor. Overall monitors do not reuse local samples. |
+| `phoenix_get_availability_report` | 24-hour and 30-day uptime for one visible monitor, and what it is based on. |
 | `phoenix_compare_monitors` | Safe summaries for two or three explicitly selected visible monitors. One hidden monitor fails the entire comparison. |
 | `phoenix_investigate_monitor` | Up to 100 recent observations for one visible monitor, with live pause, maintenance and alert context. [REST and browser equivalents](#investigate-one-monitor). |
 | `phoenix_list_alerts` | Open, firing, acknowledged or resolved alerts for visible monitors |
@@ -52,18 +52,39 @@ an API key:
 2. Pick your app, copy the command and run it in a terminal. Your browser opens
    Phoenix. Sign in if it asks you to.
 3. Check the request: your account, the app's name and ID, where it sends
-   you back, the resource and the time left. Choose **Allow** or **Deny**.
+   you back, the resource and the time left. An administrator can also
+   [choose what the app may do](#choose-what-an-app-may-do).
+4. Choose **Allow** or **Deny**.
 
 Phoenix knows Claude Code, Codex, Pi, Hermes and Antigravity, so there is no app
 ID, port or key to enter. The settings page shows when the app is connected.
 
-The app then reads Phoenix as you, read-only (`mcp:read`), with whatever
-monitors you can see at the time of each call. It gets the monitor, health,
-investigation, alert and maintenance tools, but never the administrator,
-incident, extension, regional or federation tools, even if you are an
-administrator. Its access tokens last ten minutes and the connection at
+The app then uses Phoenix as you, with whatever monitors you can see at the
+time of each call. Its access tokens last ten minutes and the connection at
 most 30 days. To cut it off, open **Settings → Connected apps** and choose
 **Disconnect**; the app's next call is refused.
+
+### Choose what an app may do
+
+Every app starts read-only, whatever it asks for: it gets the monitor, health,
+investigation, alert and maintenance tools. If you are an administrator, the
+consent page lets you add more. Nothing is ticked for you.
+
+| Choice | What the app gets | Scope |
+| --- | --- | --- |
+| Always | Read what you can see | `mcp:read` |
+| **Read regional health and incidents** | `phoenix_get_monitor_regions` and `phoenix_list_incidents` | `regional:read` |
+| **Make changes** | `phoenix_pause_monitor`, `phoenix_resume_monitor`, `phoenix_ack_alert` and `phoenix_create_maintenance` | `mcp` |
+
+An app that may make changes acts under your name, and an assistant can be
+misled by text it reads. Allow it only for an app you trust.
+
+Phoenix checks on every call that you are still an administrator. If you are
+not, the app is read-only again. No app can change another account's extension
+access or use extensions such as ECS and Kafka usage; that needs an API key.
+
+**Settings → Connected apps** shows what each app may do. To change it,
+disconnect the app and connect it again.
 
 Any other app needs an operator to register it below, and must support a
 pre-registered client ID and a fixed callback address. Phoenix has no dynamic
@@ -174,9 +195,9 @@ labels, individual timestamps, connection details or raw diagnostics are returne
 
 `phoenix_compare_monitors` accepts `monitor_ids` with two or three distinct IDs and the same optional `from` and `to` window. REST callers send that JSON body to `POST /api/automation/v1/monitors/compare`. The result preserves request order and includes only monitor ID, scope, pause, maintenance and alert context, observation count, coverage, and truncation. It does not return monitor names or raw observations. If any requested monitor is missing or hidden, the whole comparison returns not found.
 
-## Read sample availability
+## Read uptime
 
-`phoenix_get_availability_report` takes `monitor_id` and returns the existing sample-based 24-hour and 30-day percentages. REST callers use `GET /api/automation/v1/monitors/{id}/availability`. A null percentage means no effective observations, not zero or full uptime. Maintenance checks are excluded by the existing calculation. For a multi-probe monitor, the report returns `overall_uptime_unavailable` instead of presenting local samples as overall availability.
+`phoenix_get_availability_report` takes `monitor_id` and returns the 24-hour and 30-day percentages the monitor page shows. REST callers use `GET /api/automation/v1/monitors/{id}/availability`. `basis` says what they count: `sample_checks` is the share of checks that were up, and `overall_status_time` is the share of time a monitor checked from several regions was up by its health rule. A null percentage means no effective observations, not zero or full uptime. Maintenance is excluded.
 
 ## Find overlapping failures
 

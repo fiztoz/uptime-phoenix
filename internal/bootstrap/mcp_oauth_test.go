@@ -174,7 +174,7 @@ func TestNewMCPOAuthRuntime(t *testing.T) {
 	}
 	t.Cleanup(func() { _ = db.Close() })
 	cfg := Config{PublicURL: "https://phoenix.example", MCPOAuthClients: mcpTestClients, JWTSecret: testJWTSecret}
-	access, routes, err := newMCPOAuthRuntime(cfg, db, nil)
+	access, routes, err := newMCPOAuthRuntime(cfg, db, nil, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -186,7 +186,7 @@ func TestNewMCPOAuthRuntime(t *testing.T) {
 	}
 	// Mounted as run.go mounts it, behind the one trusted proxy.
 	proxies := []netip.Prefix{netip.MustParsePrefix("10.0.0.2/32")}
-	access, routes, err = newMCPOAuthRuntime(cfg, db, proxies)
+	access, routes, err = newMCPOAuthRuntime(cfg, db, nil, proxies)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -217,7 +217,7 @@ func TestNewMCPOAuthRuntime(t *testing.T) {
 		t.Fatalf("authorize from an untrusted peer: %d", w.Code)
 	}
 	cfg.JWTSecret = "short"
-	if _, _, err := newMCPOAuthRuntime(cfg, db, nil); err == nil {
+	if _, _, err := newMCPOAuthRuntime(cfg, db, nil, nil); err == nil {
 		t.Fatal("accepted a weak browser key")
 	}
 }

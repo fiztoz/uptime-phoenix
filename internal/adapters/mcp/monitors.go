@@ -96,11 +96,26 @@ func (r *Reads) checkMonitor(ctx context.Context, userID, id int64) error {
 	_, err = r.Monitors.GetByID(ctx, id)
 	return err
 }
-func registerMonitors(s *sdk.Server, r *Reads, p principal) {
-	if r.Regions != nil && p.Key != nil && domain.APIKeyHasScope(p.Key.Scopes, domain.RegionalReadScope) {
+
+// regionalAllowed reports whether this credential may read regional health. An
+// app needs its owner's consent and, like a key with that scope, an owner who is
+// an administrator now.
+func (r *Reads) regionalAllowed(ctx context.Context, p principal) bool {
+	if p.Key != nil {
+		return domain.APIKeyHasScope(p.Key.Scopes, domain.RegionalReadScope)
+	}
+	if !p.consented().Regional || r.Access == nil {
+		return false
+	}
+	admin, err := r.Access.IsAdmin(services.WithLiveAccess(ctx), p.UserID)
+	return err == nil && admin
+}
+
+func registerMonitors(ctx context.Context, s *sdk.Server, r *Reads, p principal) {
+	if r.Regions != nil && r.regionalAllowed(ctx, p) {
 		readTool(s, "phoenix_get_monitor_regions", "Read current regional status and evidence freshness for one visible monitor. Aliases are local to this monitor. A local-only monitor has no regional result.", func(ctx context.Context, a monitorArgs) (*services.MonitorRegions, error) {
 			out, err := r.Regions.Current(ctx, p.UserID, a.MonitorID, time.Now())
-			if !middleware.RecheckRegionalKey(ctx) {
+			if p.OAuth == nil && !middleware.RecheckRegionalKey(ctx) || p.OAuth != nil && !r.regionalAllowed(ctx, p) {
 				return nil, errDenied
 			}
 			return out, err
@@ -125,7 +140,7 @@ func registerMonitors(s *sdk.Server, r *Reads, p principal) {
 			}
 			return r.Investigation.Investigate(ctx, p.UserID, a.MonitorID, a.From, a.To, time.Now())
 		})
-		readTool(s, "phoenix_get_availability_report", "Read existing 24-hour and 30-day sample uptime for one visible local monitor. Overall monitors return a coverage gap instead of local samples.", func(ctx context.Context, a monitorArgs) (*services.AvailabilityReport, error) {
+		readTool(s, "phoenix_get_availability_report", "Read 24-hour and 30-day uptime for one visible monitor, with what it is based on: its checks, or the overall status when it is checked from several regions.", func(ctx context.Context, a monitorArgs) (*services.AvailabilityReport, error) {
 			return r.Investigation.Availability(ctx, p.UserID, a.MonitorID, time.Now())
 		})
 		readTool(s, "phoenix_find_related_failures", "List visible monitors that were down at the same time as one monitor. This is time overlap, not a diagnosed cause. Truncated means that monitors or status changes were left out.", func(ctx context.Context, a investigationArgs) (*services.RelatedFailures, error) {

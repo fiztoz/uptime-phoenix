@@ -98,10 +98,11 @@ func mcpWritable(p principal) bool {
 // canAdminister resolves the current owner from storage, not from the token that
 // was presented, so a demoted administrator loses the mutation tools on the very
 // next request. Mutations additionally require an API key holding the full mcp
-// scope that was never enrolled for automation: a session cookie, a mcp:read
-// key or an enrolled key never exposes them.
+// scope that was never enrolled for automation, or a connected app whose owner
+// allowed changes: a session cookie, a mcp:read key, an enrolled key or a
+// read-only app never exposes them.
 func (r *Reads) canAdminister(ctx context.Context, p principal) bool {
-	if r == nil || r.Access == nil || p.UserID <= 0 || p.OAuth != nil || !mcpWritable(p) {
+	if r == nil || r.Access == nil || p.UserID <= 0 || (!mcpWritable(p) && !p.consented().Write) {
 		return false
 	}
 	admin, err := r.Access.IsAdmin(services.WithLiveAccess(ctx), p.UserID)
@@ -111,7 +112,7 @@ func (r *Reads) canAdminister(ctx context.Context, p principal) bool {
 }
 
 // adminTool registers one mutation. Registration already proves a live admin
-// key, but the handler re-checks the owner on every call: tools/list and
+// key or app, but the handler re-checks the owner on every call: tools/list and
 // tools/call are separate requests, and the audit line must name the actor that
 // actually performed the change.
 func adminTool[T any](s *sdk.Server, r *Reads, p principal, tool *sdk.Tool, target func(T) []any, run func(context.Context, T) (any, error)) {
@@ -120,8 +121,16 @@ func adminTool[T any](s *sdk.Server, r *Reads, p principal, tool *sdk.Tool, targ
 		if !r.canAdminister(ctx, p) {
 			return nil, nil, errDenied
 		}
-		value, err := run(ctx, args)
 		audit := append([]any{"user_id", p.UserID, "key_id", p.keyID(), "tool", tool.Name}, target(args)...)
+		if p.OAuth != nil {
+			// The response is held back when the app was disconnected meanwhile,
+			// but a change cannot be. Check again before making it.
+			if err := p.OAuth.Recheck(ctx); err != nil {
+				return nil, nil, errDenied
+			}
+			audit = append(audit, "grant_id", p.OAuth.GrantID, "client_id", p.OAuth.ClientID)
+		}
+		value, err := run(ctx, args)
 		if err != nil {
 			slog.WarnContext(ctx, "MCP admin action", append(audit, "outcome", "error")...)
 			return nil, nil, mapAdminError(err)
@@ -211,6 +220,10 @@ func registerAdmin(s *sdk.Server, r *Reads, p principal) {
 		return r.createMaintenance(ctx, p, a)
 	})
 
+	if p.OAuth != nil {
+		// The consent page never offers changing what other accounts may do.
+		return
+	}
 	adminTool(s, r, p, &sdk.Tool{
 		Name: "phoenix_set_extension_access",
 		Description: "Set one account's exact grant level for one deployed extension, leaving every other grant untouched. " +

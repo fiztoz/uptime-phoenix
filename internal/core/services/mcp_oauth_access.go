@@ -9,7 +9,7 @@ import (
 	"github.com/fiztoz/uptime-phoenix/internal/core/ports"
 )
 
-// MCPOAuthPrincipal is an external read-only identity, never a browser session
+// MCPOAuthPrincipal is an external identity bounded by its Scope, never a browser session
 // or an API key. It contains no cached owner privileges or credential material.
 type MCPOAuthPrincipal struct {
 	UserID, GrantID int64

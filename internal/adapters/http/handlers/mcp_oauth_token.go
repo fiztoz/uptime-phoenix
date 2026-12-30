@@ -41,6 +41,7 @@ type mcpTokenView struct {
 	AccessToken  string `json:"access_token"`
 	TokenType    string `json:"token_type"`
 	RefreshToken string `json:"refresh_token"`
+	Scope        string `json:"scope"`
 }
 
 type mcpTokenErrorView struct {
@@ -148,10 +149,11 @@ func (h *MCPOAuthTokenHandlers) Token(c echo.Context) error {
 	var limited *domain.MCPOAuthRefreshLimit
 	switch {
 	case err == nil:
-		// expires_in and scope are omitted: access lasts at most ten minutes
-		// and may end sooner at the grant's deadline, which this response does
-		// not know, and the scope is the one the client requested.
-		return c.JSON(http.StatusOK, mcpTokenView{AccessToken: tokens.Access, TokenType: "Bearer", RefreshToken: tokens.Refresh})
+		// expires_in is omitted: access lasts at most ten minutes and may end
+		// sooner at the grant's deadline, which this response does not know. The
+		// scope is what the owner chose, so an app that asked for something else
+		// must be told (RFC 6749 §5.1).
+		return c.JSON(http.StatusOK, mcpTokenView{AccessToken: tokens.Access, TokenType: "Bearer", RefreshToken: tokens.Refresh, Scope: tokens.Scope})
 	case errors.Is(err, services.ErrMCPOAuthGrant):
 		return mcpTokenError(c, http.StatusBadRequest, "invalid_grant")
 	case errors.As(err, &limited):

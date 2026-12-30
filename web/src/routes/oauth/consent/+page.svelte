@@ -9,8 +9,10 @@
 		CONSENT_LOGIN_PATH,
 		decideConsent,
 		reviewConsent,
+		scopeOf,
 		type ConsentReview,
-		type Decision
+		type Decision,
+		type Permission
 	} from '#lib/oauth/consent.js';
 	import { Check, X, LoaderCircle, TriangleAlert, CircleAlert, Info } from '@lucide/svelte';
 
@@ -27,6 +29,8 @@
 
 	let view = $state<View>({ name: 'loading' });
 	let now = $state(Date.now());
+	// What the owner adds to read-only access. An app can't choose for them.
+	let added = $state<Permission[]>([]);
 
 	// Expiry is a function of the clock, not an event: derive what to show.
 	const shown = $derived<View>(
@@ -90,6 +94,7 @@
 			return;
 		}
 		now = Date.now();
+		added = [];
 		view = { name: 'ready', review: result.review, token, deadline: now + result.review.expiresIn * 1000 };
 	}
 
@@ -117,7 +122,7 @@
 		}
 		// Set synchronously, so a second click cannot submit again.
 		view = { name: 'submitting', review: r, token, deadline, decision };
-		const result = await decideConsent(token, r, decision);
+		const result = await decideConsent(token, r, decision, added);
 		switch (result.kind) {
 			case 'redirect':
 				view = { name: 'returning', review: r, decision };
@@ -216,18 +221,51 @@
 								</li>
 							</ul>
 						</div>
+						{#if r.options.length > 0}
+							<fieldset disabled={busy}>
+								<legend class="font-medium">{m.oauth_consent_also()}</legend>
+								<div class="mt-2 space-y-2">
+									{#each r.options as option (option)}
+										<label
+											class="flex cursor-pointer gap-3 rounded-lg border p-3 transition-colors has-disabled:cursor-default {added.includes(option)
+												? 'border-primary bg-primary/10'
+												: 'border-border hover:bg-accent/50'}"
+										>
+											<input
+												type="checkbox"
+												class="mt-0.5 h-4 w-4 shrink-0 accent-primary"
+												value={option}
+												bind:group={added}
+												aria-describedby="consent-{option === 'mcp' ? 'write' : 'regional'}-help"
+											/>
+											<span>
+												<span class="font-medium">
+													{option === 'mcp' ? m.oauth_consent_allow_write() : m.oauth_consent_allow_regional()}
+												</span>
+												<span
+													id="consent-{option === 'mcp' ? 'write' : 'regional'}-help"
+													class="mt-0.5 block text-xs text-muted-foreground"
+												>
+													{option === 'mcp' ? m.oauth_consent_allow_write_help() : m.oauth_consent_allow_regional_help()}
+												</span>
+											</span>
+										</label>
+									{/each}
+								</div>
+							</fieldset>
+						{/if}
 						<div>
 							<p class="font-medium">{m.oauth_consent_cannot()}</p>
 							<ul class="mt-2 space-y-1.5 text-muted-foreground">
 								<li class="flex gap-2.5">
 									<X class="mt-0.5 h-4 w-4 shrink-0" aria-hidden="true" />
-									<span>{m.oauth_consent_cannot_write()}</span>
+									<span>{added.includes('mcp') ? m.oauth_consent_cannot_write_else() : m.oauth_consent_cannot_write()}</span>
 								</li>
 								<li class="flex gap-2.5">
 									<X class="mt-0.5 h-4 w-4 shrink-0" aria-hidden="true" />
-									<span>{m.oauth_consent_cannot_other()}</span>
+									<span>{r.options.length > 0 ? m.oauth_consent_cannot_extensions() : m.oauth_consent_cannot_other()}</span>
 								</li>
-								{#if auth.user?.is_admin}
+								{#if auth.user?.is_admin && added.length === 0}
 									<li class="flex gap-2.5">
 										<X class="mt-0.5 h-4 w-4 shrink-0" aria-hidden="true" />
 										<span>{m.oauth_consent_cannot_admin()}</span>
@@ -250,7 +288,7 @@
 						<dt class="text-muted-foreground">{m.oauth_consent_resource()}</dt>
 						<dd class="font-mono text-xs leading-5 break-all">{r.resource}</dd>
 						<dt class="text-muted-foreground">{m.oauth_consent_scope()}</dt>
-						<dd class="font-mono text-xs leading-5 break-all">{r.scope}</dd>
+						<dd class="font-mono text-xs leading-5 break-all">{r.options.length > 0 ? scopeOf(added) : r.scope}</dd>
 					</dl>
 				</div>
 

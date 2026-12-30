@@ -6,6 +6,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 
 	"github.com/fiztoz/uptime-phoenix/internal/core/domain"
@@ -31,6 +32,8 @@ func (s *MCPOAuthCodes) Origin() string { return s.policy.origin() }
 // Never persist or log it.
 type MCPOAuthTokens struct {
 	Access, Refresh string
+	// Scope is what the owner allowed, which can differ from what the app asked for.
+	Scope string
 }
 
 const (
@@ -78,15 +81,21 @@ func (s *MCPOAuthCodes) Exchange(ctx context.Context, code string, req MCPOAuthE
 	if !ok || !canonicalBase64URL32(value) {
 		return MCPOAuthTokens{}, ErrMCPOAuthGrant
 	}
-	return issueMCPOAuthTokens(func(digests domain.MCPOAuthTokenDigests) error {
+	var scope string
+	tokens, err := issueMCPOAuthTokens(func(digests domain.MCPOAuthTokenDigests) error {
 		return s.store.Redeem(ctx, mcpOAuthDigest(code), digests, func(stored MCPOAuthBinding) error {
+			scope = stored.Scope
 			return s.policy.VerifyCodeBinding(stored, req)
 		})
 	})
+	if err == nil {
+		tokens.Scope = scope
+	}
+	return tokens, err
 }
 
 // MCPOAuthRefreshRequest binds rotation to the original client and resource.
-// Omitting scope retains the consented read scope. No enlargement is allowed.
+// The consented scope always stays. An app may name it or a part of it, never more.
 type MCPOAuthRefreshRequest struct {
 	ClientID, Resource, Scope string
 }
@@ -98,15 +107,34 @@ func (s *MCPOAuthCodes) Refresh(ctx context.Context, refresh string, req MCPOAut
 	if !ok || !canonicalBase64URL32(value) {
 		return MCPOAuthTokens{}, ErrMCPOAuthGrant
 	}
-	return issueMCPOAuthTokens(func(digests domain.MCPOAuthTokenDigests) error {
+	var scope string
+	tokens, err := issueMCPOAuthTokens(func(digests domain.MCPOAuthTokenDigests) error {
 		return s.store.Rotate(ctx, mcpOAuthDigest(refresh), digests, func(stored MCPOAuthBinding) error {
 			if !s.policy.validBinding(stored) || req.ClientID != stored.ClientID ||
-				req.Resource != stored.Resource || (req.Scope != "" && req.Scope != stored.Scope) {
+				req.Resource != stored.Resource || !withinScope(req.Scope, stored.Scope) {
 				return ErrMCPOAuthGrant
 			}
+			scope = stored.Scope
 			return nil
 		})
 	})
+	if err == nil {
+		tokens.Scope = scope
+	}
+	return tokens, err
+}
+
+func withinScope(asked, consented string) bool {
+	if asked == "" {
+		return true
+	}
+	have := strings.Split(consented, " ")
+	for name := range strings.SplitSeq(asked, " ") {
+		if !slices.Contains(have, name) {
+			return false
+		}
+	}
+	return true
 }
 
 // Plaintext never crosses the storage boundary and is returned only after commit.

@@ -76,6 +76,23 @@ export function takeConsentMarker(
   return found;
 }
 
+/** What an owner can add to read-only access, named like the API key scopes. */
+export type Permission = "regional:read" | "mcp";
+const PERMISSIONS: Permission[] = ["regional:read", "mcp"];
+
+/** The one spelling the server accepts and stores. */
+export function scopeOf(added: Permission[]): string {
+  return ["mcp:read", ...PERMISSIONS.filter((p) => added.includes(p))].join(
+    " ",
+  );
+}
+
+/** What a stored scope adds to read-only access, or null when it is unknown. */
+export function permissionsIn(scope: string): Permission[] | null {
+  const added = PERMISSIONS.filter((p) => scope.split(" ").includes(p));
+  return scopeOf(added) === scope ? added : null;
+}
+
 /** What the server reviewed for this browser session. Review is not consent. */
 export interface ConsentReview {
   reviewId: string;
@@ -85,6 +102,8 @@ export interface ConsentReview {
   redirectUri: string;
   resource: string;
   scope: string;
+  /** What this account may add. Nothing is added unless the owner picks it. */
+  options: Permission[];
   /** Whole seconds left when the server answered. */
   expiresIn: number;
 }
@@ -168,6 +187,7 @@ export function parseReview(body: unknown): ConsentReview | null {
     isURL(b.redirect_uri, ["https:", "http:"]) &&
     isURL(b.resource, ["https:"]) &&
     isText(b.scope, 128) &&
+    (b.options === undefined || Array.isArray(b.options)) &&
     Number.isSafeInteger(b.expires_in) &&
     (b.expires_in as number) >= 1 &&
     (b.expires_in as number) <= REQUEST_LIFETIME_SECONDS;
@@ -180,6 +200,9 @@ export function parseReview(body: unknown): ConsentReview | null {
     redirectUri: b.redirect_uri as string,
     resource: b.resource as string,
     scope: b.scope as string,
+    options: PERMISSIONS.filter((p) =>
+      ((b.options as unknown[]) ?? []).includes(p),
+    ),
     expiresIn: b.expires_in as number,
   };
 }
@@ -232,6 +255,7 @@ export async function decideConsent(
   token: string,
   review: Pick<ConsentReview, "reviewId" | "redirectUri">,
   decision: Decision,
+  added: Permission[] = [],
   f: Fetcher = fetch,
 ): Promise<DecisionResult> {
   let res: Response;
@@ -240,7 +264,13 @@ export async function decideConsent(
       `${BASE}/decision`,
       request(token, {
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ review_id: review.reviewId, decision }),
+        body: JSON.stringify({
+          review_id: review.reviewId,
+          decision,
+          ...(decision === "allow" && added.length > 0
+            ? { scope: scopeOf(added) }
+            : {}),
+        }),
       }),
     );
   } catch {

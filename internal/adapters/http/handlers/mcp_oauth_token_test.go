@@ -152,7 +152,7 @@ func TestMCPOAuthTokenHTTP(t *testing.T) {
 				t.Fatalf("%s: status %d after %d store calls", name, w.Code, store.calls)
 			}
 			var view map[string]string
-			if err := json.Unmarshal(w.Body.Bytes(), &view); err != nil || len(view) != 3 ||
+			if err := json.Unmarshal(w.Body.Bytes(), &view); err != nil || len(view) != 4 || view["scope"] != "mcp:read" ||
 				view["token_type"] != "Bearer" || !strings.HasPrefix(view["access_token"], "mcpa_") ||
 				!strings.HasPrefix(view["refresh_token"], "mcpr_") {
 				t.Fatalf("%s: unexpected token response shape", name)

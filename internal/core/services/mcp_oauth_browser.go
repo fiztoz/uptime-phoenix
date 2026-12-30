@@ -1,6 +1,7 @@
 package services
 
 import (
+	"context"
 	"crypto/aes"
 	"crypto/cipher"
 	"crypto/hmac"
@@ -27,7 +28,16 @@ type MCPOAuthBrowser struct {
 	seal      cipher.AEAD
 	reviewKey []byte
 	now       func() time.Time
+	owners    mcpOAuthOwners
 }
+
+type mcpOAuthOwners interface {
+	IsAdmin(ctx context.Context, userID int64) (bool, error)
+}
+
+// SetOwners lets administrators add permissions to an app on the consent page.
+// Without it every app is read-only.
+func (s *MCPOAuthBrowser) SetOwners(owners mcpOAuthOwners) { s.owners = owners }
 
 // NewMCPOAuthBrowser derives separate cookie and review keys, never using the
 // signing secret directly as an encryption key. The browser requires HTTPS.
@@ -156,11 +166,13 @@ func (s *MCPOAuthBrowser) reviewID(cookie string, userID int64, session string) 
 type MCPOAuthReview struct {
 	ID, ClientID, Name, RedirectURI, Resource, Scope string
 	ExpiresIn                                        int64
+	// Offered is what this account may add to read-only access.
+	Offered domain.MCPOAuthPermissions
 }
 
 // Review binds the exact cookie to the verified Phoenix session and subject.
 // Neither this ID nor possession of a cookie approves the request.
-func (s *MCPOAuthBrowser) Review(cookie string, userID int64, session string) (MCPOAuthReview, error) {
+func (s *MCPOAuthBrowser) Review(ctx context.Context, cookie string, userID int64, session string) (MCPOAuthReview, error) {
 	if userID <= 0 || session == "" {
 		return MCPOAuthReview{}, ErrMCPOAuthRequest
 	}
@@ -172,11 +184,15 @@ func (s *MCPOAuthBrowser) Review(cookie string, userID int64, session string) (M
 	if left <= 0 {
 		return MCPOAuthReview{}, ErrMCPOAuthRequest
 	}
+	offered, err := s.offered(ctx, userID)
+	if err != nil {
+		return MCPOAuthReview{}, err
+	}
 	binding := s.binding(req)
 	client, _ := s.policy.client(binding.ClientID, binding.RedirectURI)
 	return MCPOAuthReview{
 		ID: s.reviewID(cookie, userID, session), ClientID: client.ID, Name: client.Name,
 		RedirectURI: client.RedirectURI, Resource: s.policy.resource, Scope: req.Scope,
-		ExpiresIn: left,
+		ExpiresIn: left, Offered: offered,
 	}, nil
 }

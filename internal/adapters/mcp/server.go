@@ -57,10 +57,10 @@ func NewHandler(reads *Reads) echo.HandlerFunc {
 		p := r.Context().Value(principalKey{}).(principal)
 		s := sdk.NewServer(&sdk.Implementation{Name: "uptime-phoenix", Version: "1"}, &sdk.ServerOptions{
 			SchemaCache:  cache,
-			Instructions: "Paused monitors do not run checks. Maintenance suppresses alerts while checks continue. Uptime is the percentage of UP checks among all recorded non-maintenance checks. Paused time without checks contributes no observations. A null uptime means there were no eligible observations.",
+			Instructions: "Paused monitors do not run checks. Maintenance suppresses alerts while checks continue. Uptime is the percentage of UP checks among all recorded non-maintenance checks, or, for a monitor checked from several regions, the percentage of time its overall status was up. Paused time without checks contributes no observations. A null uptime means there were no eligible observations.",
 		})
-		registerMonitors(s, reads, p)
-		registerCatalog(s, reads, p)
+		registerMonitors(r.Context(), s, reads, p)
+		registerCatalog(r.Context(), s, reads, p)
 		// Stateless mode builds this server per request, so a demoted admin or a
 		// reconfigured key loses the mutation tools on the next tools/list or
 		// tools/call without any cached claim being trusted.
@@ -124,6 +124,15 @@ func NewHandler(reads *Reads) echo.HandlerFunc {
 		held.release(c.Response())
 		return nil
 	}
+}
+
+// consented returns what the owner added to a connected app's read access.
+func (p principal) consented() domain.MCPOAuthPermissions {
+	if p.OAuth == nil {
+		return domain.MCPOAuthPermissions{}
+	}
+	permissions, _ := domain.ParseMCPOAuthScope(p.OAuth.Scope)
+	return permissions
 }
 
 // callerPrincipal resolves exactly one credential kind from the middleware.

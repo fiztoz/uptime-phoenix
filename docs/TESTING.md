@@ -775,12 +775,25 @@ cd web && bun test src/lib/oauth && bun run test:e2e e2e/14-oauth-consent.spec.t
 
 The unit tests pin the single continuation, the SSO marker's lifetime and
 format, strict review parsing, status mapping (5xx and network failures are
-"unknown", never retried), the callback-prefix check and the exact decision
-body. The browser spec runs against a real server. Its first case proves
+"unknown", never retried), the callback-prefix check, the exact decision body
+and the four permission spellings. The browser spec runs against a real server. Its first case proves
 sign-in returns only to `/oauth/consent` and that the server still reports
 the endpoints as not enabled. The others stub just the two consent endpoints.
 They check one exact decision, no resend after an unclear answer, expiry,
-and another tab's account change.
+another tab's account change, and that an administrator's extra permissions
+start unticked and are sent only when ticked.
+
+What each permission allows is tested in Go:
+
+```sh
+go test -race -count=1 -run 'MCPOAuth|Enrollment|Enrolled|Catalog' \
+  ./internal/core/domain ./internal/core/services ./internal/adapters/mcp
+```
+
+Require that an account that is not an administrator is never offered or given
+more than `mcp:read`, that losing the administrator role removes the extra
+tools at once, and that `phoenix_set_extension_access` is never available to a
+connected app.
 
 ### TOTP replay protection (#123, migration 090)
 
@@ -2560,8 +2573,8 @@ npx playwright test --config=tests/e2e.config.ts --headed
 |---|---|
 | `01-auth.spec.ts` | Login flow, JWT, 2FA challenge |
 | `02-monitor-crud.spec.ts` | Create/edit/delete monitors |
-| `14-oauth-consent.spec.ts` | MCP app consent page: fixed sign-in continuation, not-enabled state on the real server, and (with only the two consent endpoints stubbed) one exact decision, no resend after an unclear answer, expiry and another tab's account change |
-| `15-connected-apps.spec.ts` | Settings "Connected apps": hidden while the backend is disabled (real server), exact-cursor paging, unavailable registrations, one confirmed DELETE per disconnect, no automatic resend |
+| `14-oauth-consent.spec.ts` | MCP app consent page: fixed sign-in continuation, not-enabled state on the real server, and (with only the two consent endpoints stubbed) one exact decision, an administrator's chosen permissions, no resend after an unclear answer, expiry and another tab's account change |
+| `15-connected-apps.spec.ts` | Settings "Connected apps": hidden while the backend is disabled (real server), exact-cursor paging, unavailable registrations, one confirmed DELETE per disconnect, no automatic resend, and choosing each app without the page scrolling away |
 | `16-probe-alert-channels.spec.ts` | A probe's own alert channels on its page: no list, save, hide target, refused stale save, clear, probe paused before or during a save, refusal for a pause that is already over, Local probe, non-admin |
 
 ### 8.4 Writing New E2E Tests

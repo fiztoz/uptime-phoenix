@@ -133,6 +133,59 @@ test("allowing sends one exact decision and returns to the registered callback",
   ]);
 });
 
+test("an administrator chooses what the app may do, starting from read only", async ({
+  page,
+}) => {
+  await loginViaUI(page);
+  const callback = `${CALLBACK}?code=c0de&iss=https%3A%2F%2Fphoenix.example&state=opaque`;
+  const decisions = await stubConsent(
+    page,
+    review({
+      user_id: await signedInUserId(page),
+      options: ["regional:read", "mcp"],
+    }),
+    () => ({ status: 200, body: { redirect_uri: callback } }),
+  );
+
+  await page.goto(`${BASE_URL}/oauth/consent`);
+  const regional = page.getByRole("checkbox", {
+    name: "Read regional health and incidents",
+  });
+  const write = page.getByRole("checkbox", { name: "Make changes" });
+  await expect(regional).not.toBeChecked();
+  await expect(write).not.toBeChecked();
+  await expect(page.getByText("mcp:read", { exact: true })).toBeVisible();
+  await expect(
+    page.getByText("Change monitors, settings or any other data"),
+  ).toBeVisible();
+
+  await page.getByText("Make changes", { exact: true }).click();
+  await regional.focus();
+  await page.keyboard.press("Space");
+  await expect(
+    page.getByText("mcp:read regional:read mcp", { exact: true }),
+  ).toBeVisible();
+  await expect(page.getByText("Change anything else, such as")).toBeVisible();
+  await page.screenshot({
+    path: "test-results/oauth-consent-choices.png",
+    fullPage: true,
+  });
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.screenshot({
+    path: "test-results/oauth-consent-choices-mobile.png",
+    fullPage: true,
+  });
+  await regional.uncheck();
+
+  await Promise.all([
+    page.waitForURL(callback),
+    page.getByRole("button", { name: "Allow" }).click(),
+  ]);
+  expect(decisions).toEqual([
+    `{"review_id":"${"R".repeat(43)}","decision":"allow","scope":"mcp:read mcp"}`,
+  ]);
+});
+
 test("an unclear answer is final and never sent again", async ({ page }) => {
   await page.setViewportSize({ width: 390, height: 844 });
   await loginViaUI(page);

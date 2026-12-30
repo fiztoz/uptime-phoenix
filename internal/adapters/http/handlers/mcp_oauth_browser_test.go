@@ -149,11 +149,14 @@ func TestMCPOAuthBrowserHTTP(t *testing.T) {
 	}
 	id, _ := view["review_id"].(string)
 	left, _ := view["expires_in"].(float64)
-	if len(view) != 8 || left < 1 || left > 600 || left != float64(int64(left)) || view["client_id"] != client.ID || view["client_name"] != client.Name ||
+	if len(view) != 9 || left < 1 || left > 600 || left != float64(int64(left)) || view["client_id"] != client.ID || view["client_name"] != client.Name ||
 		view["redirect_uri"] != client.RedirectURI || view["scope"] != "mcp:read" ||
 		view["resource"] != origin+"/api/mcp" || view["user_id"] != float64(uid) ||
 		len(id) != 43 || result.Header().Get("Cache-Control") != "no-store" {
 		t.Fatal("unexpected review projection")
+	}
+	if options, ok := view["options"].([]any); !ok || len(options) != 0 {
+		t.Fatalf("a member was offered %v", view["options"])
 	}
 	for _, hidden := range []string{entry.Value, login, q.Get("state"), q.Get("code_challenge")} {
 		if strings.Contains(result.Body.String(), hidden) {
@@ -178,6 +181,10 @@ func TestMCPOAuthBrowserHTTP(t *testing.T) {
 	post(decide, map[string]string{"review_id": id, "decision": "allow", "user_id": "1"}, 400)
 	post(decide, map[string]string{"review_id": id, "Decision": "allow"}, 400)
 	post(decide, map[string]string{"review_id": id}, 400)
+	post(decide, map[string]string{"review_id": id, "decision": "deny", "scope": "mcp:read"}, 400)
+	// This account was not offered anything beyond reading.
+	post(decide, map[string]string{"review_id": id, "decision": "allow", "scope": "mcp:read mcp"}, 400)
+	post(decide, json.RawMessage(`{"review_id":"`+id+`","decision":"allow","scope":"mcp:read","scope":"mcp:read mcp"}`), 400)
 	post(decide, map[string]string{"review_id": id, "decision": "yes"}, 400)
 	post(decide, map[string]string{"review_id": strings.Repeat("a", 600), "decision": "deny"}, 400)
 	post(decide, json.RawMessage(`{"review_id":"`+id+`","decision":"deny","decis\u0069on":"allow"}`), 400)

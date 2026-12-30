@@ -24,6 +24,7 @@
 	import EmptyState from '#lib/components/EmptyState.svelte';
 	import ConnectApp from '#lib/components/settings/ConnectApp.svelte';
 	import { mcpAddress, type ConnectGuide } from '#lib/oauth/connect.js';
+	import { permissionsIn } from '#lib/oauth/consent.js';
 	import * as m from '#lib/paraglide/messages.js';
 	import {
 		listApplications,
@@ -51,8 +52,15 @@
 	const when = (iso: string) =>
 		new Date(iso).toLocaleString(undefined, { dateStyle: 'medium', timeStyle: 'short' });
 	const nameOf = (app: ConnectedApplication) => app.clientName ?? app.clientId;
-	const scopeLabel = (scope: string) =>
-		scope === 'mcp:read' ? m.connected_apps_scope_read() : scope;
+	function scopeLabel(scope: string): string {
+		const added = permissionsIn(scope);
+		if (added === null) return scope;
+		if (added.length === 0) return m.connected_apps_scope_read();
+		return [
+			m.connected_apps_scope_reads(),
+			...added.map((p) => (p === 'mcp' ? m.connected_apps_scope_write() : m.connected_apps_scope_regional()))
+		].join(' · ');
+	}
 
 	async function load() {
 		const token = api.getAuthHeader();

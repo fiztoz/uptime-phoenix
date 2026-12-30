@@ -62,7 +62,10 @@ test("connections page by exact cursor and each one disconnects on its own", asy
     const url = new URL(route.request().url());
     lists.push(url.search);
     const first = Array.from({ length: 50 }, (_, i) =>
-      app(200 - i, { last_used_at: i === 0 ? "2026-12-18T10:00:00Z" : null }),
+      app(200 - i, {
+        last_used_at: i === 0 ? "2026-12-18T10:00:00Z" : null,
+        effective_scope: i === 1 ? "mcp:read regional:read mcp" : "mcp:read",
+      }),
     );
     const body =
       url.search === ""
@@ -99,6 +102,9 @@ test("connections page by exact cursor and each one disconnects on its own", asy
   ).toBeVisible();
   await expect(page.getByTestId("connected-app-row")).toHaveCount(50);
   await expect(row(page, 200)).toContainText("Read only");
+  await expect(row(page, 199)).toContainText(
+    "Read · Regional health and incidents · Make changes",
+  );
 
   await section(page).getByRole("button", { name: "Show more" }).click();
   await expect(page.getByTestId("connected-app-row")).toHaveCount(52);
@@ -218,6 +224,8 @@ test("connecting an app shows its command and then the new connection", async ({
   for (const name of ["Codex", "Pi", "Hermes", "Antigravity", "Claude Code"]) {
     await panel.getByText(name, { exact: true }).click();
     await expect(command).toContainText(address);
+    // Focusing the hidden radio once scrolled the whole page away.
+    await expect(panel.getByText(name, { exact: true })).toBeInViewport();
     const card = (await panel.boundingBox())!;
     for (const part of [command, copy]) {
       const box = (await part.boundingBox())!;

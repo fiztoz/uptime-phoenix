@@ -1,5 +1,50 @@
 package domain
 
+import (
+	"slices"
+	"strings"
+)
+
+// MCPOAuthPermissions is what an owner lets one connected app do besides reading
+// the monitoring data they can see. Both need an administrator, checked again on
+// every request: consent bounds an app, it never grants its owner anything.
+type MCPOAuthPermissions struct {
+	// Regional adds regional health and the status-page incidents.
+	Regional bool
+	// Write adds the tools that pause and resume monitors, acknowledge alerts
+	// and create maintenance windows.
+	Write bool
+}
+
+// Scope returns the one spelling that is stored and sent to apps. The names are
+// those of the API key scopes, and read access is always one of them, so an app
+// finds what it asked for. It fits the 32 characters of the stored column.
+func (p MCPOAuthPermissions) Scope() string {
+	scope := "mcp:read"
+	if p.Regional {
+		scope += " " + RegionalReadScope
+	}
+	if p.Write {
+		scope += " mcp"
+	}
+	return scope
+}
+
+// ParseMCPOAuthScope accepts a scope only in the spelling Scope returns.
+func ParseMCPOAuthScope(scope string) (MCPOAuthPermissions, bool) {
+	names := strings.Split(scope, " ")
+	p := MCPOAuthPermissions{Regional: slices.Contains(names, RegionalReadScope), Write: slices.Contains(names, "mcp")}
+	if p.Scope() != scope {
+		return MCPOAuthPermissions{}, false
+	}
+	return p, true
+}
+
+// Covers reports whether p allows everything q allows.
+func (p MCPOAuthPermissions) Covers(q MCPOAuthPermissions) bool {
+	return (p.Regional || !q.Regional) && (p.Write || !q.Write)
+}
+
 // MCPOAuthBinding fixes the consented client, redirect, audience, scope and S256 challenge.
 type MCPOAuthBinding struct {
 	ClientID, RedirectURI, Resource, Scope, CodeChallenge string

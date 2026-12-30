@@ -1,6 +1,7 @@
 package handlers
 
 import (
+	"errors"
 	"net/http"
 	"net/netip"
 	"net/url"
@@ -9,6 +10,7 @@ import (
 
 	"github.com/labstack/echo/v4"
 
+	"github.com/fiztoz/uptime-phoenix/internal/core/domain"
 	"github.com/fiztoz/uptime-phoenix/internal/core/services"
 )
 
@@ -74,6 +76,8 @@ type mcpConsentView struct {
 	Resource    string `json:"resource"`
 	Scope       string `json:"scope"`
 	ExpiresIn   int64  `json:"expires_in"`
+	// Options are the scopes this account may add to read-only access.
+	Options []string `json:"options"`
 }
 
 // Both review and decision require session-only AuthMiddleware. Neither
@@ -108,12 +112,22 @@ func (h *MCPOAuthBrowserHandlers) Review(c echo.Context) error {
 		if c.Request().ContentLength != 0 {
 			return c.NoContent(http.StatusBadRequest)
 		}
-		review, err := h.browser.Review(cookie, uid, session)
-		if err != nil {
+		review, err := h.browser.Review(c.Request().Context(), cookie, uid, session)
+		if errors.Is(err, services.ErrMCPOAuthRequest) {
 			return c.NoContent(http.StatusBadRequest)
+		}
+		if err != nil {
+			return c.NoContent(http.StatusServiceUnavailable)
+		}
+		options := []string{}
+		if review.Offered.Regional {
+			options = append(options, domain.RegionalReadScope)
+		}
+		if review.Offered.Write {
+			options = append(options, "mcp")
 		}
 		return c.JSON(http.StatusOK, mcpConsentView{ReviewID: review.ID, UserID: uid, ClientID: review.ClientID,
 			ClientName: review.Name, RedirectURI: review.RedirectURI, Resource: review.Resource, Scope: review.Scope,
-			ExpiresIn: review.ExpiresIn})
+			ExpiresIn: review.ExpiresIn, Options: options})
 	})
 }

@@ -68,7 +68,7 @@ func TestMCPOAuthBrowserHandoff(t *testing.T) {
 	}
 	review := func(s *MCPOAuthBrowser, value string, uid int64, session string) MCPOAuthReview {
 		t.Helper()
-		got, err := s.Review(value, uid, session)
+		got, err := s.Review(t.Context(), value, uid, session)
 		if err != nil || got.ID == "" || got.Scope != "mcp:read" || got.ClientID != b.ClientID || got.RedirectURI != b.RedirectURI || got.Name != "Desktop" || got.Resource != b.Resource {
 			t.Fatal("invalid review")
 		}
@@ -83,7 +83,7 @@ func TestMCPOAuthBrowserHandoff(t *testing.T) {
 	}
 	deny := func(s *MCPOAuthBrowser, value string) {
 		t.Helper()
-		if got, err := s.Review(value, 1, login); err != ErrMCPOAuthRequest || got != (MCPOAuthReview{}) {
+		if got, err := s.Review(t.Context(), value, 1, login); err != ErrMCPOAuthRequest || got != (MCPOAuthReview{}) {
 			t.Fatal("invalid request yielded a review")
 		}
 	}

@@ -1879,8 +1879,8 @@ a bare 404 from their own routes, not the SPA shell's HTML and 200.
 `MCPOAuthAccess.Authenticate` accepts only the access credential type. It
 resolves the current digest, issued grant, both unexpired deadlines and
 active owner in one database statement, then validates the stored binding
-against the configured client and MCP audience. The resulting read-only
-identity contains only user ID, grant ID, client ID and scope. For each
+against the configured client and MCP audience. The resulting identity
+contains only user ID, grant ID, client ID and scope. For each
 MCP request, authenticate anew and invoke the returned check before
 releasing evidence. Checking only the grant ID would miss rotation.
 
@@ -1903,14 +1903,31 @@ The OAuth principal is a third kind beside session and API key, not a
 session with a missing key. It gets the read tools that resolve visibility
 through `AccessService` on each call: monitors, health, investigation,
 alerts and maintenance. An admin owner therefore reads everything they can
-see, the same as in the UI. It never gets the admin tools, the admin-only
-incident list, the extension catalog or gateway levels, or the regional and
-federation tools, which also need an API key. This is how the consent
-page's "can't use your administrator privileges" is kept: by tool set,
-since `AccessService` has no separate read-only admin view. `phoenix_whoami`
-reports kind `oauth`, the `client_id` and the granted scope, with empty
-extension maps. Each tool call's audit line adds `grant_id` and
-`client_id`.
+see, the same as in the UI. The consent page's promises are kept by tool
+set, since `AccessService` has no separate read-only admin view.
+`phoenix_whoami` reports kind `oauth`, the `client_id` and the granted
+scopes, with empty extension maps. Each tool call's audit line adds
+`grant_id` and `client_id`.
+
+**Consented permissions.** An app may ask only for `mcp:read`. The owner can
+add `regional:read` (regional health and the incident list) and `mcp` (pause,
+resume, acknowledge, create maintenance) on the consent page. The review
+response lists what this account may add in `options`: both for an
+administrator, nothing for anyone else. The decision may carry the chosen
+`scope`; without one, an approval is read-only. `Decide` checks the owner's
+role again, so a stale page cannot grant more. `domain.MCPOAuthPermissions`
+owns the four valid spellings, in one fixed order, which fit the existing
+`scope VARCHAR(32)` column. The token response always names the granted scope
+(RFC 6749 §5.1), and it always contains `mcp:read`, the one the app asked for.
+A refresh may name the granted scope or a part of it; the grant keeps what was
+consented. A release before this one refuses a grant with a wider scope.
+
+Consent bounds an app and never grants its owner anything. The administrator
+flag is read live before the extra tools are listed and before each one runs,
+so a demoted owner's app is read-only on its next request. A change also
+reruns the token check first, because a held response cannot undo a change.
+Extensions, federation, proposals and `phoenix_set_extension_access` stay
+unavailable to apps.
 
 The SDK runs in stateless JSON mode, so each request produces one complete
 body. For an OAuth request the handler holds that body, runs the caller's

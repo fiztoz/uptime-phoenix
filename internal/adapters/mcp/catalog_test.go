@@ -103,7 +103,7 @@ func catalogTestClient(t *testing.T, r *Reads, p principal) *sdk.ClientSession {
 	ctx := t.Context()
 	impl := &sdk.Implementation{Name: "test", Version: "1"}
 	s := sdk.NewServer(impl, nil)
-	registerCatalog(s, r, p)
+	registerCatalog(ctx, s, r, p)
 	ct, st := sdk.NewInMemoryTransports()
 	ss, err := s.Connect(ctx, st, nil)
 	if err != nil {

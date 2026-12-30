@@ -145,7 +145,7 @@ func validateMCPOAuthConfig(cfg Config) error {
 // newMCPOAuthRuntime builds what MCP_OAUTH_ENABLED=true turns on: the bearer
 // check /api/mcp uses and the routes that issue its tokens, from one policy
 // and one store. The browser handoff key is JWT_SECRET, domain-separated.
-func newMCPOAuthRuntime(cfg Config, db *bun.DB, trusted []netip.Prefix) (*services.MCPOAuthAccess, *httppkg.MCPOAuthRoutes, error) {
+func newMCPOAuthRuntime(cfg Config, db *bun.DB, owners *services.AccessService, trusted []netip.Prefix) (*services.MCPOAuthAccess, *httppkg.MCPOAuthRoutes, error) {
 	policy, err := mcpOAuthPolicy(cfg.PublicURL, cfg.MCPOAuthClients, cfg.MCPOAuthKnownApps)
 	if err != nil {
 		return nil, nil, err
@@ -155,6 +155,7 @@ func newMCPOAuthRuntime(cfg Config, db *bun.DB, trusted []netip.Prefix) (*servic
 	if err != nil {
 		return nil, nil, fmt.Errorf("MCP OAuth: %w", err)
 	}
+	browser.SetOwners(owners)
 	access := services.NewMCPOAuthAccess(policy, store)
 	routes := &httppkg.MCPOAuthRoutes{
 		Browser:      handlers.NewMCPOAuthBrowserHandlers(browser, trusted),

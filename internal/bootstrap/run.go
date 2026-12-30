@@ -816,7 +816,7 @@ func Run(cfg Config) error {
 	var mcpOAuth *services.MCPOAuthAccess
 	var mcpOAuthRoutes *httppkg.MCPOAuthRoutes
 	if cfg.MCPOAuthEnabled {
-		mcpOAuth, mcpOAuthRoutes, err = newMCPOAuthRuntime(cfg, db, trustedProxyCIDRs)
+		mcpOAuth, mcpOAuthRoutes, err = newMCPOAuthRuntime(cfg, db, accessSvc, trustedProxyCIDRs)
 		if err != nil {
 			return err
 		}

@@ -29,7 +29,8 @@ type MCPOAuthClient struct {
 	ID, Name, RedirectURI string
 }
 
-// MCPOAuthScope is the only scope this profile grants, even to administrators.
+// MCPOAuthScope is the scope apps are told to ask for. An app never gets more by
+// asking: its owner adds permissions on the consent page.
 const MCPOAuthScope = "mcp:read"
 
 // MCPOAuthPolicy snapshots the trusted registrations and the one MCP audience.
@@ -39,7 +40,7 @@ type MCPOAuthPolicy struct {
 	knownApps bool
 }
 
-// NewMCPOAuthPolicy builds a read-only policy from a trusted public origin.
+// NewMCPOAuthPolicy builds a policy from a trusted public origin.
 // Request Host and forwarding headers must never supply this origin. Without any
 // registration it accepts the apps Phoenix knows; next to registrations, they need
 // WithKnownApps.
@@ -135,7 +136,7 @@ type MCPOAuthBinding = domain.MCPOAuthBinding
 // The caller must reject duplicate parameters and bind state to the browser
 // transaction separately. A valid request is not user approval.
 func (p *MCPOAuthPolicy) ValidateAuthorization(b MCPOAuthBinding, responseType, challengeMethod string) (MCPOAuthClient, error) {
-	if responseType != "code" || challengeMethod != "S256" || !p.validBinding(b) {
+	if responseType != "code" || challengeMethod != "S256" || b.Scope != MCPOAuthScope || !p.validBinding(b) {
 		return MCPOAuthClient{}, ErrMCPOAuthRequest
 	}
 	client, _ := p.client(b.ClientID, b.RedirectURI)
@@ -144,7 +145,8 @@ func (p *MCPOAuthPolicy) ValidateAuthorization(b MCPOAuthBinding, responseType, 
 
 func (p *MCPOAuthPolicy) validBinding(b MCPOAuthBinding) bool {
 	_, ok := p.client(b.ClientID, b.RedirectURI)
-	return ok && b.Scope == MCPOAuthScope && b.Resource == p.resource && canonicalBase64URL32(b.CodeChallenge)
+	_, known := domain.ParseMCPOAuthScope(b.Scope)
+	return ok && known && b.Resource == p.resource && canonicalBase64URL32(b.CodeChallenge)
 }
 
 // Both S256 challenges and the random portion of our codes encode 32 bytes.

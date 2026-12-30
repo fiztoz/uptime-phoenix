@@ -3,6 +3,7 @@ package mcp
 import (
 	"context"
 	"errors"
+	"strings"
 	"time"
 
 	sdk "github.com/modelcontextprotocol/go-sdk/mcp"
@@ -63,7 +64,7 @@ type whoAmI struct {
 }
 
 func gatewayLevel(owner domain.ExtensionLevel, p principal, id string) domain.ExtensionLevel {
-	// OAuth consent covers MCP reads only, never extensions.
+	// The consent page never offers extensions.
 	if p.OAuth != nil || !owner.AtLeast(domain.ExtensionRead) {
 		return ""
 	}
@@ -80,7 +81,7 @@ func gatewayLevel(owner domain.ExtensionLevel, p principal, id string) domain.Ex
 	return owner
 }
 
-func registerCatalog(s *sdk.Server, r *Reads, p principal) {
+func registerCatalog(ctx context.Context, s *sdk.Server, r *Reads, p principal) {
 	readTool(s, "phoenix_whoami", "Show this account, credential scopes, owner grants and effective extension gateway access.", func(ctx context.Context, _ struct{}) (any, error) {
 		if r.Auth == nil || r.Access == nil {
 			return nil, domain.ErrInternal
@@ -95,7 +96,7 @@ func registerCatalog(s *sdk.Server, r *Reads, p principal) {
 		out := whoAmI{UserID: user.ID, Username: user.Username, Admin: user.IsAdmin, Kind: "session", Scopes: []string{}, OwnerLevels: map[string]domain.ExtensionLevel{}, EffectiveLevels: map[string]domain.ExtensionLevel{}}
 		if p.OAuth != nil {
 			// The app's consent, not the owner's extension grants, bounds it.
-			out.Kind, out.ClientID, out.Scopes = "oauth", p.OAuth.ClientID, []string{p.OAuth.Scope}
+			out.Kind, out.ClientID, out.Scopes = "oauth", p.OAuth.ClientID, strings.Split(p.OAuth.Scope, " ")
 			return out, nil
 		}
 		levels, err := r.Access.ExtensionLevels(ctx, p.UserID)
@@ -114,8 +115,8 @@ func registerCatalog(s *sdk.Server, r *Reads, p principal) {
 		}
 		return out, nil
 	})
-	// OAuth consent excludes extensions and administrator privileges, so an
-	// app never sees the extension catalog or the admin-only incident list.
+	// Consent never covers extensions, so an app does not see the catalog. The
+	// admin-only incident list comes with regional health.
 	if p.OAuth == nil {
 		readTool(s, "phoenix_list_extensions", "List deployed extensions readable with this credential, including published gateway MCP URLs.", func(ctx context.Context, _ struct{}) (any, error) {
 			if r.Extensions == nil {
@@ -134,6 +135,8 @@ func registerCatalog(s *sdk.Server, r *Reads, p principal) {
 			}
 			return map[string]any{"extensions": out}, nil
 		})
+	}
+	if p.OAuth == nil || r.regionalAllowed(ctx, p) {
 		readTool(s, "phoenix_list_incidents", "List recent installation-wide status-page incidents. Requires an administrator.", func(ctx context.Context, q incidentArgs) (any, error) {
 			if r.Incidents == nil {
 				return nil, domain.ErrInternal

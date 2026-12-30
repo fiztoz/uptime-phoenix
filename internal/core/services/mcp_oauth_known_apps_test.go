@@ -112,7 +112,7 @@ func TestMCPOAuthKnownAppSignIn(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	review, err := browser.Review(cookie, 7, "session")
+	review, err := browser.Review(t.Context(), cookie, 7, "session")
 	if err != nil || review.Name != "Claude Code" || review.RedirectURI != callback || review.ClientID != claudeCodeApp {
 		t.Fatalf("review %+v, %v", review, err)
 	}
@@ -143,7 +143,7 @@ func TestMCPOAuthKnownAppSignIn(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := strict.Review(cookie, 7, "session"); err != ErrMCPOAuthRequest || other.validBinding(stored) {
+	if _, err := strict.Review(t.Context(), cookie, 7, "session"); err != ErrMCPOAuthRequest || other.validBinding(stored) {
 		t.Fatal("a known app outlived its permission")
 	}
 }

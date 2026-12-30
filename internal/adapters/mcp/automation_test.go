@@ -117,14 +117,14 @@ func TestEnrolledKeyOnlyPrepares(t *testing.T) {
 
 	// Switched off: the enrolled key has no state-changing tool at all, while
 	// a never-enrolled key keeps exactly the documented legacy tools.
-	checkMutatingTools(t, "enrolled key, automation off", mcpPolicyClient(t, off, owner.ID, enrolled, false), nil)
-	checkMutatingTools(t, "plain key, automation off", mcpPolicyClient(t, off, owner.ID, plain, false), legacyMutationTools)
+	checkMutatingTools(t, "enrolled key, automation off", mcpPolicyClient(t, off, owner.ID, enrolled, ""), nil)
+	checkMutatingTools(t, "plain key, automation off", mcpPolicyClient(t, off, owner.ID, plain, ""), legacyMutationTools)
 
-	checkMutatingTools(t, "plain key, automation on", mcpPolicyClient(t, ts, owner.ID, plain, false), legacyMutationTools)
-	checkMutatingTools(t, "read-only key, automation on", mcpPolicyClient(t, ts, owner.ID, readOnly, false), nil)
-	checkMutatingTools(t, "enrolled plain mcp key, automation on", mcpPolicyClient(t, ts, owner.ID, enrolledPlain, false), nil)
+	checkMutatingTools(t, "plain key, automation on", mcpPolicyClient(t, ts, owner.ID, plain, ""), legacyMutationTools)
+	checkMutatingTools(t, "read-only key, automation on", mcpPolicyClient(t, ts, owner.ID, readOnly, ""), nil)
+	checkMutatingTools(t, "enrolled plain mcp key, automation on", mcpPolicyClient(t, ts, owner.ID, enrolledPlain, ""), nil)
 
-	session := mcpPolicyClient(t, ts, owner.ID, enrolled, false)
+	session := mcpPolicyClient(t, ts, owner.ID, enrolled, "")
 	if got := toolNames(t, session); !slices.Contains(got, "phoenix_prepare_create_monitor") || !slices.Contains(got, "phoenix_get_plan") ||
 		slices.ContainsFunc(legacyMutationTools, func(name string) bool { return slices.Contains(got, name) }) {
 		t.Fatalf("enrolled key lists %v", got)
@@ -176,7 +176,7 @@ func TestEnrolledKeyOnlyPrepares(t *testing.T) {
 	enrollments.byKey[24] = ended
 	enrollments.mu.Unlock()
 	refused("revoked enrollment", map[string]any{"request_id": "req-4", "group_id": 3, "name": "x", "url": "https://a.example.com/"}, "revoked")
-	if got := toolNames(t, mcpPolicyClient(t, ts, owner.ID, enrolled, false)); slices.ContainsFunc(legacyMutationTools, func(name string) bool { return slices.Contains(got, name) }) {
+	if got := toolNames(t, mcpPolicyClient(t, ts, owner.ID, enrolled, "")); slices.ContainsFunc(legacyMutationTools, func(name string) bool { return slices.Contains(got, name) }) {
 		t.Fatalf("a revoked enrolled key regained legacy tools: %v", got)
 	}
 	if journal.count() != 1 {

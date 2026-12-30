@@ -128,7 +128,7 @@ func verifyTokenTransport(t *testing.T, f totpReplayFixture) {
 	issued := func(server *echo.Echo, form url.Values) pair {
 		t.Helper()
 		status, body, _ := token(server, form)
-		if status != http.StatusOK || len(body) != 3 || body["token_type"] != "Bearer" {
+		if status != http.StatusOK || len(body) != 4 || body["token_type"] != "Bearer" || body["scope"] != "mcp:read" {
 			t.Fatalf("token request: status %d, %d fields", status, len(body))
 		}
 		return pair{body["access_token"], body["refresh_token"]}

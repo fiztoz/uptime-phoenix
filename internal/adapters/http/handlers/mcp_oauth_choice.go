@@ -43,19 +43,23 @@ func (h *MCPOAuthBrowserHandlers) Decide(c echo.Context) error {
 	})
 }
 
-// Decode exactly two distinct string fields. Ordinary struct decoding accepts
-// case-insensitive names and lets a second decision supersede the first.
+// Decode two or three distinct string fields; only scope may be left out. Ordinary
+// struct decoding accepts case-insensitive names and lets a second decision
+// supersede the first.
 func decodeMCPChoice(body io.Reader) (services.MCPOAuthChoice, bool) {
 	var choice services.MCPOAuthChoice
 	d := json.NewDecoder(body)
 	if tok, err := d.Token(); err != nil || tok != json.Delim('{') {
 		return choice, false
 	}
-	for range 2 {
-		name, err := d.Token()
-		if err != nil {
+	seen := map[string]bool{}
+	for d.More() {
+		token, err := d.Token()
+		name, isName := token.(string)
+		if err != nil || !isName || seen[name] {
 			return choice, false
 		}
+		seen[name] = true
 		value, err := d.Token()
 		text, ok := value.(string)
 		if err != nil || !ok || text == "" {
@@ -66,6 +70,8 @@ func decodeMCPChoice(body io.Reader) (services.MCPOAuthChoice, bool) {
 			choice.ReviewID = text
 		case "decision":
 			choice.Decision = text
+		case "scope":
+			choice.Scope = text
 		default:
 			return choice, false
 		}

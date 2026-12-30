@@ -32,8 +32,8 @@ var legacyMutationTools = []string{
 // TestNoCredentialCanProposeBeforeEnrollment characterizes the P01 matrix on
 // the production handler: which credentials see state-changing tools today,
 // across promotion, demotion, re-promotion and a disabled account, and that no
-// proposal tool answers for anyone. An OAuth app (O03) sees none, even when
-// its owner is a live administrator.
+// proposal tool answers for anyone. A connected app sees the first four of them
+// only while its owner is a live administrator who allowed changes.
 func TestNoCredentialCanProposeBeforeEnrollment(t *testing.T) {
 	ctx := t.Context()
 	users := memory.NewUserRepo()
@@ -55,26 +55,36 @@ func TestNoCredentialCanProposeBeforeEnrollment(t *testing.T) {
 	}
 	check := func(step string, key *domain.APIKeyPrincipal, want []string) {
 		t.Helper()
-		checkMutatingTools(t, step, mcpPolicyClient(t, ts, owner.ID, key, false), want)
+		checkMutatingTools(t, step, mcpPolicyClient(t, ts, owner.ID, key, ""), want)
 	}
-	checkOAuth := func(step string) {
+	// An app never changes what other accounts may do, whatever its owner allowed.
+	appTools := slices.DeleteFunc(slices.Clone(legacyMutationTools), func(name string) bool { return name == "phoenix_set_extension_access" })
+	checkOAuth := func(step string, admin bool) {
 		t.Helper()
-		checkMutatingTools(t, step, mcpPolicyClient(t, ts, owner.ID, nil, true), nil)
+		checkMutatingTools(t, step, mcpPolicyClient(t, ts, owner.ID, nil, services.MCPOAuthScope), nil)
+		checkMutatingTools(t, step+", regional", mcpPolicyClient(t, ts, owner.ID, nil, "mcp:read regional:read"), nil)
+		checkMutatingTools(t, step+", unknown scope", mcpPolicyClient(t, ts, owner.ID, nil, "mcp"), nil)
+		var want []string
+		if admin {
+			want = appTools
+		}
+		checkMutatingTools(t, step+", changes allowed", mcpPolicyClient(t, ts, owner.ID, nil, "mcp:read mcp"), want)
 	}
 
 	check("member with a full mcp key", full, nil)
 	check("member session", nil, nil)
-	checkOAuth("member's OAuth app")
+	checkOAuth("member's OAuth app", false)
 	setRole(true, true)
 	check("promoted owner's existing full key gains the legacy tools only", full, legacyMutationTools)
 	check("live administrator with a read-only key", readOnly, nil)
 	check("live administrator's session", nil, nil)
-	checkOAuth("live administrator's OAuth app")
+	checkOAuth("live administrator's OAuth app", true)
 	setRole(false, true)
 	check("demoted owner", full, nil)
+	checkOAuth("demoted owner's OAuth app", false)
 	setRole(true, true)
 	check("re-promoted owner", full, legacyMutationTools)
-	checkOAuth("re-promoted administrator's OAuth app")
+	checkOAuth("re-promoted administrator's OAuth app", true)
 	setRole(true, false)
 	check("disabled administrator", full, nil)
 }
@@ -114,9 +124,9 @@ func mcpPolicyServer(t *testing.T, reads *Reads) *httptest.Server {
 		return func(c echo.Context) error {
 			// Stand-in for MCPCredential: the test transport names the caller.
 			id, _ := strconv.ParseInt(c.Request().Header.Get("X-Test-User"), 10, 64)
-			if c.Request().Header.Get("X-Test-OAuth") != "" {
+			if scope := c.Request().Header.Get("X-Test-OAuth"); scope != "" {
 				c.Set(handlers.ContextMCPOAuthKey, handlers.MCPOAuthCaller{
-					MCPOAuthPrincipal: services.MCPOAuthPrincipal{UserID: id, GrantID: 1, ClientID: "desktop", Scope: services.MCPOAuthScope},
+					MCPOAuthPrincipal: services.MCPOAuthPrincipal{UserID: id, GrantID: 1, ClientID: "desktop", Scope: scope},
 					Recheck:           func(context.Context) error { return nil },
 				})
 				return next(c)
@@ -143,7 +153,7 @@ var policyKeys = map[string]domain.APIKeyPrincipal{
 type policyTransport struct {
 	user  string
 	key   string
-	oauth bool
+	oauth string
 }
 
 func (p policyTransport) RoundTrip(r *http.Request) (*http.Response, error) {
@@ -152,13 +162,13 @@ func (p policyTransport) RoundTrip(r *http.Request) (*http.Response, error) {
 	if p.key != "" {
 		r.Header.Set("X-Test-Key", p.key)
 	}
-	if p.oauth {
-		r.Header.Set("X-Test-OAuth", "1")
+	if p.oauth != "" {
+		r.Header.Set("X-Test-OAuth", p.oauth)
 	}
 	return http.DefaultTransport.RoundTrip(r)
 }
 
-func mcpPolicyClient(t *testing.T, ts *httptest.Server, userID int64, key *domain.APIKeyPrincipal, oauth bool) *sdk.ClientSession {
+func mcpPolicyClient(t *testing.T, ts *httptest.Server, userID int64, key *domain.APIKeyPrincipal, oauth string) *sdk.ClientSession {
 	t.Helper()
 	rt := policyTransport{user: strconv.FormatInt(userID, 10), oauth: oauth}
 	if key != nil {
