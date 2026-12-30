@@ -163,18 +163,20 @@
 </script>
 
 {#if open}
-	<div class="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4">
+	<div class="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4 backdrop-blur-sm">
+		<div role="presentation" class="absolute inset-0" onclick={close}></div>
 		<div
-			use:modalFocus={{ onClose: close }}
-			class="max-h-[90vh] w-full max-w-2xl overflow-y-auto rounded-xl border border-border bg-card shadow-2xl"
+			use:modalFocus={{ onClose: close, initialFocus: '#esc-name' }}
+			class="relative z-10 flex max-h-[90dvh] w-full max-w-2xl flex-col overflow-hidden rounded-xl border border-border bg-card shadow-2xl"
 			role="dialog"
 			aria-modal="true"
-			aria-label={policy ? m.escalation_form_edit_title() : m.escalation_form_create_title()}
+			aria-labelledby="escalation-form-title"
+			tabindex="-1"
 		>
 			<div
-				class="sticky top-0 z-10 flex items-center justify-between border-b border-border bg-card px-6 py-4"
+				class="flex shrink-0 items-center justify-between border-b border-border bg-card px-6 py-4"
 			>
-				<h2 class="text-lg font-semibold">
+				<h2 id="escalation-form-title" class="text-lg font-semibold">
 					{policy ? m.escalation_form_edit_title() : m.escalation_form_create_title()}
 				</h2>
 				<button
@@ -188,11 +190,12 @@
 			</div>
 
 			<form
+				id="escalation-policy-form"
 				onsubmit={(e) => {
 					e.preventDefault();
 					handleSubmit();
 				}}
-				class="space-y-5 px-6 py-5"
+				class="min-h-0 flex-1 space-y-5 overflow-y-auto px-6 py-5"
 			>
 				<div>
 					<label for="esc-name" class="mb-1.5 block text-sm font-medium"
@@ -295,7 +298,7 @@
 												onclick={() => moveStep(i, -1)}
 												disabled={i === 0}
 												class="rounded-md p-1 text-muted-foreground transition-colors hover:bg-accent hover:text-accent-foreground disabled:opacity-30"
-												aria-label={m.escalation_form_move_up()}
+												aria-label={m.escalation_form_move_step_up({ step: i + 1 })}
 											>
 												<ArrowUp class="h-3.5 w-3.5" />
 											</button>
@@ -304,7 +307,7 @@
 												onclick={() => moveStep(i, 1)}
 												disabled={i === steps.length - 1}
 												class="rounded-md p-1 text-muted-foreground transition-colors hover:bg-accent hover:text-accent-foreground disabled:opacity-30"
-												aria-label={m.escalation_form_move_down()}
+												aria-label={m.escalation_form_move_step_down({ step: i + 1 })}
 											>
 												<ArrowDown class="h-3.5 w-3.5" />
 											</button>
@@ -312,7 +315,7 @@
 												type="button"
 												onclick={() => removeStep(i)}
 												class="rounded-md p-1 text-destructive transition-colors hover:bg-destructive/10"
-												aria-label={m.escalation_form_remove_step()}
+												aria-label={m.escalation_form_remove_step_n({ step: i + 1 })}
 											>
 												<Trash2 class="h-3.5 w-3.5" />
 											</button>
@@ -366,23 +369,25 @@
 					{/if}
 				</div>
 
-				<div class="flex justify-end gap-2 border-t border-border pt-4">
-					<button
-						type="button"
-						onclick={close}
-						class="rounded-lg border border-border px-4 py-2 text-sm font-medium transition-colors hover:bg-accent"
-					>
-						{m.btn_cancel()}
-					</button>
-					<button
-						type="submit"
-						disabled={saving}
-						class="rounded-lg bg-primary px-4 py-2 text-sm font-medium text-primary-foreground transition-colors hover:bg-primary/90 disabled:opacity-50"
-					>
-						{saving ? m.btn_saving() : m.btn_save()}
-					</button>
-				</div>
 			</form>
+
+			<div class="flex shrink-0 justify-end gap-2 border-t border-border bg-card px-6 py-4">
+				<button
+					type="button"
+					onclick={close}
+					class="rounded-lg border border-border px-4 py-2 text-sm font-medium transition-colors hover:bg-accent"
+				>
+					{m.btn_cancel()}
+				</button>
+				<button
+					type="submit"
+					form="escalation-policy-form"
+					disabled={saving}
+					class="rounded-lg bg-primary px-4 py-2 text-sm font-medium text-primary-foreground transition-colors hover:bg-primary/90 disabled:opacity-50"
+				>
+					{saving ? m.btn_saving() : m.btn_save()}
+				</button>
+			</div>
 		</div>
 	</div>
 {/if}

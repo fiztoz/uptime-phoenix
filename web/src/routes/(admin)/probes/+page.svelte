@@ -20,6 +20,7 @@
   let cursor = $state<string | null>(null);
   let loading = $state(true);
   let error = $state("");
+  let createError = $state("");
   let saving = $state(false);
   let creating = $state(false);
   let bootstrapping = $state(false);
@@ -70,12 +71,12 @@
   async function create(event: SubmitEvent) {
     event.preventDefault();
     saving = true;
-    error = "";
+    createError = "";
     try {
       const created = await probesApi.create(registration);
       await goto(resolve(`probes/${encodeURIComponent(created.id)}`));
     } catch (e) {
-      error = errorMessage(e, m.probes_save_failed());
+      createError = errorMessage(e, m.probes_save_failed());
     } finally {
       saving = false;
     }
@@ -133,12 +134,21 @@
     {#if auth.user?.is_admin}<div class="flex flex-wrap gap-3">
         <button
           class="inline-flex items-center gap-2 rounded-lg border border-border px-4 py-2 text-sm hover:bg-accent"
-          onclick={() => (bootstrapping = !bootstrapping)}
+          onclick={() => {
+            bootstrapping = !bootstrapping;
+            if (bootstrapping) creating = false;
+          }}
           aria-expanded={bootstrapping}
           ><KeyRound class="h-4 w-4" />{m.probes_setup_title()}</button
         ><button
           class="inline-flex items-center gap-2 rounded-lg bg-primary px-4 py-2 text-sm font-medium text-primary-foreground hover:bg-primary/90"
-          onclick={() => (creating = !creating)}
+          onclick={() => {
+            creating = !creating;
+            if (creating) {
+              bootstrapping = false;
+              createError = "";
+            }
+          }}
           aria-expanded={creating}
           ><Plus class="h-4 w-4" />{m.probes_add()}</button
         >
@@ -226,13 +236,21 @@
             /></label
           >
         </div>
+        {#if createError}
+          <p class="rounded-lg border border-danger/25 bg-danger/10 px-3 py-2 text-sm text-danger" role="alert">
+            {createError}
+          </p>
+        {/if}
         <div class="flex gap-3">
           <button type="submit" class={primaryButtonClass} disabled={saving}
             >{saving ? m.probes_saving() : m.probes_add()}</button
           ><button
             type="button"
             class={buttonClass}
-            onclick={() => (creating = false)}>{m.probes_cancel()}</button
+            onclick={() => {
+              creating = false;
+              createError = "";
+            }}>{m.probes_cancel()}</button
           >
         </div>
       </form>{/if}

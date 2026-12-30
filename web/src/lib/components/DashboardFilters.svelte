@@ -186,7 +186,7 @@
 				value={criteria.search}
 				oninput={(e) => patch({ search: e.currentTarget.value })}
 				aria-label={m.dashboard_filters_search_aria()}
-				class="h-9 w-full rounded-lg border border-border bg-surface pl-8 pr-2.5 text-sm text-foreground placeholder:text-faint transition-colors hover:border-border/80 focus:outline-none focus:ring-2 focus:ring-ring"
+				class="h-8 w-full rounded-lg border border-border bg-surface pl-8 pr-2.5 text-sm text-foreground placeholder:text-faint transition-colors hover:border-border/80 focus:outline-none focus:ring-2 focus:ring-ring"
 			/>
 		</div>
 
@@ -258,7 +258,7 @@
 				</span>
 				{#each criteria.statusOrder as status, index (status)}
 					<div class="inline-flex h-8 items-center rounded-lg border border-border bg-surface">
-						<span class="border-r border-border px-2 font-mono text-[10px] text-faint">
+						<span class="border-r border-border px-2 font-mono text-[11px] text-faint">
 							{index + 1}
 						</span>
 						<span class="dot {STATUS_DOT_CLASSES[status]} ml-2 shrink-0"></span>
@@ -295,30 +295,32 @@
 		</div>
 	{/if}
 
-	<div class="mt-2.5 flex items-center justify-between gap-3 border-t border-border pt-2.5">
-		<p class="text-xs text-muted-foreground tabular-nums">
+	<div class="mt-2.5 flex flex-wrap items-center justify-between gap-3 border-t border-border pt-2.5">
+		<div class="flex items-center gap-3">
 			{#if active}
-				{m.dashboard_filters_showing_pre()} <span class="font-semibold text-foreground">{shown}</span> {m.dashboard_filters_showing_of()} {total}
-				{total === 1 ? m.group_card_monitor_singular() : m.group_card_monitor_plural()}
-			{:else}
-				{total}
-				{total === 1 ? m.group_card_monitor_singular() : m.group_card_monitor_plural()}
+				<button
+					type="button"
+					onclick={() =>
+						onchange({
+							...EMPTY_CRITERIA,
+							sort: criteria.sort,
+							statusOrder: [...criteria.statusOrder],
+						})}
+					class="inline-flex items-center gap-1 rounded-lg border border-border px-2 py-1 text-xs text-muted-foreground transition-colors hover:bg-accent/50 hover:text-foreground"
+				>
+					<X class="h-3 w-3" />
+					{m.dashboard_filters_clear()}
+				</button>
 			{/if}
-		</p>
-		{#if active}
-			<button
-				type="button"
-				onclick={() =>
-					onchange({
-						...EMPTY_CRITERIA,
-						sort: criteria.sort,
-						statusOrder: [...criteria.statusOrder],
-					})}
-				class="inline-flex items-center gap-1 rounded-lg border border-border px-2 py-1 text-xs text-muted-foreground transition-colors hover:bg-accent/50 hover:text-foreground"
-			>
-				<X class="h-3 w-3" />
-				{m.dashboard_filters_clear()}
-			</button>
-		{/if}
+			<p class="text-xs text-muted-foreground tabular-nums">
+				{#if active}
+					{m.dashboard_filters_showing_pre()} <span class="font-semibold text-foreground">{shown}</span> {m.dashboard_filters_showing_of()} {total}
+					{total === 1 ? m.group_card_monitor_singular() : m.group_card_monitor_plural()}
+				{:else}
+					{total}
+					{total === 1 ? m.group_card_monitor_singular() : m.group_card_monitor_plural()}
+				{/if}
+			</p>
+		</div>
 	</div>
 </div>

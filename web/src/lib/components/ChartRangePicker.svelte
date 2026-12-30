@@ -72,6 +72,9 @@
     }
     draftZone = next;
     error = "";
+    if (!editing && range) {
+      onChange(range, next);
+    }
   }
 
   function apply(event: SubmitEvent) {
@@ -90,25 +93,39 @@
 </script>
 
 <div class="flex flex-col items-start gap-3">
-  <div class="w-36">
-    <Select
-      options={[
-        ...chartPresets.map((h) => ({
-          value: String(h),
-          label: h === 168 ? "1w" : h + "h",
-        })),
-        { value: "custom", label: m.chart_absolute() },
-      ]}
-      value={editing
-        ? "custom"
-        : range && "hours" in range
-          ? String(range.hours)
-          : "custom"}
-      onValueChange={choose}
-      ariaLabel={m.chart_range_label()}
-      size="sm"
-      class="w-full"
-    />
+  <div class="flex flex-wrap items-center gap-2">
+    <div class="w-36">
+      <Select
+        options={[
+          ...chartPresets.map((h) => ({
+            value: String(h),
+            label: h === 168 ? "1w" : h + "h",
+          })),
+          { value: "custom", label: m.chart_absolute() },
+        ]}
+        value={editing
+          ? "custom"
+          : range && "hours" in range
+            ? String(range.hours)
+            : "custom"}
+        onValueChange={choose}
+        ariaLabel={m.chart_range_label()}
+        size="sm"
+        class="w-full"
+      />
+    </div>
+    <label class="inline-flex items-center gap-2 text-xs text-muted-foreground">
+      <span class="sr-only">{m.chart_timezone()}</span>
+      <select
+        class="h-8 rounded-lg border border-border bg-surface px-2.5 text-xs text-foreground transition-colors hover:border-border/80 focus:outline-none focus:ring-2 focus:ring-ring"
+        aria-label={m.chart_timezone()}
+        value={draftZone}
+        onchange={(e) => changeZone(e.currentTarget.value as ChartZone)}
+      >
+        <option value="local">{localName} ({m.chart_browser_local()})</option>
+        <option value="utc">UTC</option>
+      </select>
+    </label>
   </div>
   {#if editing}
     <form class="flex flex-wrap items-end gap-2 text-xs" onsubmit={apply}>
@@ -131,17 +148,6 @@
           bind:value={to}
           required
         />
-      </label>
-      <label class="grid gap-1">
-        {m.chart_timezone()}
-        <select
-          class="rounded-md border border-border bg-surface px-2 py-1.5"
-          value={draftZone}
-          onchange={(e) => changeZone(e.currentTarget.value as ChartZone)}
-        >
-          <option value="local">{localName} ({m.chart_browser_local()})</option>
-          <option value="utc">UTC</option>
-        </select>
       </label>
       <button
         class="rounded-md border border-border bg-surface px-3 py-1.5 font-medium"

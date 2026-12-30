@@ -256,7 +256,9 @@
               {m.notification_templates_description()}
             </p>
           </div>
-          <span class="tnum text-xs text-faint">{templates.length}</span>
+          {#if templates.length > 0}
+            <span class="tnum text-xs text-faint">{templates.length}</span>
+          {/if}
         </div>
 
         <div class="overflow-hidden rounded-xl border border-border bg-card">
@@ -360,6 +362,9 @@
         action={emptyAction}
       />
     {:else}
+      <h2 class="text-sm font-semibold text-muted-foreground">
+        {m.notifications_channels_heading()}
+      </h2>
       <div class="grid gap-4 sm:grid-cols-2 xl:grid-cols-3">
         {#each notifications as n (n.id)}
           <div

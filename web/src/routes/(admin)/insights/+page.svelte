@@ -1,6 +1,7 @@
 <script lang="ts">
   import { formatDuration } from "#lib/utils/duration.js";
   import { onMount, untrack } from "svelte";
+  import { goto } from "$app/navigation";
   import {
     BarChart3,
     Clock3,
@@ -13,6 +14,7 @@
   import EmptyState from "#lib/components/EmptyState.svelte";
   import Skeleton from "#lib/components/Skeleton.svelte";
   import SortIndicator from "#lib/components/SortIndicator.svelte";
+  import Select from "#lib/components/Select.svelte";
   import { insightsApi, type InsightsMetric, type InsightsPeriod, type InsightsRow } from "#lib/api/insights.js";
   import { readInsightsCache, writeInsightsCache } from "#lib/insights-cache.js";
   import { tokenFingerprint } from "#lib/monitor-snapshot-cache.js";
@@ -186,7 +188,18 @@
       sortDirection = sortDirection === "asc" ? "desc" : "asc";
     } else {
       sortKey = next;
-      sortDirection = next === "monitor_name" ? "asc" : "desc";
+      sortDirection = next === "monitor_name" || next === "availability_percent" ? "asc" : "desc";
+    }
+    const metricBySort: Partial<Record<SortKey, InsightsMetric>> = {
+      availability_percent: "availability",
+      outage_count: "outages",
+      downtime_seconds: "downtime",
+      latency_avg_ms: "latency",
+      flap_count: "flapping",
+    };
+    const nextMetric = metricBySort[next];
+    if (nextMetric) {
+      metric = nextMetric;
     }
   }
 
@@ -260,7 +273,7 @@
     <button
       type="button"
       onclick={() => loadInsights(++requestSerial, period, selectedType, selectedGroup ? Number(selectedGroup) : undefined)}
-      class="inline-flex items-center justify-center gap-2 rounded-lg border border-border px-3 py-2 text-sm font-medium transition-colors hover:bg-accent focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+      class="inline-flex shrink-0 items-center justify-center gap-2 self-start rounded-lg border border-border px-3 py-2 text-sm font-medium transition-colors hover:bg-accent focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring lg:self-auto"
     >
       <RefreshCw class="h-4 w-4 {refreshing ? 'animate-spin' : ''}" />
       {m.insights_refresh()}
@@ -347,35 +360,42 @@
       </div>
     </div>
 
-    <div class="grid gap-3 md:grid-cols-[minmax(0,1fr)_12rem_12rem]">
-      <label class="relative block">
+    <div class="grid gap-3 sm:grid-cols-2 lg:grid-cols-[minmax(0,1fr)_12rem_12rem]">
+      <label class="relative block sm:col-span-2 lg:col-span-1">
         <span class="sr-only">{m.insights_search_label()}</span>
         <Search class="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-muted-foreground" />
         <input
           type="search"
           bind:value={search}
           placeholder={m.insights_search_placeholder()}
-          class="w-full rounded-lg border border-border bg-background py-2 pl-9 pr-3 text-sm outline-none transition-colors placeholder:text-muted-foreground focus:border-primary focus:ring-2 focus:ring-ring/30"
+          class="h-9 w-full rounded-lg border border-border bg-background pl-9 pr-3 text-sm outline-none transition-colors placeholder:text-muted-foreground focus:border-primary focus:ring-2 focus:ring-ring/30"
         />
       </label>
-      <label>
-        <span class="sr-only">{m.insights_type_filter()}</span>
-        <select bind:value={selectedType} class="w-full rounded-lg border border-border bg-background px-3 py-2 text-sm outline-none focus:border-primary focus:ring-2 focus:ring-ring/30">
-          <option value="">{m.insights_all_types()}</option>
-          {#each typeOptions as option}
-            <option value={option.value}>{option.label}</option>
-          {/each}
-        </select>
-      </label>
-      <label>
-        <span class="sr-only">{m.insights_group_filter()}</span>
-        <select bind:value={selectedGroup} disabled={groupsLoading} class="w-full rounded-lg border border-border bg-background px-3 py-2 text-sm outline-none focus:border-primary focus:ring-2 focus:ring-ring/30 disabled:opacity-60">
-          <option value="">{m.insights_all_groups()}</option>
-          {#each groups as group}
-            <option value={group.id}>{group.name}</option>
-          {/each}
-        </select>
-      </label>
+      <div>
+        <Select
+          options={[
+            { value: "", label: m.insights_all_types() },
+            ...typeOptions.map((o) => ({ value: o.value, label: o.label })),
+          ]}
+          value={selectedType}
+          onValueChange={(v) => (selectedType = v)}
+          ariaLabel={m.insights_type_filter()}
+          class="w-full"
+        />
+      </div>
+      <div>
+        <Select
+          options={[
+            { value: "", label: m.insights_all_groups() },
+            ...groups.map((g) => ({ value: String(g.id), label: g.name })),
+          ]}
+          value={selectedGroup}
+          onValueChange={(v) => (selectedGroup = v)}
+          disabled={groupsLoading}
+          ariaLabel={m.insights_group_filter()}
+          class="w-full"
+        />
+      </div>
     </div>
 
     {#if metric === "latency"}
@@ -420,7 +440,40 @@
         </div>
         <span class="shrink-0 text-xs text-muted-foreground">{sortedRows.length} {m.insights_monitors()}</span>
       </div>
-      <div class="overflow-x-auto">
+      <!-- Mobile cards -->
+      <div class="divide-y divide-border md:hidden">
+        {#each sortedRows as row (row.monitor_id)}
+          <a href={`/monitors/${row.monitor_id}`} class="block p-4 transition-colors hover:bg-muted/20">
+            <div class="flex items-start justify-between gap-2">
+              <div class="min-w-0">
+                <p class="truncate font-medium text-foreground">{row.monitor_name}</p>
+                <p class="mt-0.5 text-xs text-muted-foreground">
+                  {typeLabel(row.monitor_type)} · {row.group_id ? (groupNames.get(row.group_id) ?? m.insights_group_fallback({ id: row.group_id })) : m.insights_ungrouped()}
+                </p>
+              </div>
+              <span class="inline-flex shrink-0 items-center rounded-full border px-2 py-0.5 text-xs font-medium {row.qualification === 'qualified' ? 'border-success/25 bg-success/10 text-success' : 'border-warning/25 bg-warning/10 text-warning'}">
+                {row.qualification === "qualified" ? m.insights_qualified() : m.insights_insufficient_data()}
+              </span>
+            </div>
+            <div class="mt-3 grid grid-cols-3 gap-2 text-xs">
+              <div>
+                <span class="text-faint">{m.insights_availability()}</span>
+                <p class="mt-0.5 font-medium tnum {row.availability_percent !== null && row.availability_percent < 99 ? 'text-danger' : 'text-foreground'}">{formatPercent(row.availability_percent)}</p>
+              </div>
+              <div>
+                <span class="text-faint">{m.insights_outages()}</span>
+                <p class="mt-0.5 font-medium tnum">{row.outage_count}</p>
+              </div>
+              <div>
+                <span class="text-faint">{m.insights_downtime()}</span>
+                <p class="mt-0.5 font-medium tnum">{formatDuration(row.downtime_seconds)}</p>
+              </div>
+            </div>
+          </a>
+        {/each}
+      </div>
+
+      <div class="hidden overflow-x-auto md:block">
         <table class="w-full min-w-[900px] text-left text-sm">
           <thead class="border-b border-border bg-muted/20 text-xs text-muted-foreground">
             <tr>
@@ -472,9 +525,15 @@
           </thead>
           <tbody>
             {#each sortedRows as row (row.monitor_id)}
-              <tr class="border-b border-border/70 last:border-0 hover:bg-muted/20">
+              <tr
+                class="cursor-pointer border-b border-border/70 last:border-0 hover:bg-muted/20"
+                onclick={(e) => {
+                  if ((e.target as HTMLElement).closest('a,button')) return;
+                  void goto(`/monitors/${row.monitor_id}`);
+                }}
+              >
                 <td class="px-4 py-3">
-                  <a href={`/monitors/${row.monitor_id}`} class="inline-flex max-w-[14rem] items-center gap-2 font-medium hover:text-primary">
+                  <a href={`/monitors/${row.monitor_id}`} class="inline-flex max-w-[14rem] items-center gap-2 font-medium hover:text-primary hover:underline">
                     <span class="truncate">{row.monitor_name}</span>
                   </a>
                 </td>

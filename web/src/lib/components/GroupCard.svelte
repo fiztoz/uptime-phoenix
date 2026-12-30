@@ -37,11 +37,11 @@
 		{isDown || hasDown ? 'bg-danger opacity-100' : 'bg-primary opacity-0 group-hover:opacity-100'}"
 	></span>
 
-	<div class="flex items-start justify-between gap-3">
-		<div class="min-w-0">
+	<div class="flex flex-wrap items-start justify-between gap-2">
+		<div class="min-w-0 flex-1 basis-36">
 			<h3 class="flex items-center gap-1.5 truncate font-semibold tracking-tight">
 				<Folder class="h-4 w-4 shrink-0 text-primary/80" />
-				{group.name}
+				<span class="truncate">{group.name}</span>
 				<ArrowUpRight
 					class="h-3.5 w-3.5 shrink-0 text-muted-foreground opacity-0 transition-opacity group-hover:opacity-100"
 				/>
@@ -56,7 +56,9 @@
 			{/if}
 		</div>
 		{#if status !== null}
-			<StatusPill status={rollupStatusToPillStatus(status)} />
+			<div class="shrink-0">
+				<StatusPill status={rollupStatusToPillStatus(status)} />
+			</div>
 		{/if}
 	</div>
 

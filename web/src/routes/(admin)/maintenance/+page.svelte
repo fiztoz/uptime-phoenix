@@ -4,6 +4,10 @@
 	import { auth } from '#lib/stores/auth.svelte.js';
 	import EmptyState from '#lib/components/EmptyState.svelte';
 	import Skeleton from '#lib/components/Skeleton.svelte';
+	import {
+		getMaintenanceScheduleState,
+		type MaintenanceScheduleState,
+	} from '#lib/maintenance-status.js';
 	import { Plus, Edit2, Trash2, CalendarClock, AlertTriangle } from '@lucide/svelte';
 	import { confirmAction } from '#lib/stores/confirm.svelte.js';
 	import { toast } from 'svelte-sonner';
@@ -84,14 +88,39 @@
 		return `${s} → ${e}`;
 	}
 
-	// Status pill class for active/disabled maintenance windows.
-	function statusClass(active: boolean): string {
-		return active
-			? 'bg-success/10 text-success border-success/25'
-			: 'bg-muted/40 text-muted-foreground border-border';
-	}
-	function statusDotClass(active: boolean): string {
-		return active ? 'dot-up' : 'dot-muted';
+	const scheduleBadge: Record<
+		MaintenanceScheduleState,
+		{ label: () => string; pill: string; dot: string }
+	> = {
+		in_progress: {
+			label: () => m.maintenance_status_in_progress(),
+			pill: 'bg-warning/10 text-warning border-warning/25',
+			dot: 'dot-warn',
+		},
+		scheduled: {
+			label: () => m.maintenance_status_scheduled(),
+			pill: 'bg-info/10 text-info border-info/25',
+			dot: 'dot-info',
+		},
+		recurring: {
+			label: () => m.maintenance_status_recurring(),
+			pill: 'bg-info/10 text-info border-info/25',
+			dot: 'dot-info',
+		},
+		ended: {
+			label: () => m.maintenance_status_ended(),
+			pill: 'bg-muted/40 text-muted-foreground border-border',
+			dot: 'dot-muted',
+		},
+		disabled: {
+			label: () => m.maintenance_status_disabled(),
+			pill: 'bg-muted/40 text-muted-foreground border-border',
+			dot: 'dot-muted',
+		},
+	};
+
+	function badgeFor(w: MaintenanceWindow) {
+		return scheduleBadge[getMaintenanceScheduleState(w)];
 	}
 </script>
 
@@ -100,6 +129,14 @@
 </svelte:head>
 
 <div class="space-y-6">
+	{#snippet emptyAction()}
+		{#if canManage}
+			<button type="button" onclick={openCreate} class="inline-flex items-center gap-2 rounded-lg bg-primary px-4 py-2 text-sm font-medium text-primary-foreground transition-colors hover:bg-primary/90">
+				<Plus class="h-4 w-4" /> {m.maintenance_page_add_window()}
+			</button>
+		{/if}
+	{/snippet}
+
 	<!-- Page heading row -->
 	<div class="flex flex-col gap-4 sm:flex-row sm:items-center sm:justify-between">
 		<div>
@@ -143,27 +180,21 @@
 		{:else if loadError}
 			<EmptyState icon={AlertTriangle} title={m.maintenance_page_load_failed()} description={loadError} action={retryLoadAction} />
 		{:else if windows.length === 0}
-			{#snippet emptyAction()}
-				{#if canManage}
-					<button type="button" onclick={openCreate} class="inline-flex items-center gap-2 rounded-lg bg-primary px-4 py-2 text-sm font-medium text-primary-foreground transition-colors hover:bg-primary/90">
-						<Plus class="h-4 w-4" /> {m.maintenance_page_add_window()}
-					</button>
-				{/if}
-			{/snippet}
 			<EmptyState icon={CalendarClock} title={m.maintenance_page_empty_title()} description={m.maintenance_page_empty_description()} action={emptyAction} />
 		{:else}
 			{#each windows as w (w.id)}
+				{@const badge = badgeFor(w)}
 				<div class="rounded-xl border border-border bg-card p-4 transition-colors hover:border-border/80">
-					<div class="flex items-start justify-between">
+					<div class="flex items-start justify-between gap-2">
 						<div class="flex min-w-0 items-center gap-2">
 							<CalendarClock class="h-4 w-4 shrink-0 text-muted-foreground" />
 							<span class="truncate font-medium">{w.title}</span>
 						</div>
 						<span
-							class="inline-flex shrink-0 items-center gap-1.5 rounded-full border px-2.5 py-0.5 text-xs font-medium {statusClass(w.active)}"
+							class="inline-flex shrink-0 items-center gap-1.5 rounded-full border px-2.5 py-0.5 text-xs font-medium {badge.pill}"
 						>
-							<span class="dot {statusDotClass(w.active)}"></span>
-							{w.active ? m.notifications_active() : m.notifications_disabled()}
+							<span class="dot {badge.dot}"></span>
+							{badge.label()}
 						</span>
 					</div>
 					<div class="mt-2 space-y-1 text-xs text-muted-foreground">
@@ -171,8 +202,8 @@
 						<div>{formatRange(w)}</div>
 						<div>{monitorCountLabel(w)}</div>
 					</div>
-					<div class="mt-3 flex items-center gap-2 border-t border-border pt-3">
-						{#if canManage}
+					{#if canManage}
+						<div class="mt-3 flex items-center gap-2 border-t border-border pt-3">
 							<button
 								type="button"
 								onclick={() => openEdit(w)}
@@ -187,8 +218,8 @@
 							>
 								<Trash2 class="h-3.5 w-3.5" /> {m.btn_delete()}
 							</button>
-						{/if}
-					</div>
+						</div>
+					{/if}
 				</div>
 			{/each}
 		{/if}
@@ -228,11 +259,12 @@
 				{:else if windows.length === 0}
 					<tr>
 						<td colspan="6" class="p-6">
-							<EmptyState icon={CalendarClock} title={m.maintenance_page_empty_title()} description={m.maintenance_page_empty_description()} />
+							<EmptyState icon={CalendarClock} title={m.maintenance_page_empty_title()} description={m.maintenance_page_empty_description()} action={emptyAction} />
 						</td>
 					</tr>
 				{:else}
 					{#each windows as w (w.id)}
+						{@const badge = badgeFor(w)}
 						<tr class="border-b border-border transition-colors last:border-0 hover:bg-accent/40">
 							<td class="px-4 py-3 font-medium">
 								<div class="flex items-center gap-2">
@@ -247,10 +279,10 @@
 							</td>
 							<td class="px-4 py-3">
 								<span
-									class="inline-flex items-center gap-1.5 rounded-full border px-2.5 py-0.5 text-xs font-medium {statusClass(w.active)}"
+									class="inline-flex items-center gap-1.5 rounded-full border px-2.5 py-0.5 text-xs font-medium {badge.pill}"
 								>
-									<span class="dot {statusDotClass(w.active)}"></span>
-									{w.active ? m.notifications_active() : m.notifications_disabled()}
+									<span class="dot {badge.dot}"></span>
+									{badge.label()}
 								</span>
 							</td>
 							<td class="px-4 py-3 text-right">

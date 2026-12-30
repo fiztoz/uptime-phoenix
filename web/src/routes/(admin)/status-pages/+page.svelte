@@ -63,10 +63,6 @@
 		}
 	}
 
-	function viewPublic(slug: string) {
-		window.open(`/status/${slug}`, '_blank');
-	}
-
 	$effect(() => {
 		load();
 	});
@@ -128,8 +124,15 @@
 					{#each statusPages as sp (sp.id)}
 						<tr class="border-b border-border transition-colors last:border-0 hover:bg-accent/40">
 							<td class="px-4 py-3">
-								<div class="font-medium">{sp.title}</div>
-								<div class="font-mono text-xs text-muted-foreground">/{sp.slug}</div>
+								<a href="/status-pages/{sp.id}" class="font-medium text-foreground transition-colors hover:text-primary hover:underline">{sp.title}</a>
+								<div class="mt-0.5">
+									<a
+										href="/status/{sp.slug}"
+										target="_blank"
+										rel="noopener noreferrer"
+										class="font-mono text-xs text-muted-foreground transition-colors hover:text-foreground hover:underline"
+									>/status/{sp.slug}</a>
+								</div>
 							</td>
 							<td class="px-4 py-3 text-muted-foreground">{sp.theme}</td>
 							<td class="px-4 py-3">
@@ -145,14 +148,16 @@
 							</td>
 							<td class="px-4 py-3 text-right">
 								<div class="flex justify-end gap-1">
-									<button
-										onclick={() => viewPublic(sp.slug)}
+									<a
+										href="/status/{sp.slug}"
+										target="_blank"
+										rel="noopener noreferrer"
 										class="grid h-8 w-8 place-items-center rounded-lg text-muted-foreground transition-colors hover:bg-accent hover:text-foreground"
 										title={m.status_pages_page_view_public()}
 										aria-label={m.status_pages_page_view_public()}
 									>
 										<ExternalLink class="h-4 w-4" />
-									</button>
+									</a>
 									<button
 										onclick={() => openEdit(sp)}
 										class="grid h-8 w-8 place-items-center rounded-lg text-muted-foreground transition-colors hover:bg-accent hover:text-foreground"
@@ -183,27 +188,34 @@
 				<div class="rounded-xl border border-border bg-card p-4 transition-colors hover:border-border/80">
 					<div class="flex items-start justify-between gap-2">
 						<div class="min-w-0">
-							<div class="truncate font-medium">{sp.title}</div>
-							<div class="truncate font-mono text-xs text-muted-foreground">/{sp.slug}</div>
+							<a href="/status-pages/{sp.id}" class="block truncate font-medium text-foreground hover:text-primary hover:underline">{sp.title}</a>
+							<a
+								href="/status/{sp.slug}"
+								target="_blank"
+								rel="noopener noreferrer"
+								class="block truncate font-mono text-xs text-muted-foreground hover:text-foreground hover:underline"
+							>/status/{sp.slug}</a>
 						</div>
 						{#if sp.published}
 							<span class="inline-flex shrink-0 items-center gap-1.5 rounded-full border border-success/25 bg-success/10 px-2.5 py-0.5 text-xs font-medium text-success">
-								<span class="dot dot-up"></span>Published
+								<span class="dot dot-up"></span>{m.status_pages_published()}
 							</span>
 						{:else}
 							<span class="inline-flex shrink-0 items-center gap-1.5 rounded-full border border-border bg-muted/40 px-2.5 py-0.5 text-xs font-medium text-muted-foreground">
-								<span class="dot dot-muted"></span>Draft
+								<span class="dot dot-muted"></span>{m.status_pages_draft()}
 							</span>
 						{/if}
 					</div>
 					<div class="mt-2 text-xs text-muted-foreground">{m.status_pages_page_theme_label({ theme: sp.theme })}</div>
 					<div class="mt-3 flex items-center gap-2 border-t border-border pt-3">
-						<button
-							onclick={() => viewPublic(sp.slug)}
+						<a
+							href="/status/{sp.slug}"
+							target="_blank"
+							rel="noopener noreferrer"
 							class="inline-flex items-center gap-1 rounded-lg border border-border px-2 py-1 text-xs transition-colors hover:bg-accent"
 						>
 							<ExternalLink class="h-3.5 w-3.5" /> {m.monitors_page_view()}
-						</button>
+						</a>
 						<button
 							onclick={() => openEdit(sp)}
 							class="inline-flex items-center gap-1 rounded-lg border border-border px-2 py-1 text-xs transition-colors hover:bg-accent"

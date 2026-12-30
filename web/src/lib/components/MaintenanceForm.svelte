@@ -10,6 +10,7 @@
 	import { toast } from 'svelte-sonner';
 	import { X } from '@lucide/svelte';
 	import DateTimePicker from '#lib/components/DateTimePicker.svelte';
+	import Select from '#lib/components/Select.svelte';
 	import { modalFocus } from '#lib/actions/modalFocus.js';
 	import { untrack } from 'svelte';
 	import * as m from '#lib/paraglide/messages.js';
@@ -26,6 +27,41 @@
 	let open = $state(true);
 	let loading = $state(false);
 	let monitors = $state<Monitor[]>([]);
+	let monitorSearch = $state('');
+
+	const filteredMonitors = $derived.by(() => {
+		const q = monitorSearch.trim().toLowerCase();
+		if (!q) return monitors;
+		return monitors.filter(
+			(mon) =>
+				mon.name.toLowerCase().includes(q) ||
+				mon.type.toLowerCase().includes(q),
+		);
+	});
+
+	const timezoneSelectOptions = $derived.by(() => {
+		const items: { value: string; label: string }[] = timezoneOptions.map((tz) => ({
+			value: tz,
+			label: tz,
+		}));
+		if (
+			formData.timezone &&
+			!(timezoneOptions as readonly string[]).includes(formData.timezone)
+		) {
+			items.push({ value: formData.timezone, label: formData.timezone });
+		}
+		return items;
+	});
+
+	function selectAllFilteredMonitors() {
+		const next = new Set(formData.monitor_ids);
+		for (const mon of filteredMonitors) next.add(mon.id);
+		formData.monitor_ids = next;
+	}
+
+	function clearMonitorSelection() {
+		formData.monitor_ids = new Set<number>();
+	}
 
 	let strategy = $state<MaintenanceStrategy>(initialWindow?.strategy ?? 'single');
 	// Common IANA zones for the cron picker. Operators can still type any valid
@@ -157,29 +193,34 @@
 	<div
 		class="fixed inset-0 z-50 flex items-end justify-center bg-black/60 p-0 backdrop-blur-sm sm:items-center sm:p-4"
 	>
-		<button
-			type="button"
-			tabindex="-1"
-			class="absolute inset-0 cursor-default"
+		<div
+			role="presentation"
+			class="absolute inset-0"
 			onclick={close}
-			aria-label={m.btn_close()}
-		></button>
+		></div>
 		<div
 			use:modalFocus={{ onClose: close, initialFocus: '#mw-title' }}
-			class="relative z-10 max-h-[90dvh] w-full max-w-2xl overflow-y-auto rounded-t-xl border border-border bg-card p-4 shadow-xl sm:rounded-xl sm:p-6"
+			class="relative z-10 flex max-h-[90dvh] w-full max-w-2xl flex-col overflow-hidden rounded-t-xl border border-border bg-card shadow-xl sm:rounded-xl"
 			role="dialog"
 			aria-modal="true"
 			aria-labelledby="maintenance-form-title"
 			tabindex="-1"
 		>
-			<div class="flex items-center justify-between border-b border-border pb-4">
+			<div class="flex shrink-0 items-center justify-between border-b border-border px-4 py-4 sm:px-6">
 				<h3 id="maintenance-form-title" class="text-lg font-semibold tracking-tight">{mw ? m.maintenance_form_edit_title() : m.maintenance_form_new_title()}</h3>
 				<button type="button" class="grid h-8 w-8 place-items-center rounded-lg text-muted-foreground transition-colors hover:bg-accent hover:text-foreground" onclick={close} aria-label={m.btn_close()}>
 					<X class="h-5 w-5" />
 				</button>
 			</div>
 
-			<div class="mt-6 space-y-4">
+			<form
+				id="maintenance-form"
+				onsubmit={(e) => {
+					e.preventDefault();
+					handleSubmit();
+				}}
+				class="min-h-0 flex-1 space-y-4 overflow-y-auto px-4 py-5 sm:px-6"
+			>
 				<div>
 					<label for="mw-title" class="text-sm font-medium">{m.maintenance_form_title_label()}</label>
 					<input
@@ -265,30 +306,72 @@
 						</div>
 						<div class="sm:col-span-2">
 							<label for="mw-timezone" class="text-sm font-medium">{m.maintenance_form_timezone_label()}</label>
-							<select id="mw-timezone" bind:value={formData.timezone} class="{inputClass} mt-1">
-								{#each timezoneOptions as tz}
-									<option value={tz}>{tz}</option>
-								{/each}
-								{#if formData.timezone && !(timezoneOptions as readonly string[]).includes(formData.timezone)}
-									<option value={formData.timezone}>{formData.timezone}</option>
-								{/if}
-							</select>
+							<div class="mt-1">
+								<Select
+									id="mw-timezone"
+									options={timezoneSelectOptions}
+									value={formData.timezone}
+									onValueChange={(v) => (formData.timezone = v)}
+									ariaLabel={m.maintenance_form_timezone_label()}
+									class="w-full"
+								/>
+							</div>
 							<p class="mt-1 text-xs text-muted-foreground">{m.maintenance_form_timezone_help()}</p>
 						</div>
 					</div>
 				{/if}
 
 				<div class="border-t border-border pt-4">
-					<p class="text-sm font-medium">{m.maintenance_form_affected_monitors()}</p>
+					<div class="flex flex-wrap items-center justify-between gap-2">
+						<p class="text-sm font-medium">
+							{m.maintenance_form_affected_monitors()}
+							{#if formData.monitor_ids.size > 0}
+								<span class="ml-1.5 rounded-full border border-primary/25 bg-primary/10 px-2 py-0.5 text-[11px] font-medium text-primary tabular-nums">
+									{formData.monitor_ids.size}
+								</span>
+							{/if}
+						</p>
+						{#if monitors.length > 0}
+							<div class="flex items-center gap-2 text-xs">
+								<button
+									type="button"
+									onclick={selectAllFilteredMonitors}
+									class="font-medium text-muted-foreground transition-colors hover:text-foreground"
+								>
+									{m.maintenance_select_all()}
+								</button>
+								<span class="text-border">·</span>
+								<button
+									type="button"
+									onclick={clearMonitorSelection}
+									disabled={formData.monitor_ids.size === 0}
+									class="font-medium text-muted-foreground transition-colors hover:text-foreground disabled:opacity-40"
+								>
+									{m.maintenance_clear_selection()}
+								</button>
+							</div>
+						{/if}
+					</div>
 					<p class="mt-1 text-xs text-muted-foreground">{m.maintenance_form_affected_monitors_help()}</p>
-					<div class="mt-3 max-h-40 overflow-y-auto rounded-lg border border-border">
+					{#if monitors.length > 0}
+						<input
+							type="search"
+							bind:value={monitorSearch}
+							placeholder={m.maintenance_search_monitors()}
+							aria-label={m.maintenance_search_monitors()}
+							class="{inputClass} mt-2"
+						/>
+					{/if}
+					<div class="mt-2 max-h-48 overflow-y-auto rounded-lg border border-border">
 						{#if monitors.length === 0}
 							<p class="p-3 text-sm text-muted-foreground">{m.maintenance_form_no_monitors_loaded()}</p>
+						{:else if filteredMonitors.length === 0}
+							<p class="p-3 text-sm text-muted-foreground">{m.dashboard_no_matches()}</p>
 						{:else}
-							{#each monitors as mon, i (mon.id)}
+							{#each filteredMonitors as mon, i (mon.id)}
 								<label
 									class="flex cursor-pointer items-center gap-2 px-3 py-2 text-sm transition-colors hover:bg-accent/40 {i !==
-									monitors.length - 1
+									filteredMonitors.length - 1
 										? 'border-b border-border'
 										: ''}"
 								>
@@ -298,24 +381,24 @@
 										checked={formData.monitor_ids.has(mon.id)}
 										onchange={() => toggleMonitor(mon.id)}
 									/>
-									<span>{mon.name}</span>
-									<span class="font-mono text-xs text-muted-foreground">{mon.type}</span>
+									<span class="min-w-0 flex-1 truncate">{mon.name}</span>
+									<span class="shrink-0 font-mono text-xs text-muted-foreground">{mon.type}</span>
 								</label>
 							{/each}
 						{/if}
 					</div>
 				</div>
-			</div>
+			</form>
 
-			<div class="mt-8 flex justify-end gap-3 border-t border-border pt-4">
+			<div class="flex shrink-0 justify-end gap-3 border-t border-border bg-card px-4 py-4 sm:px-6">
 				<button type="button" class={ghostBtn} onclick={close}>
 					{m.btn_cancel()}
 				</button>
 				<button
-					type="button"
+					type="submit"
+					form="maintenance-form"
 					class={primaryBtn}
 					disabled={loading}
-					onclick={handleSubmit}
 				>
 					{loading ? m.btn_saving() : mw ? m.maintenance_form_save_changes() : m.btn_create()}
 				</button>

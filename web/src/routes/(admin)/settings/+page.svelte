@@ -61,8 +61,9 @@
   let otpCode = $state("");
   let disablePassword = $state("");
   let disableCode = $state("");
-  let factorPassword = $state("");
-  let factorCode = $state("");
+  let securityFactorPassword = $state("");
+  let passkeyFactorPassword = $state("");
+  let passkeyFactorCode = $state("");
   let loading = $state(false);
 
   // Tags
@@ -72,6 +73,7 @@
   let tagName = $state("");
   let tagColor = $state("#666666");
   let editingTagId = $state<number | null>(null);
+  let savingTag = $state(false);
 
   // Proxies
   let proxies = $state<Proxy[]>([]);
@@ -86,6 +88,7 @@
   let proxyActive = $state(true);
   let proxyIsDefault = $state(false);
   let editingProxyId = $state<number | null>(null);
+  let savingProxy = $state(false);
 
   // API keys
   let apiKeys = $state<ApiKey[]>([]);
@@ -146,10 +149,12 @@
   const maxKeyAgeDays = $derived(user?.api_key_max_age_days ?? 90);
   const allowedScopes = $derived(availableKeyScopes(isAdmin, keyCatalog));
 
-  // Set by the section itself: shown only where the backend serves it.
+  // Set by each section itself: shown only where the backend serves it.
   let connectedAppsShown = $state(false);
+  let automationKeysShown = $state(false);
+  let activeSectionId = $state("profile");
 
-  // Anchors for the jump nav. Section ids double as scroll targets.
+  // Anchors for the jump nav. Section ids double as scroll targets and match DOM order.
   const navSections = $derived([
     { id: "profile", label: "Profile" },
     { id: "security", label: "Security" },
@@ -158,38 +163,72 @@
     { id: "tags", label: "Tags" },
     ...(isAdmin
       ? [
-          { id: "users", label: "Users" },
           { id: "proxies", label: "Proxies" },
+          { id: "users", label: "Users" },
         ]
       : []),
     ...(connectedAppsShown ? [{ id: "connected-apps", label: m.connected_apps_title() }] : []),
+    ...(automationKeysShown ? [{ id: "automation-keys", label: "Automation Keys" }] : []),
     ...(canManageKeys ? [{ id: "api-keys", label: isAdmin ? "API Keys" : m.access_my_keys() }] : []),
   ]);
 
-  async function authorizeFactorManagement() {
+  function scrollToSettingsTop() {
+    document.getElementById("main-content")?.scrollTo({ top: 0, behavior: "smooth" });
+    activeSectionId = "profile";
+  }
+
+  $effect(() => {
+    const ids = navSections.map((s) => s.id);
+    if (typeof IntersectionObserver === "undefined") return;
+    const root = document.getElementById("main-content");
+    const observer = new IntersectionObserver(
+      (entries) => {
+        const visible = entries
+          .filter((entry) => entry.isIntersecting)
+          .sort((a, b) => a.boundingClientRect.top - b.boundingClientRect.top);
+        if (visible[0]?.target.id) {
+          activeSectionId = visible[0].target.id;
+        }
+      },
+      { root, rootMargin: "-72px 0px -65% 0px", threshold: 0 },
+    );
+    for (const id of ids) {
+      const el = document.getElementById(id);
+      if (el) observer.observe(el);
+    }
+    return () => observer.disconnect();
+  });
+
+  async function authorizeFactorManagement(
+    password: string,
+    code: string,
+    clear: () => void,
+  ) {
     let ticket: string;
-    if (factorPassword) {
-      if (twoFactorEnabled && !factorCode) {
+    if (password) {
+      if (twoFactorEnabled && !code) {
         throw new Error("Enter a current authenticator code");
       }
-      ticket = await authApi.authorizeFactorManagement(
-        factorPassword,
-        factorCode,
-      );
+      ticket = await authApi.authorizeFactorManagement(password, code);
     } else if (passkeys.length > 0 && passkeysSupported) {
       ticket = await webauthnApi.authorizeFactorManagement();
     } else {
       throw new Error("Enter your current password");
     }
-    factorPassword = "";
-    factorCode = "";
+    clear();
     return ticket;
   }
 
   async function start2FASetup() {
     try {
       loading = true;
-      const ticket = await authorizeFactorManagement();
+      const ticket = await authorizeFactorManagement(
+        securityFactorPassword,
+        "",
+        () => {
+          securityFactorPassword = "";
+        },
+      );
       const res = await auth.setup2FA(ticket);
       qrImage = qrImageSrc(res.qr_image);
       secret = res.secret;
@@ -271,10 +310,12 @@
   }
 
   async function saveTag() {
+    if (savingTag) return;
     if (!tagName.trim()) {
       toast.error("Tag name is required");
       return;
     }
+    savingTag = true;
     try {
       if (editingTagId != null) {
         await tagsApi.update(editingTagId, {
@@ -292,6 +333,8 @@
       await loadTags();
     } catch (e: any) {
       toast.error(e?.message || "Save tag failed");
+    } finally {
+      savingTag = false;
     }
   }
 
@@ -299,6 +342,11 @@
     editingTagId = t.id;
     tagName = t.name;
     tagColor = t.color;
+    queueMicrotask(() => {
+      const el = document.getElementById("tag-name");
+      el?.scrollIntoView({ behavior: "smooth", block: "center" });
+      el?.focus();
+    });
   }
 
   function cancelEditTag() {
@@ -354,6 +402,7 @@
   }
 
   async function saveProxy() {
+    if (savingProxy) return;
     if (!proxyHost.trim()) {
       toast.error("Host is required");
       return;
@@ -362,6 +411,7 @@
       toast.error("Port must be between 1 and 65535");
       return;
     }
+    savingProxy = true;
     try {
       const input = {
         protocol: proxyProtocol,
@@ -388,6 +438,8 @@
       await loadProxies();
     } catch (e: any) {
       toast.error(e?.message || "Save proxy failed");
+    } finally {
+      savingProxy = false;
     }
   }
 
@@ -401,6 +453,11 @@
     proxyPassword = "";
     proxyActive = p.active;
     proxyIsDefault = p.is_default;
+    queueMicrotask(() => {
+      const el = document.getElementById("proxy-host");
+      el?.scrollIntoView({ behavior: "smooth", block: "center" });
+      el?.focus();
+    });
   }
 
   async function deleteProxy(id: number, label: string) {
@@ -545,7 +602,14 @@
     try {
       passkeyLoading = true;
       const name = newPasskeyName.trim() || "Passkey";
-      const ticket = await authorizeFactorManagement();
+      const ticket = await authorizeFactorManagement(
+        passkeyFactorPassword,
+        passkeyFactorCode,
+        () => {
+          passkeyFactorPassword = "";
+          passkeyFactorCode = "";
+        },
+      );
       await webauthnApi.register(name, ticket);
       newPasskeyName = "";
       await loadPasskeys();
@@ -568,7 +632,14 @@
     });
     if (!ok) return;
     try {
-      const ticket = await authorizeFactorManagement();
+      const ticket = await authorizeFactorManagement(
+        passkeyFactorPassword,
+        passkeyFactorCode,
+        () => {
+          passkeyFactorPassword = "";
+          passkeyFactorCode = "";
+        },
+      );
       await webauthnApi.remove(id, ticket);
       toast.success("Passkey deleted");
       await loadPasskeys();
@@ -919,18 +990,32 @@
 		is not a feature. Scrolls horizontally inside itself on narrow screens so it
 		never widens the page.
 	-->
-  <nav aria-label="Settings sections" class="-mx-1 overflow-x-auto px-1 pb-1">
-    <ul class="flex w-max gap-1.5">
+  <nav
+    aria-label="Settings sections"
+    class="sticky top-0 z-10 -mx-4 flex items-center gap-2 overflow-x-auto border-b border-border/60 bg-background/95 px-4 py-2.5 backdrop-blur md:-mx-6 md:px-6"
+  >
+    <ul class="flex w-max flex-1 gap-1.5">
       {#each navSections as s (s.id)}
         <li>
           <a
             href="#{s.id}"
-            class="inline-flex whitespace-nowrap rounded-full border border-border bg-surface/60 px-3 py-1.5 text-xs font-medium text-muted-foreground transition-colors hover:bg-accent hover:text-accent-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+            onclick={() => (activeSectionId = s.id)}
+            aria-current={activeSectionId === s.id ? "location" : undefined}
+            class="inline-flex whitespace-nowrap rounded-full border px-3 py-1.5 text-xs font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring {activeSectionId === s.id
+              ? 'border-primary/40 bg-primary/10 text-primary'
+              : 'border-border bg-surface/60 text-muted-foreground hover:bg-accent hover:text-accent-foreground'}"
             >{s.label}</a
           >
         </li>
       {/each}
     </ul>
+    <button
+      type="button"
+      onclick={scrollToSettingsTop}
+      class="shrink-0 whitespace-nowrap rounded-full border border-border bg-surface/60 px-2.5 py-1.5 text-xs font-medium text-muted-foreground transition-colors hover:bg-accent hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+    >
+      {m.settings_back_to_top()}
+    </button>
   </nav>
 
   <!-- Profile -->
@@ -1091,7 +1176,7 @@
             id="factor-password-security"
             type="password"
             autocomplete="current-password"
-            bind:value={factorPassword}
+            bind:value={securityFactorPassword}
             class="{inputClass} mt-1"
           />
           {#if passkeys.length > 0}
@@ -1145,7 +1230,7 @@
               id="factor-password-passkeys"
               type="password"
               autocomplete="current-password"
-              bind:value={factorPassword}
+              bind:value={passkeyFactorPassword}
               class="{inputClass} mt-1"
             />
           </div>
@@ -1162,7 +1247,7 @@
                 inputmode="numeric"
                 autocomplete="one-time-code"
                 maxlength="6"
-                bind:value={factorCode}
+                bind:value={passkeyFactorCode}
                 class="{inputClass} mt-1 font-mono tracking-widest"
                 placeholder="123456"
               />
@@ -1324,7 +1409,13 @@
 			squeezes the name field below usable width); the buttons wrap to their own
 			row on narrow screens rather than pushing the row wider than the viewport.
 		-->
-    <div class="mt-4 flex flex-col gap-3 sm:flex-row sm:items-end">
+    <form
+      onsubmit={(e) => {
+        e.preventDefault();
+        void saveTag();
+      }}
+      class="mt-4 flex flex-col gap-3 sm:flex-row sm:items-end"
+    >
       <div class="flex min-w-0 flex-1 items-end gap-2">
         <div class="min-w-0 flex-1">
           <label for="tag-name" class="text-xs text-muted-foreground"
@@ -1346,8 +1437,8 @@
       </div>
       <div class="flex shrink-0 gap-2">
         <button
-          type="button"
-          onclick={saveTag}
+          type="submit"
+          disabled={savingTag}
           class="{primaryBtn} flex-1 justify-center whitespace-nowrap sm:flex-none"
         >
           <Plus class="h-4 w-4" />
@@ -1361,7 +1452,7 @@
           >
         {/if}
       </div>
-    </div>
+    </form>
 
     {#if tagsLoading}
       <div class="mt-4 space-y-2" role="status">
@@ -1443,7 +1534,13 @@
         </div>
       </div>
 
-      <div class="mt-4 grid grid-cols-1 gap-3 sm:grid-cols-2">
+      <form
+        onsubmit={(e) => {
+          e.preventDefault();
+          void saveProxy();
+        }}
+      >
+        <div class="mt-4 grid grid-cols-1 gap-3 sm:grid-cols-2">
         <div class="min-w-0">
           <label for="proxy-protocol" class="text-xs text-muted-foreground"
             >Protocol</label
@@ -1550,24 +1647,25 @@
         {/if}
       </div>
 
-      <div class="mt-4 flex flex-wrap gap-2">
-        <button
-          type="button"
-          data-testid="proxy-save-btn"
-          onclick={saveProxy}
-          class="{primaryBtn} flex-1 justify-center whitespace-nowrap sm:flex-none"
-        >
-          <Plus class="h-4 w-4" />
-          {editingProxyId != null ? "Update" : "Add"} proxy
-        </button>
-        {#if editingProxyId != null}
+        <div class="mt-4 flex flex-wrap gap-2">
           <button
-            type="button"
-            onclick={resetProxyForm}
-            class="{ghostBtn} shrink-0 border border-border">Cancel</button
+            type="submit"
+            data-testid="proxy-save-btn"
+            disabled={savingProxy}
+            class="{primaryBtn} flex-1 justify-center whitespace-nowrap sm:flex-none"
           >
-        {/if}
-      </div>
+            <Plus class="h-4 w-4" />
+            {editingProxyId != null ? "Update" : "Add"} proxy
+          </button>
+          {#if editingProxyId != null}
+            <button
+              type="button"
+              onclick={resetProxyForm}
+              class="{ghostBtn} shrink-0 border border-border">Cancel</button
+            >
+          {/if}
+        </div>
+      </form>
 
       {#if proxiesLoading}
         <div class="mt-4 space-y-2" role="status">
@@ -1927,7 +2025,7 @@
 
   <ConnectedApplications onavailable={(shown) => (connectedAppsShown = shown)} />
 
-  <AutomationKeys />
+  <AutomationKeys onavailable={(shown) => (automationKeysShown = shown)} />
 
   {#if canManageKeys}
     <!-- API Keys -->

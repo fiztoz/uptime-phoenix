@@ -1,28 +1,55 @@
 <script lang="ts">
   import { onMount } from "svelte";
-  import { AlertTriangle, History, Radio, Trash2 } from "@lucide/svelte";
+  import { goto } from "$app/navigation";
+  import {
+    AlertTriangle,
+    BellRing,
+    History,
+    Plus,
+    Radio,
+    Trash2,
+  } from "@lucide/svelte";
   import { incidentsApi, type Incident } from "#lib/api/incidents.js";
+  import { statusPagesApi, type StatusPage } from "#lib/api/statuspages.js";
   import { auth } from "#lib/stores/auth.svelte.js";
   import { confirmAction } from "#lib/stores/confirm.svelte.js";
   import { toast } from "svelte-sonner";
   import Skeleton from "#lib/components/Skeleton.svelte";
   import EmptyState from "#lib/components/EmptyState.svelte";
+  import Select from "#lib/components/Select.svelte";
   import * as m from "#lib/paraglide/messages.js";
 
   type IncidentView = "active" | "history";
 
   let incidents = $state<Incident[]>([]);
+  let statusPages = $state<StatusPage[]>([]);
   let loading = $state(true);
   let loadError = $state<string | null>(null);
   let selectedView = $state<IncidentView>("active");
+  let selectedStatusPageId = $state("");
+  let newNoticePageId = $state("");
   let deletingIds = $state<Set<number>>(new Set());
 
   const isUserAdmin = $derived(auth.user?.is_admin ?? false);
+  const statusPageById = $derived(
+    new Map(statusPages.map((sp) => [sp.id, sp])),
+  );
+  const statusPageOptions = $derived([
+    { value: "", label: m.incidents_all_pages() },
+    ...statusPages.map((sp) => ({ value: String(sp.id), label: sp.title })),
+  ]);
+  const filterByPage = (list: Incident[]) =>
+    selectedStatusPageId === ""
+      ? list
+      : list.filter(
+          (incident) => String(incident.status_page_id) === selectedStatusPageId,
+        );
+
   const activeIncidents = $derived(
-    incidents.filter((incident) => incident.active),
+    filterByPage(incidents.filter((incident) => incident.active)),
   );
   const resolvedIncidents = $derived(
-    incidents.filter((incident) => !incident.active),
+    filterByPage(incidents.filter((incident) => !incident.active)),
   );
   const visibleIncidents = $derived(
     selectedView === "active" ? activeIncidents : resolvedIncidents,
@@ -32,7 +59,17 @@
     loading = true;
     loadError = null;
     try {
-      incidents = await incidentsApi.list();
+      const [incList, pageList] = await Promise.all([
+        incidentsApi.list(),
+        isUserAdmin
+          ? statusPagesApi.list().catch(() => [] as StatusPage[])
+          : Promise.resolve([] as StatusPage[]),
+      ]);
+      incidents = incList;
+      statusPages = pageList;
+      if (!newNoticePageId && pageList.length > 0) {
+        newNoticePageId = String(pageList[0].id);
+      }
     } catch (error: unknown) {
       const message =
         error && typeof error === "object" && "message" in error
@@ -46,6 +83,15 @@
   }
 
   onMount(load);
+
+  function goCreateNotice() {
+    const target = newNoticePageId || (statusPages[0] ? String(statusPages[0].id) : "");
+    if (!target) {
+      void goto("/status-pages");
+      return;
+    }
+    void goto(`/status-pages/${target}`);
+  }
 
   async function deleteResolvedIncident(incident: Incident) {
     if (!isUserAdmin || incident.active || deletingIds.has(incident.id)) return;
@@ -90,11 +136,32 @@
 </svelte:head>
 
 <div class="space-y-6">
-  <div>
-    <h1 class="text-2xl font-semibold tracking-tight">{m.incidents_title()}</h1>
-    <p class="mt-1 text-sm text-muted-foreground">
-      {m.incidents_page_subtitle()}
-    </p>
+  <div class="flex flex-col gap-4 sm:flex-row sm:items-start sm:justify-between">
+    <div>
+      <h1 class="text-2xl font-semibold tracking-tight">{m.incidents_title()}</h1>
+      <p class="mt-1 text-sm text-muted-foreground">
+        {m.incidents_page_subtitle()}
+      </p>
+    </div>
+    <div class="flex flex-wrap items-center gap-2">
+      <a
+        href="/alerts"
+        class="inline-flex items-center gap-1.5 rounded-lg border border-border px-3 py-2 text-sm font-medium text-muted-foreground transition-colors hover:bg-accent hover:text-foreground"
+      >
+        <BellRing class="h-4 w-4" />
+        {m.incidents_view_alerts()}
+      </a>
+      {#if isUserAdmin && statusPages.length > 0}
+        <button
+          type="button"
+          onclick={goCreateNotice}
+          class="inline-flex items-center gap-1.5 rounded-lg bg-primary px-4 py-2 text-sm font-medium text-primary-foreground transition-colors hover:bg-primary/90 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+        >
+          <Plus class="h-4 w-4" />
+          {m.incidents_new_notice()}
+        </button>
+      {/if}
+    </div>
   </div>
 
   {#if loading}
@@ -123,40 +190,53 @@
       action={retryAction}
     />
   {:else}
-    <div
-      class="inline-flex w-full rounded-xl border border-border bg-muted/30 p-1 sm:w-auto"
-      aria-label={m.incidents_view_selector()}
-    >
-      <button
-        type="button"
-        aria-pressed={selectedView === "active"}
-        onclick={() => (selectedView = "active")}
-        class="inline-flex min-w-0 flex-1 items-center justify-center gap-2 rounded-lg px-3 py-2 text-sm font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring sm:flex-none {selectedView ===
-        'active'
-          ? 'bg-card text-foreground shadow-sm'
-          : 'text-muted-foreground hover:text-foreground'}"
+    <div class="flex flex-wrap items-center justify-between gap-3">
+      <div
+        class="inline-flex w-full rounded-xl border border-border bg-muted/30 p-1 sm:w-auto"
+        aria-label={m.incidents_view_selector()}
       >
-        <Radio class="h-4 w-4" />
-        {m.incidents_active()}
-        <span class="tnum text-xs text-muted-foreground"
-          >{activeIncidents.length}</span
+        <button
+          type="button"
+          aria-pressed={selectedView === "active"}
+          onclick={() => (selectedView = "active")}
+          class="inline-flex min-w-0 flex-1 items-center justify-center gap-2 rounded-lg px-3 py-2 text-sm font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring sm:flex-none {selectedView ===
+          'active'
+            ? 'bg-card text-foreground shadow-sm'
+            : 'text-muted-foreground hover:text-foreground'}"
         >
-      </button>
-      <button
-        type="button"
-        aria-pressed={selectedView === "history"}
-        onclick={() => (selectedView = "history")}
-        class="inline-flex min-w-0 flex-1 items-center justify-center gap-2 rounded-lg px-3 py-2 text-sm font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring sm:flex-none {selectedView ===
-        'history'
-          ? 'bg-card text-foreground shadow-sm'
-          : 'text-muted-foreground hover:text-foreground'}"
-      >
-        <History class="h-4 w-4" />
-        {m.incidents_history()}
-        <span class="tnum text-xs text-muted-foreground"
-          >{resolvedIncidents.length}</span
+          <Radio class="h-4 w-4" />
+          {m.incidents_active()}
+          <span class="tnum text-xs text-muted-foreground"
+            >{activeIncidents.length}</span
+          >
+        </button>
+        <button
+          type="button"
+          aria-pressed={selectedView === "history"}
+          onclick={() => (selectedView = "history")}
+          class="inline-flex min-w-0 flex-1 items-center justify-center gap-2 rounded-lg px-3 py-2 text-sm font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring sm:flex-none {selectedView ===
+          'history'
+            ? 'bg-card text-foreground shadow-sm'
+            : 'text-muted-foreground hover:text-foreground'}"
         >
-      </button>
+          <History class="h-4 w-4" />
+          {m.incidents_history()}
+          <span class="tnum text-xs text-muted-foreground"
+            >{resolvedIncidents.length}</span
+          >
+        </button>
+      </div>
+
+      {#if statusPages.length > 0}
+        <Select
+          options={statusPageOptions}
+          value={selectedStatusPageId}
+          onValueChange={(v) => (selectedStatusPageId = v)}
+          ariaLabel={m.incidents_select_page()}
+          size="sm"
+          class="min-w-48"
+        />
+      {/if}
     </div>
 
     <div id="incident-list">
@@ -173,6 +253,7 @@
       {:else}
         <div class="overflow-hidden rounded-xl border border-border bg-card">
           {#each visibleIncidents as incident, index (incident.id)}
+            {@const sp = statusPageById.get(incident.status_page_id)}
             <article
               class="px-5 py-4 {index !== visibleIncidents.length - 1
                 ? 'border-b border-border'
@@ -194,9 +275,22 @@
                     {incident.content || m.incidents_no_details()}
                   </p>
                   <p class="mt-2 text-xs text-muted-foreground">
-                    {m.incidents_page_status_page_ref({
-                      id: incident.status_page_id,
-                    })}
+                    {#if isUserAdmin}
+                      <a
+                        href="/status-pages/{incident.status_page_id}"
+                        class="font-medium text-foreground hover:text-primary hover:underline"
+                      >
+                        {sp?.title ??
+                          m.incidents_page_status_page_ref({
+                            id: incident.status_page_id,
+                          })}
+                      </a>
+                    {:else}
+                      {sp?.title ??
+                        m.incidents_page_status_page_ref({
+                          id: incident.status_page_id,
+                        })}
+                    {/if}
                     <span class="mx-1">·</span>
                     {new Date(incident.created_at).toLocaleString()}
                   </p>
