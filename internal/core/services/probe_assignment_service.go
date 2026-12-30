@@ -420,16 +420,15 @@ func (s *MonitorService) SetAssignmentReader(assignments ports.MonitorProbeAssig
 	s.assignReader = assignments
 }
 
-// Clone copies a monitor. A clone of a remotely assigned monitor is rejected
-// for a non-admin rather than silently rerouted to local execution; an admin
-// clone reproduces the source's complete desired set atomically.
+// Clone copies a monitor, assigning ownership of the copy to userID. Source
+// visibility is enforced by the caller via AccessService; a clone of a
+// remotely assigned monitor is rejected for a non-admin rather than silently
+// rerouted to local execution, while an admin clone reproduces the source's
+// complete desired set atomically.
 func (s *MonitorService) Clone(ctx context.Context, id, userID int64, isAdmin bool) (*domain.Monitor, error) {
 	src, err := s.repo.GetByID(ctx, id)
 	if err != nil {
 		return nil, fmt.Errorf("monitor service: clone: %w", err)
-	}
-	if src.UserID != userID {
-		return nil, domain.ErrNotFound
 	}
 	var source *domain.MonitorProbeAssignments
 	if s.assignReader != nil {

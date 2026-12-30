@@ -1003,3 +1003,59 @@ func TestRBAC_MonitorWireFormat_CarriesTags(t *testing.T) {
 		t.Errorf("GET /api/monitors/:id tags = %+v; want the prod/eu-west tag", single.Tags)
 	}
 }
+
+func TestRBAC_Clone_CrossUserAllowedWithViewAndCreate_HiddenReturns404(t *testing.T) {
+	h := newRBACHarness(t)
+
+	// (a) Admin clones a monitor owned by creator.
+	creatorMon := &domain.Monitor{
+		UserID:   h.creatorID,
+		Name:     "creator-owned",
+		Type:     "http",
+		Active:   true,
+		Interval: 60,
+		Timeout:  30,
+		GroupID:  &h.groupCreator,
+		Config:   map[string]any{"url": "https://example.com/creator"},
+	}
+	if err := h.monitors.Create(context.Background(), creatorMon); err != nil {
+		t.Fatalf("create creator monitor: %v", err)
+	}
+
+	adminRec := h.do(t, http.MethodPost, "/api/monitors/"+intToStr(creatorMon.ID)+"/clone", h.adminToken, nil)
+	if adminRec.Code != http.StatusCreated {
+		t.Fatalf("admin cross-user clone = %d (%s); want 201", adminRec.Code, adminRec.Body.String())
+	}
+	var adminCloned struct {
+		ID     int64 `json:"id"`
+		UserID int64 `json:"user_id"`
+	}
+	if err := json.Unmarshal(adminRec.Body.Bytes(), &adminCloned); err != nil {
+		t.Fatalf("unmarshal admin clone: %v", err)
+	}
+	if adminCloned.ID == creatorMon.ID || adminCloned.UserID != 1 {
+		t.Errorf("admin clone = %+v; want new ID and user_id=1", adminCloned)
+	}
+
+	// (b) Creator with create_monitors + view grant clones admin-owned visible monitor.
+	creatorRec := h.do(t, http.MethodPost, "/api/monitors/"+intToStr(h.monitorVisible)+"/clone", h.creatorToken, nil)
+	if creatorRec.Code != http.StatusCreated {
+		t.Fatalf("creator cross-user clone = %d (%s); want 201", creatorRec.Code, creatorRec.Body.String())
+	}
+	var creatorCloned struct {
+		ID     int64 `json:"id"`
+		UserID int64 `json:"user_id"`
+	}
+	if err := json.Unmarshal(creatorRec.Body.Bytes(), &creatorCloned); err != nil {
+		t.Fatalf("unmarshal creator clone: %v", err)
+	}
+	if creatorCloned.ID == h.monitorVisible || creatorCloned.UserID != h.creatorID {
+		t.Errorf("creator clone = %+v; want new ID and user_id=%d", creatorCloned, h.creatorID)
+	}
+
+	// (c) Creator without view grant on hidden monitor still gets 404.
+	hiddenRec := h.do(t, http.MethodPost, "/api/monitors/"+intToStr(h.monitorHidden)+"/clone", h.creatorToken, nil)
+	if hiddenRec.Code != http.StatusNotFound {
+		t.Fatalf("creator hidden clone = %d (%s); want 404", hiddenRec.Code, hiddenRec.Body.String())
+	}
+}

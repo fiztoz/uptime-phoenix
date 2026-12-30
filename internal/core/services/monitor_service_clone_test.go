@@ -119,3 +119,44 @@ func TestMonitorService_Clone_ClearsPushToken(t *testing.T) {
 		t.Fatalf("cloned token should map to clone id=%d, got %d", cloned.ID, byNew.ID)
 	}
 }
+
+func TestMonitorService_Clone_CrossUserAllowedForCaller(t *testing.T) {
+	repo := newCloneFakeMonitorRepo()
+	bus := newFakeBus()
+	svc := NewMonitorService(repo, bus)
+
+	src := &domain.Monitor{
+		UserID:   2,
+		Name:     "Team API",
+		Type:     "http",
+		Active:   true,
+		Interval: 60,
+		Timeout:  30,
+		Config:   map[string]any{"url": "https://example.com/health"},
+	}
+	if err := svc.Create(context.Background(), src); err != nil {
+		t.Fatalf("create: %v", err)
+	}
+
+	adminClone, err := svc.Clone(context.Background(), src.ID, 1, true)
+	if err != nil {
+		t.Fatalf("admin cross-user clone: %v", err)
+	}
+	if adminClone.UserID != 1 {
+		t.Fatalf("admin clone UserID = %d; want 1", adminClone.UserID)
+	}
+	if adminClone.ID == src.ID {
+		t.Fatalf("admin clone reused source ID %d", src.ID)
+	}
+
+	memberClone, err := svc.Clone(context.Background(), src.ID, 3, false)
+	if err != nil {
+		t.Fatalf("authorized non-admin cross-user local clone: %v", err)
+	}
+	if memberClone.UserID != 3 {
+		t.Fatalf("member clone UserID = %d; want 3", memberClone.UserID)
+	}
+	if src.UserID != 2 {
+		t.Fatalf("source UserID mutated to %d; want 2", src.UserID)
+	}
+}
