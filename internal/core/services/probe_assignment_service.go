@@ -27,6 +27,7 @@ var (
 	ErrAggregatePagingDisabled = fmt.Errorf("aggregate paging is disabled on this hub (PROBES_AGGREGATE_PAGING_ENABLED is off), so alert_delivery must be regional: %w", ErrInvalidDelivery)
 	ErrInvalidBindings         = errors.New("invalid resource bindings")
 	ErrRemoteCloneForbidden    = errors.New("cloning a remote monitor requires admin")
+	ErrSecretCloneForbidden    = errors.New("cloning another user's monitor with stored credentials requires admin")
 )
 
 // ProbeAssignmentRequest is one complete desired-set replacement: membership,
@@ -429,6 +430,12 @@ func (s *MonitorService) Clone(ctx context.Context, id, userID int64, isAdmin bo
 	src, err := s.repo.GetByID(ctx, id)
 	if err != nil {
 		return nil, fmt.Errorf("monitor service: clone: %w", err)
+	}
+	// The clone's owner may edit it, and an edit keeps stored credentials even
+	// when the target changes. Copying another user's credentials would let the
+	// new owner send them anywhere, so only an admin may do that.
+	if src.UserID != userID && !isAdmin && domain.ConfigHasSecrets(src.Config) {
+		return nil, ErrSecretCloneForbidden
 	}
 	var source *domain.MonitorProbeAssignments
 	if s.assignReader != nil {

@@ -837,6 +837,9 @@ func (h *MonitorHandlers) Clone(c echo.Context) error {
 		if errors.Is(err, services.ErrRemoteCloneForbidden) {
 			return c.JSON(http.StatusForbidden, errorBody("cloning a monitor assigned to remote probes requires admin"))
 		}
+		if errors.Is(err, services.ErrSecretCloneForbidden) {
+			return c.JSON(http.StatusForbidden, errorBody("cloning another user's monitor that stores credentials requires admin"))
+		}
 		// The source's mode is a new request for the clone; it is refused,
 		// not copied or downgraded, while aggregate paging is off (#119).
 		if errors.Is(err, services.ErrAggregatePagingDisabled) {

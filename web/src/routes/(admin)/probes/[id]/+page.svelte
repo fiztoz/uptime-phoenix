@@ -93,9 +93,8 @@
       await action();
       if (successMessage) toast.success(successMessage);
     } catch (e) {
-      const msg = probeWriteErrorMessage(e, m.probes_save_failed());
-      error = msg;
-      toast.error(msg);
+      // Shown in the page. A toast would cover the confirm button on phones.
+      error = probeWriteErrorMessage(e, m.probes_save_failed());
     } finally {
       busy = false;
     }
@@ -174,7 +173,6 @@
         const result = await probesApi.revoke(probe.id, reason);
         receipt = result;
         remoteUnconfirmed = !result.remote_confirmed;
-        toast.success("Probe revoked");
         await load(false);
       }
       destructive = null;

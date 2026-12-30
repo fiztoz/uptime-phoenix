@@ -2,6 +2,7 @@ package services
 
 import (
 	"context"
+	"errors"
 	"sync"
 	"testing"
 	"time"
@@ -158,5 +159,29 @@ func TestMonitorService_Clone_CrossUserAllowedForCaller(t *testing.T) {
 	}
 	if src.UserID != 2 {
 		t.Fatalf("source UserID mutated to %d; want 2", src.UserID)
+	}
+}
+
+func TestMonitorService_Clone_CrossUserSecretsNeedAdmin(t *testing.T) {
+	repo := newCloneFakeMonitorRepo()
+	svc := NewMonitorService(repo, newFakeBus())
+	src := &domain.Monitor{
+		UserID: 2, Name: "Team API", Type: "http", Active: true, Interval: 60, Timeout: 30,
+		Config: map[string]any{
+			"url": "https://example.com/health", "auth_method": "basic",
+			"auth_username": "svc", "auth_password": "s3cret",
+		},
+	}
+	if err := svc.Create(context.Background(), src); err != nil {
+		t.Fatalf("create: %v", err)
+	}
+	if _, err := svc.Clone(context.Background(), src.ID, 3, false); !errors.Is(err, ErrSecretCloneForbidden) {
+		t.Fatalf("non-admin cross-user clone err = %v; want ErrSecretCloneForbidden", err)
+	}
+	if _, err := svc.Clone(context.Background(), src.ID, 2, false); err != nil {
+		t.Fatalf("owner clone: %v", err)
+	}
+	if _, err := svc.Clone(context.Background(), src.ID, 1, true); err != nil {
+		t.Fatalf("admin clone: %v", err)
 	}
 }

@@ -1058,4 +1058,22 @@ func TestRBAC_Clone_CrossUserAllowedWithViewAndCreate_HiddenReturns404(t *testin
 	if hiddenRec.Code != http.StatusNotFound {
 		t.Fatalf("creator hidden clone = %d (%s); want 404", hiddenRec.Code, hiddenRec.Body.String())
 	}
+
+	// (d) A visible monitor that stores credentials needs an admin, because the
+	// clone's owner could point the copied credentials at another host.
+	secretMon := &domain.Monitor{
+		UserID: 1, Name: "with-secret", Type: "http", Active: true, Interval: 60, Timeout: 30,
+		GroupID: &h.groupCreator,
+		Config:  map[string]any{"url": "https://example.com/s", "auth_method": "bearer", "auth_bearer_token": "tok"},
+	}
+	if err := h.monitors.Create(context.Background(), secretMon); err != nil {
+		t.Fatalf("create secret monitor: %v", err)
+	}
+	secretPath := "/api/monitors/" + intToStr(secretMon.ID) + "/clone"
+	if rec := h.do(t, http.MethodPost, secretPath, h.creatorToken, nil); rec.Code != http.StatusForbidden {
+		t.Fatalf("creator secret clone = %d (%s); want 403", rec.Code, rec.Body.String())
+	}
+	if rec := h.do(t, http.MethodPost, secretPath, h.adminToken, nil); rec.Code != http.StatusCreated {
+		t.Fatalf("admin secret clone = %d (%s); want 201", rec.Code, rec.Body.String())
+	}
 }

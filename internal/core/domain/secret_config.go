@@ -461,3 +461,8 @@ func RedactNotificationConfig(cfg map[string]any) map[string]any {
 	}
 	return out
 }
+
+// ConfigHasSecrets reports whether cfg stores any value that API responses mask.
+func ConfigHasSecrets(cfg map[string]any) bool {
+	return ConfigHasSecretPlaceholder(RedactSecretConfig(cfg))
+}
