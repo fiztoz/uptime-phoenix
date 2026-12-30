@@ -557,13 +557,17 @@ test("filters, chart ranges and time zones keep the scroll position", async ({
 
   await page.goto(`${BASE_URL}/dashboard`);
   const search = page.getByLabel("Search monitors by name or URL");
-  await search.scrollIntoViewIfNeeded();
-  await search.focus();
+  await expect(search).toBeVisible();
+  await main.evaluate((e) => (e.scrollTop = e.scrollHeight));
   await expect.poll(top).toBeGreaterThan(0);
-  await search.press("s");
-  await expect(page).toHaveURL(/[?&]q=s(&|$)/);
+  // A real key press brings the field back into view, which hides a jump.
+  await search.evaluate((e: HTMLInputElement) => {
+    e.value = "scroll";
+    e.dispatchEvent(new Event("input", { bubbles: true }));
+  });
+  await expect(page).toHaveURL(/[?&]q=scroll(&|$)/);
   await page.waitForTimeout(300);
-  expect(await top(), "dashboard search").toBeGreaterThan(0);
+  expect(await top(), "dashboard filter").toBeGreaterThan(0);
 
   await page.goto(`${BASE_URL}/monitors/${monitor.id}`);
   const zone = page.getByLabel("Display timezone");
