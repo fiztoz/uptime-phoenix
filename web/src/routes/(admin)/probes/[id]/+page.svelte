@@ -118,7 +118,7 @@
         revision: formRevision,
       });
       formRevision = probe.revision;
-    }, m.monitor_form_updated_toast());
+    }, m.probes_toast_updated());
   }
   function toggle() {
     void run(async () => {

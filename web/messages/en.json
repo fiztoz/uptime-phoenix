@@ -1504,6 +1504,7 @@
   "monitor_form_timeout_min": "Timeout must be at least 1 second",
   "alerts_message_show_more": "Show more",
   "alerts_message_show_less": "Show less",
+  "probes_toast_updated": "Probe updated",
   "probes_toast_status_updated": "Probe status updated",
   "probes_toast_enrollment_started": "Enrollment started",
   "probes_toast_rotation_started": "Credential rotation started",

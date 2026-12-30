@@ -1504,6 +1504,7 @@
   "monitor_form_timeout_min": "Timeout ต้องไม่น้อยกว่า 1 วินาที",
   "alerts_message_show_more": "แสดงเพิ่มเติม",
   "alerts_message_show_less": "แสดงน้อยลง",
+  "probes_toast_updated": "อัปเดตโพรบแล้ว",
   "probes_toast_status_updated": "อัปเดตสถานะโพรบแล้ว",
   "probes_toast_enrollment_started": "เริ่มการลงทะเบียนแล้ว",
   "probes_toast_rotation_started": "เริ่มเปลี่ยนข้อมูลรับรองแล้ว",

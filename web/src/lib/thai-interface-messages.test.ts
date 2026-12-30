@@ -28,3 +28,9 @@ describe("admin redesign messages", () => {
     expect(th[key]).toMatch(/[\u0E00-\u0E7F]/);
   });
 });
+
+// Saving a probe used to reuse the monitor form's message.
+test("the message for a saved probe is about the probe", () => {
+  expect(en.probes_toast_updated).toBe("Probe updated");
+  expect(th.probes_toast_updated).toBe("อัปเดตโพรบแล้ว");
+});

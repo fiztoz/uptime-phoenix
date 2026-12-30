@@ -59,6 +59,13 @@ test("admin registers, pauses and assigns a probe; stale edits and unknown cover
   await expect(
     page.getByText("Unreported", { exact: true }).first(),
   ).toBeVisible();
+  await page.getByLabel("Location", { exact: true }).fill("Singapore East");
+  await page.getByRole("button", { name: "Save changes", exact: true }).click();
+  await expect(page.getByText("Probe updated", { exact: true })).toBeVisible();
+  const saved = await page.request.get(`${API_BASE}/api/probes/${probeId}`, {
+    headers,
+  });
+  expect((await saved.json()).location).toBe("Singapore East");
   await page.getByRole("button", { name: "Pause probe", exact: true }).click();
   await expect(
     page.getByRole("button", { name: "Resume probe", exact: true }),
