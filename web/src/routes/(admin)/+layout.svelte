@@ -460,7 +460,7 @@
 				id="main-content"
 				tabindex="-1"
 				bind:this={mainEl}
-				class="flex-1 outline-none {isExtensionRoute ? 'overflow-hidden' : 'overflow-auto'}"
+				class="relative flex-1 outline-none {isExtensionRoute ? 'overflow-hidden' : 'overflow-auto'}"
 			>
 				<div
 					class={isExtensionRoute

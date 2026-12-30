@@ -247,3 +247,35 @@ test("connecting an app shows its command and then the new connection", async ({
   await expect(row(page, 8)).toBeVisible();
   await expect(row(page, 7)).toBeVisible();
 });
+
+test("the section links keep the menu in place", async ({ page }) => {
+  await loginViaUI(page);
+  await page.route(`${LIST}*`, (route) =>
+    route.fulfill({
+      json: {
+        applications: [app(7)],
+      },
+    }),
+  );
+  await page.goto(`${BASE_URL}/settings`);
+  await expect(row(page, 7)).toBeVisible();
+
+  // A never-used app has a label only for screen readers. Such labels once
+  // stretched the page frame, so jumping to a section scrolled the menu away.
+  const frame = page.locator(".app-glow");
+  const links = page
+    .getByRole("navigation", { name: "Settings sections" })
+    .getByRole("link");
+  const names = await links.allInnerTexts();
+  expect(names).toContain("Connected apps");
+  for (const name of names) {
+    await links.filter({ hasText: name }).first().click();
+    expect(
+      await frame.evaluate((e) => [
+        e.scrollTop,
+        e.scrollHeight - e.clientHeight,
+      ]),
+      name,
+    ).toEqual([0, 0]);
+  }
+});
