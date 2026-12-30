@@ -1007,6 +1007,17 @@ func TestRBAC_MonitorWireFormat_CarriesTags(t *testing.T) {
 func TestRBAC_Clone_CrossUserAllowedWithViewAndCreate_HiddenReturns404(t *testing.T) {
 	h := newRBACHarness(t)
 
+	// Created before the creator's first request: the set of monitors a user may
+	// see is cached for a few seconds, so a later one would answer 404 in (d).
+	secretMon := &domain.Monitor{
+		UserID: 1, Name: "with-secret", Type: "http", Active: true, Interval: 60, Timeout: 30,
+		GroupID: &h.groupCreator,
+		Config:  map[string]any{"url": "https://example.com/s", "auth_method": "bearer", "auth_bearer_token": "tok"},
+	}
+	if err := h.monitors.Create(context.Background(), secretMon); err != nil {
+		t.Fatalf("create secret monitor: %v", err)
+	}
+
 	// (a) Admin clones a monitor owned by creator.
 	creatorMon := &domain.Monitor{
 		UserID:   h.creatorID,
@@ -1061,14 +1072,6 @@ func TestRBAC_Clone_CrossUserAllowedWithViewAndCreate_HiddenReturns404(t *testin
 
 	// (d) A visible monitor that stores credentials needs an admin, because the
 	// clone's owner could point the copied credentials at another host.
-	secretMon := &domain.Monitor{
-		UserID: 1, Name: "with-secret", Type: "http", Active: true, Interval: 60, Timeout: 30,
-		GroupID: &h.groupCreator,
-		Config:  map[string]any{"url": "https://example.com/s", "auth_method": "bearer", "auth_bearer_token": "tok"},
-	}
-	if err := h.monitors.Create(context.Background(), secretMon); err != nil {
-		t.Fatalf("create secret monitor: %v", err)
-	}
 	secretPath := "/api/monitors/" + intToStr(secretMon.ID) + "/clone"
 	if rec := h.do(t, http.MethodPost, secretPath, h.creatorToken, nil); rec.Code != http.StatusForbidden {
 		t.Fatalf("creator secret clone = %d (%s); want 403", rec.Code, rec.Body.String())
