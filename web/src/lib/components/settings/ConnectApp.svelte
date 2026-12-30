@@ -44,7 +44,7 @@
 		<div class="mt-3 flex flex-wrap gap-2">
 			{#each guides as g (g.id)}
 				<label
-					class="cursor-pointer rounded-lg border px-3 py-1.5 text-xs font-medium transition-colors has-focus-visible:ring-2 has-focus-visible:ring-ring {chosen ===
+					class="relative cursor-pointer rounded-lg border px-3 py-1.5 text-xs font-medium transition-colors has-focus-visible:ring-2 has-focus-visible:ring-ring {chosen ===
 					g.id
 						? 'border-primary bg-primary/10 text-foreground'
 						: 'border-border text-muted-foreground hover:bg-accent hover:text-accent-foreground'}"

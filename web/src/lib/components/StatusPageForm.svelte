@@ -268,7 +268,7 @@
 						placeholder="https://example.com/logo.png"
 					/>
 					<div class="mt-2 flex flex-wrap items-center gap-3">
-						<label class="inline-flex cursor-pointer items-center gap-2 text-xs font-medium text-primary hover:underline">
+						<label class="relative inline-flex cursor-pointer items-center gap-2 text-xs font-medium text-primary hover:underline">
 							<input type="file" accept="image/*" class="sr-only" onchange={onLogoFile} />
 							Upload logo
 						</label>
@@ -296,7 +296,7 @@
 						placeholder="https://example.com/favicon.png"
 					/>
 					<div class="mt-2 flex flex-wrap items-center gap-3">
-						<label class="inline-flex cursor-pointer items-center gap-2 text-xs font-medium text-primary hover:underline">
+						<label class="relative inline-flex cursor-pointer items-center gap-2 text-xs font-medium text-primary hover:underline">
 							<input type="file" accept="image/*" class="sr-only" onchange={onFaviconFile} />
 							Upload favicon
 						</label>
