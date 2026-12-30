@@ -215,11 +215,16 @@ reason = "Must not suppress a symbol finding that has a fixed_version."
 
     def test_repository_osv_scanner_toml_is_valid_today(self):
         repo_cfg = Path(__file__).resolve().parent.parent / "osv-scanner.toml"
-        ignores = gate.load_ignores(repo_cfg, today=date(2026, 12, 2))
+        ignores = gate.load_ignores(repo_cfg, today=date(2026, 12, 30))
         self.assertNotIn("GO-2026-6872", ignores)
         self.assertNotIn("GO-2026-6875", ignores)
         self.assertNotIn("GO-2026-5932", ignores)
-        self.assertEqual(ignores, {})
+        # Every exception is listed here with its end date, so adding or
+        # extending one is a reviewed change.
+        self.assertEqual(
+            {vuln_id: entry["ignoreUntil"] for vuln_id, entry in ignores.items()},
+            {"GHSA-fjhj-hvgg-j937": date(2027, 1, 30)},
+        )
 
     def test_repository_has_no_govulncheck_exceptions(self):
         root = Path(__file__).resolve().parent.parent

@@ -35,6 +35,15 @@ run out of time on large databases. This version has no database migration. See 
 - `phoenix_get_availability_report` gives the uptime of monitors checked from several regions.
   It used to answer "unavailable".
 
+### Security
+
+- Updated minimatch to 11.0.31 (GHSA-p9q2-3w37-w9wr). Only the web lint tool uses it; it is
+  not part of the app or the images.
+- Added a dated osv-scanner exception for GHSA-fjhj-hvgg-j937 on `otlptrace` 1.48.0. It is a
+  false match: the maintainers list the module as affected only below 1.3.0, and
+  `otlptracehttp` is on the fixed version, 1.48.0. The exception is valid through 2027-01-29,
+  and CI fails again from 2027-01-30.
+
 <a id="upgrade-notes-for-077"></a>
 
 ### Upgrade notes
