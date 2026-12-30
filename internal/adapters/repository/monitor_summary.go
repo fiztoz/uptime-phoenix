@@ -12,11 +12,17 @@ import (
 	"github.com/fiztoz/uptime-phoenix/internal/core/ports"
 )
 
-func monitorSummaryQuery(db *bun.DB, f ports.MonitorFilter) *bun.SelectQuery {
-	q := db.NewSelect().TableExpr("monitors AS m").Column("m.id", "m.name", "m.type", "m.group_id", "m.active").
-		ColumnExpr(`CASE WHEN EXISTS(SELECT 1 FROM monitor_probe_assignments a WHERE a.monitor_id=m.id AND a.active AND a.probe_id<>?)
-            THEN COALESCE((SELECT h.status FROM monitor_health_state h WHERE h.monitor_id=m.id), ?)
-            ELSE COALESCE((SELECT b.status FROM heartbeats b WHERE b.monitor_id=m.id ORDER BY b.time DESC,b.id DESC LIMIT 1), ?) END AS status`, domain.LocalProbeID, domain.StatusUnknown, domain.StatusUnknown)
+// ListMonitorSummaries applies all filters before the result limit; no limit
+// returns every match. A multi-probe monitor uses its policy projection. Only a
+// local monitor falls back to its newest local check.
+func ListMonitorSummaries(ctx context.Context, db *bun.DB, f ports.MonitorFilter, status *domain.Status) ([]ports.MonitorSummary, error) {
+	if f.RestrictToIDs && len(f.MonitorIDs) == 0 {
+		return []ports.MonitorSummary{}, nil
+	}
+	if status != nil {
+		f.Active = new(true)
+	}
+	q := db.NewSelect().TableExpr("monitors AS m").Column("m.id", "m.name", "m.type", "m.group_id", "m.active").Order("m.name ASC", "m.id ASC")
 	if f.RestrictToIDs {
 		q = q.Where("m.id IN (?)", bun.List(f.MonitorIDs))
 	}
@@ -35,35 +41,52 @@ func monitorSummaryQuery(db *bun.DB, f ports.MonitorFilter) *bun.SelectQuery {
 	if f.Active != nil {
 		q = q.Where("m.active = ?", *f.Active)
 	}
-	return q
-}
-
-func filteredMonitorSummaries(db *bun.DB, f ports.MonitorFilter, status *domain.Status) *bun.SelectQuery {
-	out := db.NewSelect().TableExpr("(?) AS summary", monitorSummaryQuery(db, f))
-	if status != nil {
-		out = out.Where("active AND status=?", *status)
-	}
-	return out
-}
-
-// ListMonitorSummaries applies all filters before the result limit. A
-// multi-probe monitor uses its policy projection. Only a local monitor
-// falls back to its newest local check.
-func ListMonitorSummaries(ctx context.Context, db *bun.DB, f ports.MonitorFilter, status *domain.Status) ([]ports.MonitorSummary, error) {
-	if f.RestrictToIDs && len(f.MonitorIDs) == 0 {
-		return []ports.MonitorSummary{}, nil
+	if status == nil && f.Limit > 0 {
+		q = q.Limit(int64(f.Limit))
 	}
 	var rows []ports.MonitorSummary
-	err := filteredMonitorSummaries(db, f, status).Order("name ASC", "id ASC").Limit(int64(f.Limit)).Scan(ctx, &rows)
-	return rows, err
+	if err := q.Scan(ctx, &rows); err != nil {
+		return nil, err
+	}
+	if err := fillSummaryStatus(ctx, db, rows); err != nil {
+		return nil, err
+	}
+	if status == nil {
+		return rows, nil
+	}
+	rows = slices.DeleteFunc(rows, func(m ports.MonitorSummary) bool { return m.Status != *status })
+	if f.Limit > 0 && len(rows) > f.Limit {
+		rows = rows[:f.Limit]
+	}
+	return rows, nil
 }
 
-// CountMonitorSummaries applies the same filters without the page limit.
-func CountMonitorSummaries(ctx context.Context, db *bun.DB, f ports.MonitorFilter, status *domain.Status) (int64, error) {
-	if f.RestrictToIDs && len(f.MonitorIDs) == 0 {
-		return 0, nil
+// fillSummaryStatus reads the current status of many monitors at once. Finding
+// the newest check inside the monitor query made MariaDB sort the whole history
+// of every monitor.
+func fillSummaryStatus(ctx context.Context, db *bun.DB, rows []ports.MonitorSummary) error {
+	ids := make([]int64, 0, len(rows))
+	for _, m := range rows {
+		ids = append(ids, m.ID)
 	}
-	return filteredMonitorSummaries(db, f, status).Count(ctx)
+	overall, err := (&RegionalCommitStore{db: db}).OverallStatuses(ctx, ids)
+	if err != nil {
+		return err
+	}
+	local := slices.DeleteFunc(ids, func(id int64) bool { _, ok := overall[id]; return ok })
+	latest, err := LatestHeartbeatsForMonitors(ctx, db, local)
+	if err != nil {
+		return fmt.Errorf("list newest checks: %w", err)
+	}
+	for i := range rows {
+		rows[i].Status = domain.StatusUnknown
+		if status, ok := overall[rows[i].ID]; ok {
+			rows[i].Status = status
+		} else if beat := latest[rows[i].ID]; beat != nil {
+			rows[i].Status = beat.Status
+		}
+	}
+	return nil
 }
 
 // CountHeartbeats supplies the same counts as the service's raw fallback,

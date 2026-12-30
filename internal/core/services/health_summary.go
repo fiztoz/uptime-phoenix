@@ -52,28 +52,26 @@ func (s *HealthSummaryService) Summarize(ctx context.Context, userID int64, now 
 		}
 	}
 	out := &HealthSummary{AsOf: now.UTC()}
-	out.Total, err = s.summaries.CountSummaries(ctx, filter, nil)
+	rows, err := s.summaries.ListSummaries(ctx, filter, nil)
 	if err != nil {
-		return nil, fmt.Errorf("counting visible monitors: %w", err)
+		return nil, fmt.Errorf("reading visible monitors: %w", err)
 	}
-	paused := false
-	pausedFilter := filter
-	pausedFilter.Active = &paused
-	out.Paused, err = s.summaries.CountSummaries(ctx, pausedFilter, nil)
-	if err != nil {
-		return nil, fmt.Errorf("counting paused monitors: %w", err)
-	}
-	for status, field := range map[domain.Status]*int64{
-		domain.StatusUp: &out.Up, domain.StatusDown: &out.Down, domain.StatusPending: &out.Pending,
-		domain.StatusMaintenance: &out.Maintenance, domain.StatusUnknown: &out.Unknown,
-	} {
-		*field, err = s.summaries.CountSummaries(ctx, filter, &status)
-		if err != nil {
-			return nil, fmt.Errorf("counting monitor status: %w", err)
+	out.Total = int64(len(rows))
+	for _, m := range rows {
+		field := &out.Unknown
+		switch {
+		case !m.Active:
+			field = &out.Paused
+		case m.Status == domain.StatusUp:
+			field = &out.Up
+		case m.Status == domain.StatusDown:
+			field = &out.Down
+		case m.Status == domain.StatusPending:
+			field = &out.Pending
+		case m.Status == domain.StatusMaintenance:
+			field = &out.Maintenance
 		}
-	}
-	if out.Up+out.Down+out.Pending+out.Maintenance+out.Unknown+out.Paused != out.Total {
-		return nil, fmt.Errorf("health summary counts do not cover the visible fleet")
+		*field++
 	}
 	return out, nil
 }

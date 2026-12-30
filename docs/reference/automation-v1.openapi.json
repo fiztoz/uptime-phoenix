@@ -102,7 +102,7 @@
     "/api/automation/v1/monitors/{id}/availability": {
       "get": {
         "operationId": "availabilityReport",
-        "summary": "Read existing sample uptime for one visible local monitor",
+        "summary": "Read 24-hour and 30-day uptime for one visible monitor",
         "security": [{"session": []}, {"readKey": []}],
         "parameters": [{"in": "path", "name": "id", "required": true, "schema": {"type": "integer", "format": "int64", "minimum": 1}}],
         "responses": {

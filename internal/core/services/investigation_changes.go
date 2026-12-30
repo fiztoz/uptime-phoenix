@@ -31,44 +31,80 @@ func (s *InvestigationService) statusChanges(ctx context.Context, id int64, from
 	return rows, false, true, nil
 }
 
-// downPeriods returns when the investigated monitor was down in its window,
-// and whether a part of the window was not examined.
-func (s *InvestigationService) downPeriods(ctx context.Context, evidence *Investigation) ([]span, bool, error) {
-	if evidence.Scope != "local" || len(evidence.Observations) == 0 {
+// leadingChecks is how far back the newest check before a window is looked for
+// first. Without a bound the database looks into every month of history.
+const leadingChecks = 48 * time.Hour
+
+// statusBefore returns the check that tells a local monitor's status at the
+// start of a window, or nil when it had none.
+func (s *InvestigationService) statusBefore(ctx context.Context, id int64, from time.Time) (*domain.Heartbeat, error) {
+	last := from.Add(-time.Nanosecond)
+	rows, err := s.heartbeats.ListRecentByMonitor(ctx, id, from.Add(-leadingChecks), last, 1)
+	if err == nil && len(rows) == 0 {
+		rows, _, _, err = s.statusChanges(ctx, id, firstHeartbeat, from)
+	}
+	if err != nil {
+		return nil, fmt.Errorf("reading the status before the window: %w", err)
+	}
+	if len(rows) == 0 {
+		return nil, nil
+	}
+	return rows[0], nil
+}
+
+// downPeriods returns when a monitor was down in [from, to), and whether a part
+// of the window was not examined. The caller has checked that it is visible.
+func (s *InvestigationService) downPeriods(ctx context.Context, id int64, from, to time.Time) ([]span, bool, error) {
+	_, set, err := s.health.loadMonitorAssignments(ctx, id)
+	if err != nil {
+		return nil, false, err
+	}
+	intervals, overall, err := s.health.recentPolicyIntervals(ctx, id, set, from, to, investigationLimit+1)
+	if err != nil {
+		return nil, false, fmt.Errorf("reading policy observations: %w", err)
+	}
+	if overall {
+		evidence := &Investigation{}
+		evidence.addIntervals(intervals)
 		return downSpans(evidence.Observations), evidence.Truncated, nil
 	}
-	from := evidence.Window.From
-	changes, more, ok, err := s.statusChanges(ctx, evidence.MonitorID, from, evidence.Window.To)
+	changes, more, ok, err := s.statusChanges(ctx, id, from, to)
 	if err != nil {
 		return nil, false, err
 	}
 	if !ok {
-		return downSpans(evidence.Observations), evidence.Truncated, nil
+		return nil, false, domain.ErrInternal
+	}
+	if !more {
+		before, err := s.statusBefore(ctx, id, from)
+		if err != nil {
+			return nil, false, err
+		}
+		if before != nil {
+			changes = append(changes, &domain.Heartbeat{Status: before.Status, Time: from})
+		}
+	}
+	if len(changes) == 0 {
+		return nil, more, nil
 	}
 	// A status holds until the next change, but not past the newest check: a
 	// monitor that was paused while it was down has no later evidence.
-	end := evidence.Observations[0].Time.Add(time.Second)
-	var out []span
-	hold := func(status domain.Status, start time.Time) {
-		if status == domain.StatusDown && end.After(start) {
-			out = append(out, span{from: start, to: end})
+	end := changes[0].Time
+	if changes[0].Status == domain.StatusDown {
+		newest, err := s.heartbeats.ListRecentByMonitor(ctx, id, from, to.Add(-time.Nanosecond), 1)
+		if err != nil {
+			return nil, false, fmt.Errorf("reading the newest check: %w", err)
 		}
-		end = start
+		if len(newest) > 0 {
+			end = newest[0].Time.Add(time.Second)
+		}
 	}
+	var out []span
 	for _, change := range changes {
-		hold(change.Status, change.Time.UTC())
+		if change.Status == domain.StatusDown && end.After(change.Time) {
+			out = append(out, span{from: change.Time.UTC(), to: end.UTC()})
+		}
+		end = change.Time
 	}
-	if more {
-		return out, true, nil
-	}
-	// The status at the start of the window comes from the change before it.
-	before, err := s.heartbeats.(ports.HeartbeatImportantReader).
-		ListRecentImportantByMonitor(ctx, evidence.MonitorID, firstHeartbeat, from.Add(-time.Nanosecond), 1)
-	if err != nil {
-		return nil, false, fmt.Errorf("reading the status before the window: %w", err)
-	}
-	if len(before) > 0 {
-		hold(before[0].Status, from)
-	}
-	return out, false, nil
+	return out, more, nil
 }

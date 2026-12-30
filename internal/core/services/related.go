@@ -2,6 +2,8 @@ package services
 
 import (
 	"context"
+	"slices"
+	"sync"
 	"time"
 
 	"github.com/fiztoz/uptime-phoenix/internal/core/domain"
@@ -9,6 +11,9 @@ import (
 
 const relatedLimit = 20
 const relatedOverlap = 5 * time.Minute
+
+// relatedReaders is how many monitors one call reads at the same time.
+const relatedReaders = 4
 
 // RelatedFailure is an overlap between visible monitors. It is not a cause.
 type RelatedFailure struct {
@@ -40,13 +45,18 @@ func (s *InvestigationService) Related(ctx context.Context, access *AccessServic
 	if err != nil {
 		return nil, err
 	}
-	target, err := s.Investigate(ctx, userID, id, from, to, now)
-	if err != nil {
+	now = now.UTC()
+	start, end, err := investigationWindow(from, to, now)
+	if err != nil || id < 1 {
+		return nil, domain.ErrValidation
+	}
+	ctx = WithLiveAccess(ctx)
+	if err := s.health.denyIfHidden(ctx, userID, id); err != nil {
 		return nil, err
 	}
-	out := &RelatedFailures{MonitorID: id, AsOf: target.AsOf, Relation: "time_overlap", Failures: []RelatedFailure{}, Truncated: more}
-	out.Window = target.Window
-	targetDown, partial, err := s.downPeriods(ctx, target)
+	out := &RelatedFailures{MonitorID: id, AsOf: now, Relation: "time_overlap", Failures: []RelatedFailure{}, Truncated: more}
+	out.Window.From, out.Window.To = start, end
+	targetDown, partial, err := s.downPeriods(ctx, id, start, end)
 	if err != nil {
 		return nil, err
 	}
@@ -56,25 +66,40 @@ func (s *InvestigationService) Related(ctx context.Context, access *AccessServic
 		return out, nil
 	}
 	out.Truncated = out.Truncated || partial
-	for _, other := range ids {
-		if other == id || len(out.Failures) == relatedLimit {
-			if other != id && len(out.Failures) == relatedLimit {
-				out.Truncated = true
+
+	others := slices.DeleteFunc(ids, func(other int64) bool { return other == id })
+	found := make([]RelatedFailure, len(others))
+	partials := make([]bool, len(others))
+	readCtx, cancel := context.WithCancelCause(ctx)
+	defer cancel(nil)
+	var reads sync.WaitGroup
+	for worker := range relatedReaders {
+		reads.Go(func() {
+			for i := worker; i < len(others) && readCtx.Err() == nil; i += relatedReaders {
+				down, partial, err := s.downPeriods(readCtx, others[i], start, end)
+				if err != nil {
+					cancel(err)
+					return
+				}
+				partials[i] = partial
+				found[i] = RelatedFailure{MonitorID: others[i], OverlapSeconds: overlapSeconds(targetDown, down)}
 			}
+		})
+	}
+	reads.Wait()
+	if err := context.Cause(readCtx); err != nil {
+		return nil, err
+	}
+	for i, failure := range found {
+		out.Truncated = out.Truncated || partials[i]
+		if failure.OverlapSeconds == 0 {
 			continue
 		}
-		item, err := s.Investigate(ctx, userID, other, from, to, now)
-		if err != nil {
-			return nil, err
+		if len(out.Failures) == relatedLimit {
+			out.Truncated = true
+			break
 		}
-		down, partial, err := s.downPeriods(ctx, item)
-		if err != nil {
-			return nil, err
-		}
-		out.Truncated = out.Truncated || partial
-		if seconds := overlapSeconds(targetDown, down); seconds > 0 {
-			out.Failures = append(out.Failures, RelatedFailure{MonitorID: other, OverlapSeconds: seconds})
-		}
+		out.Failures = append(out.Failures, failure)
 	}
 	return out, nil
 }

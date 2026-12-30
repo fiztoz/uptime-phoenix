@@ -160,7 +160,7 @@ func MonitorTimeline(svc *services.InvestigationService) echo.HandlerFunc {
 	}
 }
 
-// Availability serves existing sample uptime for one visible local monitor.
+// Availability serves the uptime of one visible monitor.
 func Availability(svc *services.InvestigationService) echo.HandlerFunc {
 	return func(c echo.Context) error {
 		c.Response().Header().Set("Cache-Control", "no-store")
