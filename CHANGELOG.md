@@ -11,6 +11,18 @@ at the bottom.
 
 ## [Unreleased]
 
+## [0.7.8] — 2026-12-30
+
+This version only fixes the layout of the Settings page. It has no database migration and
+nothing to change in the settings. You can go back to 0.7.7 on the same database, and remote
+probes keep working on 0.7.3. From an older version, follow the
+[upgrade notes for 0.7.7](#upgrade-notes-for-077) as well.
+
+### Fixed
+
+- The section links at the top of **Settings** scrolled the menu away and left the lower half
+  of the page blank when the page listed an API key or an app that was never used.
+
 ## [0.7.7] — 2026-12-30
 
 An administrator can now choose what a connected app may do, and three MCP tools no longer
