@@ -379,7 +379,7 @@
 				</div>
 			{/if}
 
-			<main class="flex-1 {isExtensionRoute ? 'overflow-hidden' : 'overflow-auto'}">
+			<main class="relative flex-1 {isExtensionRoute ? 'overflow-hidden' : 'overflow-auto'}">
 				<div
 					class={isExtensionRoute
 						? 'flex h-full min-h-0 flex-col'
