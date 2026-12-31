@@ -33,6 +33,7 @@
   let bulkAcking = $state(false);
   let expandedAlertIds = $state<Record<number, boolean>>({});
   let lastMonitorSignature = "";
+  let refreshTimer: ReturnType<typeof setTimeout> | undefined;
 
   // Live refresh when monitor statuses transition in the WebSocket store.
   $effect(() => {
@@ -45,11 +46,14 @@
     }
     if (signature === lastMonitorSignature) return;
     lastMonitorSignature = signature;
-    const timer = setTimeout(() => {
-      if (!busy) void load();
+    // Every live update runs this effect again, so a cleanup here would cancel
+    // the refresh before it starts.
+    refreshTimer ??= setTimeout(() => {
+      refreshTimer = undefined;
+      if (!busy) void load(true);
     }, 800);
-    return () => clearTimeout(timer);
   });
+  $effect(() => () => clearTimeout(refreshTimer));
 
   function toggleExpanded(id: number) {
     expandedAlertIds = { ...expandedAlertIds, [id]: !expandedAlertIds[id] };
@@ -141,20 +145,27 @@
     }
   }
 
-  async function load() {
-    loading = true;
-    loadError = null;
+  /** A quiet load keeps the list on screen, also when it fails. */
+  async function load(quiet = false) {
+    const filter = statusFilter;
+    if (!quiet) {
+      loading = true;
+      loadError = null;
+    }
     try {
-      const loaded = await alertsApi.list(listParams(statusFilter));
+      const loaded = await alertsApi.list(listParams(filter));
+      if (quiet && filter !== statusFilter) return;
       const firingIds = new Set(
         loaded
           .filter((alert) => alert.status === "firing")
           .map((alert) => alert.id),
       );
       alerts = loaded;
+      loadError = null;
       // Drop selections that are no longer firing or no longer in the list.
       selectedIds = selectedIds.filter((id) => firingIds.has(id));
     } catch (e: unknown) {
+      if (quiet) return;
       const message =
         e instanceof Error ? e.message : m.alerts_page_load_failed();
       const msg =
@@ -167,7 +178,7 @@
       loadError = msg;
       toast.error(msg);
     } finally {
-      loading = false;
+      if (!quiet) loading = false;
     }
   }
 
@@ -400,7 +411,7 @@
     {#snippet retryAction()}
       <button
         type="button"
-        onclick={load}
+        onclick={() => void load()}
         class="inline-flex items-center rounded-lg border border-border px-4 py-2 text-sm font-medium transition-colors hover:bg-accent focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
       >
         {m.monitor_group_form_retry()}

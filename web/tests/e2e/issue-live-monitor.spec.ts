@@ -544,6 +544,108 @@ test("metrics and one local chart render while history and conditions are pendin
   }
 });
 
+test("filters, chart ranges and time zones keep the scroll position", async ({
+  page,
+}) => {
+  await loginViaUI(page);
+  const token = await authToken(page);
+  const name = uniqueName("scroll-place");
+  const monitor = await createHttpMonitorViaApi(page, token, name);
+  await page.setViewportSize({ width: 390, height: 500 });
+  const main = page.locator("#main-content");
+  const top = () => main.evaluate((e) => e.scrollTop);
+
+  await page.goto(`${BASE_URL}/dashboard`);
+  const search = page.getByLabel("Search monitors by name or URL");
+  await expect(search).toBeVisible();
+  await main.evaluate((e) => (e.scrollTop = e.scrollHeight));
+  await expect.poll(top).toBeGreaterThan(0);
+  // A real key press brings the field back into view, which hides a jump.
+  await search.evaluate((e: HTMLInputElement) => {
+    e.value = "scroll";
+    e.dispatchEvent(new Event("input", { bubbles: true }));
+  });
+  await expect(page).toHaveURL(/[?&]q=scroll(&|$)/);
+  await page.waitForTimeout(300);
+  expect(await top(), "dashboard filter").toBeGreaterThan(0);
+
+  await page.goto(`${BASE_URL}/monitors/${monitor.id}`);
+  const zone = page.getByLabel("Display timezone");
+  await zone.scrollIntoViewIfNeeded();
+  await expect.poll(top).toBeGreaterThan(0);
+  await zone.selectOption("utc");
+  await expect(page).toHaveURL(/[?&]tz=utc(&|$)/);
+  await page.waitForTimeout(300);
+  expect(await top(), "chart time zone").toBeGreaterThan(0);
+
+  // Another page still opens at its top.
+  await page.getByRole("button", { name: "Toggle menu" }).click();
+  await page
+    .locator("aside")
+    .getByRole("link", { name: "Monitors", exact: true })
+    .click();
+  await expect(page).toHaveURL(/\/monitors$/);
+  await expect.poll(top).toBe(0);
+});
+
+test("the alerts page loads a new alert by itself", async ({ page }) => {
+  await loginViaUI(page);
+  const token = await authToken(page);
+  const name = uniqueName("live-alert");
+  const monitor = await createHttpMonitorViaApi(page, token, name);
+  const live = mockLiveSocket(page, () => [liveMonitorRow(monitor, "up")]);
+  let firing = false;
+  let calls = 0;
+  await page.route(/\/api\/alerts\?/, (route) => {
+    calls += 1;
+    const at = new Date().toISOString();
+    return route.fulfill({
+      json: firing
+        ? [
+            {
+              id: 1,
+              monitor_id: monitor.id,
+              status: "firing",
+              message: "connection refused",
+              fired_at: at,
+              created_at: at,
+              updated_at: at,
+            },
+          ]
+        : [],
+    });
+  });
+  await page.goto(`${BASE_URL}/alerts`);
+  await expect(page.getByText("No alerts", { exact: true })).toBeVisible();
+  // Let the reload after the first snapshot pass, so it can't hide the fault.
+  await page.waitForTimeout(1500);
+  const before = calls;
+
+  // The hub sends both events for one change. The second one, and later
+  // checks, once cancelled the reload that the first had planned.
+  firing = true;
+  live.send("heartbeat", {
+    monitor_id: monitor.id,
+    status: "down",
+    time: new Date().toISOString(),
+    ping: 0,
+    msg: "connection refused",
+  });
+  live.send("status.change", { monitor_id: monitor.id, status: "down" });
+  for (let i = 1; i <= 4; i++) {
+    await page.waitForTimeout(400);
+    live.send("heartbeat", {
+      monitor_id: monitor.id,
+      status: "down",
+      time: new Date(Date.now() + i).toISOString(),
+      ping: 0,
+      msg: "connection refused",
+    });
+  }
+  await expect(page.getByTestId("alert-row")).toContainText(name);
+  expect(calls).toBe(before + 1);
+});
+
 test("a late chart response cannot replace a new range or monitor (#266)", async ({
   page,
 }) => {

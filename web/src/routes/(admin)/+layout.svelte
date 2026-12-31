@@ -42,7 +42,9 @@
 	let authChecked = $state(false);
 	let mainEl = $state<HTMLElement | null>(null);
 
-	afterNavigate(({ to }) => {
+	afterNavigate(({ from, to }) => {
+		// Filters, chart ranges and regions only change the query: keep the place.
+		if (from?.url.pathname === to?.url.pathname) return;
 		if (!to?.url.hash && mainEl) {
 			mainEl.scrollTop = 0;
 		}
