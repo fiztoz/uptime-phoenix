@@ -3,6 +3,8 @@ package services
 import (
 	"context"
 	"errors"
+	"math"
+	"slices"
 	"testing"
 	"time"
 
@@ -375,4 +377,51 @@ func TestMonitorRegionalOverallHistoryLocalOnlySkipsReconstruction(t *testing.T)
 			t.Fatalf("want ErrNotFound, got %v", err)
 		}
 	})
+}
+
+// The limit only selects how many of the newest status changes are explained.
+// No value of it may size memory or stop the answer.
+func TestOverallStatusHistoryLimit(t *testing.T) {
+	const probe = "11111111-1111-4111-8111-111111111111"
+	to := time.Date(2026, 9, 27, 12, 0, 0, 0, time.UTC)
+	from := to.Add(-10 * time.Minute)
+	sample := func(id int64, minute int, status domain.Status) domain.RegionalObservation {
+		return domain.RegionalObservation{ID: id, MonitorID: 7, ProbeID: probe, AssignmentGeneration: 1, Status: status, ObservedAt: from.Add(time.Duration(minute) * time.Minute)}
+	}
+	assignments := healthAssignmentRepo{
+		sets: map[int64]*domain.MonitorProbeAssignments{7: {MonitorID: 7, Revision: 1, HealthPolicy: domain.HealthPolicyAnyDown,
+			Assignments: []domain.ProbeAssignment{{ProbeID: probe, Generation: 1}}}},
+		history: map[int64][]domain.AssignmentInterval{7: {{ProbeID: probe, Generation: 1, Revision: 1, Policy: domain.HealthPolicyAnyDown, From: from.Add(-time.Hour)}}},
+	}
+	health := NewMonitorHealthService(
+		healthMonitorRepo{monitors: map[int64]*domain.Monitor{7: {ID: 7, Active: true, Interval: 300, Timeout: 5}}},
+		assignments,
+		&healthRegionalRepo{observations: map[int64][]domain.RegionalObservation{7: {
+			sample(1, 0, domain.StatusUp), sample(2, 3, domain.StatusDown), sample(3, 6, domain.StatusUp),
+		}}},
+		healthAccess{allow: map[int64]bool{7: true}})
+	svc := NewMonitorRegionalService(health, &regionalLabelRepo{})
+
+	all := []domain.Status{domain.StatusUp, domain.StatusDown, domain.StatusUp}
+	for _, tc := range []struct {
+		limit int
+		want  []domain.Status
+	}{
+		{math.MinInt, nil}, {-1, nil}, {0, nil}, {1, all[2:]}, {2, all[1:]}, {3, all}, {math.MaxInt, all},
+	} {
+		got, err := svc.OverallStatusHistory(context.Background(), 1, 7, from, to, tc.limit)
+		if err != nil {
+			t.Fatalf("limit %d: %v", tc.limit, err)
+		}
+		var statuses []domain.Status
+		for _, row := range got.Rows {
+			statuses = append(statuses, row.Status)
+		}
+		if !slices.Equal(statuses, tc.want) {
+			t.Errorf("limit %d: rows %v, want %v", tc.limit, statuses, tc.want)
+		}
+		if got.Rows == nil || len(got.Intervals) != len(all) {
+			t.Errorf("limit %d: rows nil = %v, %d intervals, want an empty list and %d", tc.limit, got.Rows == nil, len(got.Intervals), len(all))
+		}
+	}
 }
