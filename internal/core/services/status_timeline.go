@@ -117,7 +117,7 @@ func cutIntervals(intervals []domain.MonitorHealthInterval, window ports.TimeWin
 // OverallStatusHistory is OverallHistory for callers that need only the status:
 // Intervals say what the status was and when. Rows are the newest limit status
 // changes, oldest first, each with its reason and failing regions. A limit of
-// zero leaves them out.
+// zero or less leaves them out.
 func (s *MonitorRegionalService) OverallStatusHistory(ctx context.Context, userID, monitorID int64, from, to time.Time, limit int) (*OverallHistoryResult, error) {
 	from, to, localOnly, err := s.overallWindow(ctx, userID, monitorID, from, to)
 	if err != nil {
@@ -133,7 +133,7 @@ func (s *MonitorRegionalService) OverallStatusHistory(ctx context.Context, userI
 	if err != nil {
 		return nil, err
 	}
-	changes := make([]domain.MonitorHealthInterval, 0, min(limit, len(history.Intervals)))
+	var changes []domain.MonitorHealthInterval
 	for i := len(history.Intervals) - 1; i >= 0 && len(changes) < limit; i-- {
 		if i == 0 || history.Intervals[i].Status != history.Intervals[i-1].Status {
 			changes = append(changes, history.Intervals[i])
