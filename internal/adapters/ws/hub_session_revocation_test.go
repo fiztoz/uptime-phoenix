@@ -1,14 +1,11 @@
 package ws
 
 import (
-	"context"
 	"io"
 	"log/slog"
 	"strings"
 	"testing"
 	"time"
-
-	"github.com/coder/websocket"
 
 	"github.com/fiztoz/uptime-phoenix/internal/adapters/auth"
 	"github.com/fiztoz/uptime-phoenix/internal/adapters/eventbus"
@@ -18,7 +15,7 @@ import (
 )
 
 func TestHandleWebSocket_RevokedSessionClosesUnauthorized(t *testing.T) {
-	for _, state := range []string{"deactivated", "deleted"} {
+	for _, state := range []string{"deactivated", "deleted", "password changed"} {
 		t.Run(state, func(t *testing.T) {
 			users := memory.NewUserRepo()
 			user := &domain.User{Username: "session-owner", Active: true}
@@ -31,11 +28,15 @@ func TestHandleWebSocket_RevokedSessionClosesUnauthorized(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if state == "deactivated" {
+			switch state {
+			case "deactivated":
 				user.Active = false
 				err = users.Update(t.Context(), user)
-			} else {
+			case "deleted":
 				err = users.Delete(t.Context(), user.ID)
+			case "password changed":
+				password := "another password"
+				_, err = svc.UpdateUser(t.Context(), user.ID, nil, nil, nil, nil, &password, services.CapabilityUpdate{})
 			}
 			if err != nil {
 				t.Fatal(err)
@@ -44,9 +45,8 @@ func TestHandleWebSocket_RevokedSessionClosesUnauthorized(t *testing.T) {
 			t.Cleanup(server.Close)
 			conn, cancel := dialWS(t, server)
 			defer cancel()
-			_, _, err = conn.Read(context.Background())
-			if websocket.CloseStatus(err) != StatusUnauthorized {
-				t.Fatalf("revoked session close status=%d, want unauthorized", websocket.CloseStatus(err))
+			if got := readWSUntilClose(t, conn, 2*time.Second); got != StatusUnauthorized {
+				t.Fatalf("revoked session close status=%d, want unauthorized", got)
 			}
 		})
 	}

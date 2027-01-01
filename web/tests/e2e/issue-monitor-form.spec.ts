@@ -334,3 +334,73 @@ test("gRPC monitors roundtrip the checker's canonical config keys (issue #59)", 
     timeout: 7,
   });
 });
+
+test("editing from the Monitors list keeps every setting the form does not change", async ({
+  page,
+}) => {
+  await loginViaUI(page);
+  const token = await authToken(page);
+  const headers = { Authorization: `Bearer ${token}` };
+  const settings = {
+    description: "kept by the edit",
+    interval: 45,
+    timeout: 9,
+    retry_interval: 7,
+    max_retries: 4,
+    resend_interval: 3,
+    upside_down: true,
+    tls_ignore: true,
+    cert_expiry_notify: true,
+    accepted_statuscodes: ["200-299", "418"],
+  };
+  const response = await page.request.post(`${API_BASE}/api/monitors`, {
+    headers,
+    data: {
+      name: uniqueName("List edit"),
+      type: "http",
+      config: { url: `${BASE_URL}/api/health/live`, method: "GET" },
+      ...settings,
+    },
+  });
+  expect(response.ok(), await response.text()).toBe(true);
+  const monitor = (await response.json()) as MonitorView;
+
+  await page.goto(`${BASE_URL}/monitors`);
+  const row = page.locator("table tr").filter({ hasText: monitor.name });
+  await row.getByRole("button", { name: "Edit", exact: true }).click();
+  const dialog = page.getByRole("dialog", { name: "Edit Monitor" });
+  await expect(dialog).toBeVisible();
+  const renamed = `${monitor.name} renamed`;
+  await dialog.locator("#monitor-name").fill(renamed);
+  await dialog.getByRole("button", { name: "Save Changes" }).click();
+  await expect(dialog).not.toBeVisible({ timeout: 15_000 });
+
+  const after = await page.request.get(
+    `${API_BASE}/api/monitors/${monitor.id}`,
+    { headers },
+  );
+  expect(await after.json()).toMatchObject({ name: renamed, ...settings });
+});
+
+test("the edit form stays closed when the monitor cannot be loaded", async ({
+  page,
+}) => {
+  await loginViaUI(page);
+  const token = await authToken(page);
+  const monitor = await createHttpMonitorViaApi(
+    page,
+    token,
+    uniqueName("Unloaded edit"),
+  );
+  await page.goto(`${BASE_URL}/monitors`);
+  const row = page.locator("table tr").filter({ hasText: monitor.name });
+  await expect(row).toBeVisible();
+  await page.route(`**/api/monitors/${monitor.id}`, (route) =>
+    route.fulfill({ status: 503, json: { error: "monitor is unavailable" } }),
+  );
+  await row.getByRole("button", { name: "Edit", exact: true }).click();
+  await expect(page.getByText("monitor is unavailable")).toBeVisible();
+  await expect(
+    page.getByRole("dialog", { name: "Edit Monitor" }),
+  ).not.toBeVisible();
+});

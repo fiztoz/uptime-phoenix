@@ -80,6 +80,62 @@ func TestSessionPrincipalRevocation(t *testing.T) {
 	}
 }
 
+func TestSessionEndsWhenPasswordChanges(t *testing.T) {
+	users := memory.NewUserRepo()
+	jwt := auth.NewJWTAuthenticator(strings.Repeat("fixture", 8), 1, users)
+	svc := services.NewAuthService(users, nil, jwt, nil)
+	first, second := "first password", "second password"
+	admin, err := svc.Register(t.Context(), "admin", first)
+	if err != nil {
+		t.Fatal(err)
+	}
+	member, err := svc.CreateUser(t.Context(), "member", first, true, false, "UTC", services.UserCapabilities{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	login := func(username, password string) string {
+		t.Helper()
+		token, err := svc.Login(t.Context(), username, password)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return token
+	}
+	e := echo.New()
+	e.GET("/protected", func(c echo.Context) error { return c.NoContent(http.StatusNoContent) }, middleware.AuthMiddleware(svc))
+	status := func(token string) int {
+		req := httptest.NewRequest(http.MethodGet, "/protected", nil)
+		req.Header.Set("Authorization", "Bearer "+token)
+		rec := httptest.NewRecorder()
+		e.ServeHTTP(rec, req)
+		return rec.Code
+	}
+
+	adminSession, memberSession := login("admin", first), login("member", first)
+	timezone := "Asia/Bangkok"
+	if _, err := svc.UpdateUser(t.Context(), member.ID, nil, nil, nil, &timezone, nil, services.CapabilityUpdate{}); err != nil {
+		t.Fatal(err)
+	}
+	if got := status(memberSession); got != http.StatusNoContent {
+		t.Fatalf("session after an unrelated account change = %d, want 204", got)
+	}
+	if _, err := svc.UpdateUser(t.Context(), member.ID, nil, nil, nil, nil, &second, services.CapabilityUpdate{}); err != nil {
+		t.Fatal(err)
+	}
+	if got := status(memberSession); got != http.StatusUnauthorized {
+		t.Fatalf("session from before the password change = %d, want 401", got)
+	}
+	if _, _, err := svc.VerifySession(t.Context(), memberSession); err == nil {
+		t.Fatal("a long-lived transport still accepts the earlier session")
+	}
+	if got := status(login("member", second)); got != http.StatusNoContent {
+		t.Fatalf("session under the new password = %d, want 204", got)
+	}
+	if got := status(adminSession); got != http.StatusNoContent {
+		t.Fatalf("session of user %d = %d, want 204", admin.ID, got)
+	}
+}
+
 func TestAPIKeyPrincipalRevocation(t *testing.T) {
 	for _, tc := range []struct {
 		name       string
