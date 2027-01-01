@@ -84,7 +84,8 @@ func runChartStatement(ctx context.Context, db *bun.DB, statement string, out io
 
 func chartStrings(t *testing.T, db *bun.DB, query string, args ...any) []string {
 	t.Helper()
-	rows, err := db.DB.QueryContext(t.Context(), query, args...)
+	// A cleanup asks too, and the context of the test has ended by then.
+	rows, err := db.DB.QueryContext(context.WithoutCancel(t.Context()), query, args...)
 	if err != nil {
 		t.Fatal(err)
 	}
