@@ -572,8 +572,8 @@ latency. Overall charts use the first and last covered instants of stored
 policy intervals, with the upper interval bound exclusive. The history
 projector can lag recent checks. Both fields are null for an empty window.
 The selected window stays fixed even when collection started later,
-history was cleared, or retention has removed older rows. Raw local
-heartbeat retention uses `HEARTBEAT_RETENTION_DAYS` (180 days by default).
+history was cleared, or retention has removed older rows. Retention of
+local and remote checks uses `HEARTBEAT_RETENTION_DAYS` (180 days by default).
 The recorded extent alone cannot distinguish those causes or prove
 continuous coverage between two samples.
 

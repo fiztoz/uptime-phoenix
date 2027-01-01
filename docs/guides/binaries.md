@@ -86,7 +86,7 @@ Core settings (from `internal/bootstrap/config.go`):
 | `WORKER_ID` | _(empty)_ | Unique id per worker pod when sharding |
 | `SHARD_BATCH_SIZE` | `200` | Monitors per worker (sharded) |
 | `SHARD_LEASE_TTL` | `300` | Lease TTL seconds |
-| `HEARTBEAT_RETENTION_DAYS` | `180` | Retention for raw heartbeats |
+| `HEARTBEAT_RETENTION_DAYS` | `180` | Retention for single checks, including those of remote probes |
 
 OIDC-related vars (`OIDC_ISSUER`, `OIDC_CLIENT_ID`, …) are documented in the architecture /
 OIDC contracts; leave unset unless enabling SSO.
