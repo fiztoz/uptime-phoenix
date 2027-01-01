@@ -1,9 +1,8 @@
 // Runs after "vite build". A broken build can end with exit code 0: when an
 // inlang plugin could not be downloaded, Paraglide compiles no messages and
 // every page that shows a text fails in the browser.
-import { existsSync, readFileSync } from "node:fs";
+import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { resolve } from "node:path";
-import { pathToFileURL } from "node:url";
 
 const problems = [];
 
@@ -23,26 +22,28 @@ function readJSON(path) {
   return JSON.parse(readFileSync(path, "utf8"));
 }
 
-const compiled = resolve("src/lib/paraglide/messages.js");
-let messages = {};
-if (existsSync(compiled)) {
-  messages = await import(pathToFileURL(compiled).href);
-}
-for (const locale of readJSON("project.inlang/settings.json").languageTags) {
-  const texts = Object.entries(readJSON(`messages/${locale}.json`));
-  const wrong = [];
-  for (const [key, text] of texts) {
-    const message = messages[key];
-    if (typeof message !== "function") {
-      wrong.push(key);
-    } else if (!text.includes("{") && message({}, { locale }) !== text) {
-      wrong.push(key); // A text with a placeholder depends on its value.
-    }
+// Look for the texts in the scripts themselves, because Paraglide compiles them
+// without writing files. Most of them must be there. Some never are: the build
+// leaves out a text that no page shows.
+let code = "";
+if (existsSync("dist/_app")) {
+  for (const file of readdirSync("dist/_app", { recursive: true })) {
+    if (file.endsWith(".js"))
+      code += readFileSync(resolve("dist/_app", file), "utf8");
   }
-  if (texts.length === 0 || wrong.length > 0) {
-    const some = wrong.slice(0, 3).join(", ");
+}
+code = code.replace(/\\u([0-9a-f]{4})/gi, (_, hex) =>
+  String.fromCharCode(parseInt(hex, 16)),
+);
+for (const locale of readJSON("project.inlang/settings.json").languageTags) {
+  // A placeholder, a quote or an escaped character looks different in a script.
+  const texts = Object.values(readJSON(`messages/${locale}.json`)).filter(
+    (text) => !/[{}`$"'\\\n]/.test(text),
+  );
+  const found = texts.filter((text) => code.includes(text)).length;
+  if (found <= texts.length / 2) {
     problems.push(
-      `${wrong.length} of ${texts.length} messages were not compiled for "${locale}" (${some})`,
+      `only ${found} of ${texts.length} texts for "${locale}" are in the scripts`,
     );
   }
 }

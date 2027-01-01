@@ -10,7 +10,6 @@ import unittest
 
 ROOT = Path(__file__).resolve().parents[2]
 INDEX = '<script type="module">import("/_app/immutable/entry/start.js");</script>'
-MESSAGE = 'export const %s = (inputs, { locale }) => ({ en: "%s", th: "%s" })[locale];\n'
 
 
 class WebBuild(unittest.TestCase):
@@ -20,19 +19,20 @@ class WebBuild(unittest.TestCase):
         self.web = Path(folder.name) / "web"
         self.write("package.json", '{"type": "module"}')
         self.write("project.inlang/settings.json", '{"languageTags": ["en", "th"]}')
-        self.write("messages/en.json", '{"greeting": "Hello", "count": "{n} checks"}')
-        self.write("messages/th.json", '{"greeting": "สวัสดี", "count": "{n} ครั้ง"}')
+        self.write("messages/en.json", '{"hello": "Hello", "bye": "Goodbye", "old": "Unused", "count": "{n} checks"}')
+        self.write("messages/th.json", '{"hello": "สวัสดี", "bye": "ลาก่อน", "old": "ไม่ใช้", "count": "{n} ครั้ง"}')
 
     def write(self, name, text):
         path = self.web / name
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text(text)
 
-    def built(self, greeting=("Hello", "สวัสดี")):
+    def built(self, *texts):
+        """A complete build leaves out a text that no page shows."""
         self.write("dist/index.html", INDEX)
         self.write("dist/_app/immutable/entry/start.js", "")
-        self.write("src/lib/paraglide/messages.js",
-                   MESSAGE % ("greeting", *greeting) + "export const count = () => '';\n")
+        self.write("dist/_app/immutable/chunks/a.js", ";".join(
+            "`%s`" % text for text in texts or ("Hello", "Goodbye", "สวัสดี", r"\u0e25\u0e32\u0e01\u0e48\u0e2d\u0e19")))
 
     def check(self):
         return subprocess.run(["node", str(ROOT / "web/scripts/check-build.mjs")],
@@ -49,15 +49,13 @@ class WebBuild(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr)
 
     def test_messages_not_compiled(self):
-        self.built()
-        self.write("src/lib/paraglide/messages.js", "export {};\n")  # No plugin, no messages.
-        self.refused('2 of 2 messages were not compiled for "en" (greeting, count)')
-        (self.web / "src/lib/paraglide/messages.js").unlink()
-        self.refused('2 of 2 messages were not compiled for "th"')
+        self.built("no texts")  # A plugin of the compiler did not load.
+        self.refused('only 0 of 3 texts for "en" are in the scripts')
+        self.refused('only 0 of 3 texts for "th" are in the scripts')
 
     def test_one_language_not_compiled(self):
-        self.built(greeting=("Hello", "Hello"))
-        self.refused('1 of 2 messages were not compiled for "th" (greeting)')
+        self.built("Hello", "Goodbye", "สวัสดี")
+        self.refused('only 1 of 3 texts for "th" are in the scripts')
 
     def test_page_without_its_scripts(self):
         self.built()
