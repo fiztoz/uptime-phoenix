@@ -60,7 +60,7 @@ func slowHub(t *testing.T, steps int) (*escHarness, *slowChannels) {
 	n := &slowChannels{dead: []int64{100}, active: map[int64]int{}, sent: map[int64][]time.Time{}, giveUp: 10 * time.Second}
 	h.svc.notifier, h.svc.now = n, time.Now
 	for id := int64(1); id <= int64(steps)+1; id++ {
-		m := &domain.Monitor{ID: id, Name: "monitor"}
+		m := &domain.Monitor{ID: id, Name: "monitor", Active: true}
 		h.monitors.byID[id] = m
 		channel := int64(100)
 		if id == int64(steps)+1 {
@@ -105,7 +105,7 @@ func TestEscalationChannelThatHangsDelaysOnlyItsOwnSteps(t *testing.T) {
 func TestEscalationNewStepDoesNotWaitForAChannelThatHangs(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		h, n := slowHub(t, 6)
-		late := &domain.Monitor{ID: 50, Name: "late"}
+		late := &domain.Monitor{ID: 50, Name: "late", Active: true}
 		h.monitors.byID[late.ID] = late
 		p := h.policies.seed(true, step(1, 0, 200))
 		_ = h.assign.AssignMonitor(t.Context(), late.ID, p.ID)

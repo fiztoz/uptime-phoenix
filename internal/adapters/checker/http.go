@@ -304,6 +304,10 @@ func jsonAssertionOperator(config map[string]any) string {
 // configured proxy (if any — see buildProxyTransport), and TLS verification
 // skipping from tls_ignore. Every transport is guarded by the outbound policy
 // of the monitor's owner (netguard.ForContext).
+//
+// Each check has its own transport. With a connection of an earlier check, it would not
+// notice that the name no longer resolves, that new connections fail or that the
+// certificate has expired. The caller closes the idle connections after the check.
 func buildHTTPClient(ctx context.Context, config map[string]any) (*http.Client, error) {
 	policy := netguard.ForContext(ctx)
 	client := &http.Client{}
@@ -316,18 +320,18 @@ func buildHTTPClient(ctx context.Context, config map[string]any) (*http.Client, 
 	if err != nil {
 		return nil, err
 	}
+	if transport == nil {
+		transport = policy.Transport()
+	}
+	// This also closes a connection that is still busy when the check ends, for example
+	// with a canceled HTTP/2 request.
+	transport.IdleConnTimeout = time.Second
 	if ignore, ok := config["tls_ignore"].(bool); ok && ignore {
-		if transport == nil {
-			transport = policy.Transport()
-		}
 		// Operator opt-in per monitor (Monitor.TLSIgnore / config tls_ignore).
 		// Verification is skipped only when the operator explicitly enables it
 		// for broken/self-signed targets. Handshake still runs so resp.TLS
 		// peer certs remain available for tls_days_remaining / tls_issuer.
 		transport.TLSClientConfig = operatorTLSIgnoreConfig()
-	}
-	if transport == nil {
-		transport = policy.SharedTransport()
 	}
 	client.Transport = transport
 	return client, nil
@@ -474,6 +478,7 @@ func (HTTPChecker) Check(ctx context.Context, config map[string]any) (ports.Chec
 			Failure: domain.CheckFailure{Class: domain.FailureProxy},
 		}, nil
 	}
+	defer client.CloseIdleConnections()
 	// Response content is echoed into heartbeat messages only for admin-owned
 	// monitors: those messages are visible to everyone who can view the
 	// monitor, so for a restricted owner they would turn a check into a read

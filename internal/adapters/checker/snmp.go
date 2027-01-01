@@ -112,6 +112,16 @@ func (SNMPChecker) Check(ctx context.Context, config map[string]any) (ports.Chec
 		}, nil
 	}
 
+	// An agent of version 1 reports a missing OID with this error, and newer ones with
+	// the type of the variable below.
+	if result.Error != gosnmp.NoError {
+		message := fmt.Sprintf("snmp agent returned error status %d for OID %s", result.Error, oid)
+		if result.Error == gosnmp.NoSuchName {
+			message = fmt.Sprintf("OID %s does not exist", oid)
+		}
+		return ports.CheckResult{Status: domain.StatusDown, LatencyMs: latencyMs, Message: message}, nil
+	}
+
 	// Extract value from the first result variable.
 	if len(result.Variables) == 0 {
 		return ports.CheckResult{
@@ -122,6 +132,14 @@ func (SNMPChecker) Check(ctx context.Context, config map[string]any) (ports.Chec
 	}
 
 	variable := result.Variables[0]
+	switch variable.Type {
+	case gosnmp.NoSuchObject, gosnmp.NoSuchInstance, gosnmp.EndOfMibView:
+		return ports.CheckResult{
+			Status:    domain.StatusDown,
+			LatencyMs: latencyMs,
+			Message:   fmt.Sprintf("OID %s does not exist", oid),
+		}, nil
+	}
 	valueStr := formatPDUValue(variable)
 
 	return ports.CheckResult{

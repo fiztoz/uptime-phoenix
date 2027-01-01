@@ -134,6 +134,15 @@ func (checker DNSChecker) Check(ctx context.Context, c map[string]any) (ports.Ch
 	// --- Execute query ---
 	start := time.Now()
 	resp, rtt, err := checker.exchange(ctx, client, msg, resolveServer+":53")
+	if resp != nil && resp.Truncated {
+		// The answer is too long for UDP, so ask again over TCP. If that fails, the
+		// records that did arrive still count.
+		client.Net = "tcp"
+		full, fullRTT, fullErr := checker.exchange(ctx, client, msg, resolveServer+":53")
+		if fullErr == nil || err != nil || len(resp.Answer) == 0 {
+			resp, rtt, err = full, fullRTT, fullErr
+		}
+	}
 	latency := time.Since(start).Milliseconds()
 
 	if err != nil {

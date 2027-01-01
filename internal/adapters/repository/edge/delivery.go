@@ -121,6 +121,19 @@ func (row *edgeDeliveryRow) certificateContent() *domain.EdgeCertAlertContent {
 // ClaimDeliveries leases at most limit due intents in deterministic order.
 // Expired leases are reclaimable with a new token and incremented attempt.
 func (s *Store) ClaimDeliveries(ctx context.Context, probeID string, at time.Time, lease time.Duration, limit int) ([]domain.QueuedDelivery, error) {
+	return s.claimDeliveries(ctx, probeID, at, lease, limit, nil)
+}
+
+// ClaimEdgeDelivery is ClaimDeliveries for one intent, without those for busy channels.
+func (s *Store) ClaimEdgeDelivery(ctx context.Context, probeID string, at time.Time, lease time.Duration, busy []int64) (*domain.QueuedDelivery, error) {
+	claimed, err := s.claimDeliveries(ctx, probeID, at, lease, 1, busy)
+	if err != nil || len(claimed) == 0 {
+		return nil, err
+	}
+	return &claimed[0], nil
+}
+
+func (s *Store) claimDeliveries(ctx context.Context, probeID string, at time.Time, lease time.Duration, limit int, busy []int64) ([]domain.QueuedDelivery, error) {
 	if at.IsZero() || lease < time.Second || lease > 15*time.Minute || limit < 1 || limit > 100 {
 		return nil, domain.ErrValidation
 	}
@@ -140,15 +153,17 @@ func (s *Store) ClaimDeliveries(ctx context.Context, probeID string, at time.Tim
 		}
 
 		var rows []edgeDeliveryRow
-		err := tx.NewSelect().Model(&rows).
+		q := tx.NewSelect().Model(&rows).
 			Where("(status IN (?, ?) AND available_at <= ?) OR (status = ? AND lease_until <= ?)",
 				domain.DeliveryStatusPending, domain.DeliveryStatusRetrying, atMicro,
 				domain.DeliveryStatusLeased, atMicro).
 			Where("attempt < ?", int64(math.MaxInt64)).
 			OrderExpr("available_at ASC, created_at ASC, delivery_id ASC").
-			Limit(int64(limit)).
-			Scan(ctx)
-		if err != nil {
+			Limit(int64(limit))
+		if len(busy) > 0 {
+			q = q.Where("notification_id NOT IN (?)", bun.List(busy))
+		}
+		if err := q.Scan(ctx); err != nil {
 			return err
 		}
 

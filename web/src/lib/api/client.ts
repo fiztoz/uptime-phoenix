@@ -1,7 +1,7 @@
 /**
  * Typed API client for Phoenix backend.
  * Base URL from env (default /api). Attaches auth header automatically.
- * 401 clears auth and redirects to login. Structured error handling.
+ * A 401 that ends the session clears auth and redirects to login. Structured error handling.
  */
 
 import { loginPathFor } from "#lib/oauth/consent.js";
@@ -10,9 +10,18 @@ const API_BASE = import.meta.env.VITE_API_BASE || "/api";
 
 interface ApiError {
   message: string;
+  /** HTTP status. Absent when no answer arrived (network error). */
+  status?: number;
   code?: string;
   details?: unknown;
 }
+
+/**
+ * Code of a 401 that refuses the password, code or passkey in the request
+ * (credentialRejected in internal/adapters/http/handlers/auth.go). The session
+ * is still good, so the caller shows the error.
+ */
+const CREDENTIAL_REJECTED = "credential_rejected";
 
 class ApiClient {
   private getAuth(): string | null {
@@ -54,10 +63,11 @@ class ApiClient {
           (typeof body?.message === "string" && body.message) ||
           (typeof body?.error === "string" && body.error) ||
           `HTTP ${response.status}`,
+        status: response.status,
         code: typeof body?.code === "string" ? body.code : undefined,
         details: data,
       };
-      if (response.status === 401) {
+      if (response.status === 401 && err.code !== CREDENTIAL_REJECTED) {
         this.clearAuth();
         if (
           typeof window !== "undefined" &&
