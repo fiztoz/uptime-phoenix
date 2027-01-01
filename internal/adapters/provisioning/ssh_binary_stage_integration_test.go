@@ -623,6 +623,55 @@ func TestProbeBinaryStageCancelPhases(t *testing.T) {
 	}
 }
 
+// binaryStageClosedConn is a connection that a cancellation closes right before it gets its
+// time limit.
+type binaryStageClosedConn struct {
+	net.Conn
+	cancel context.CancelFunc
+	once   sync.Once
+	closed chan struct{}
+}
+
+func (c *binaryStageClosedConn) Close() error {
+	err := c.Conn.Close()
+	c.once.Do(func() { close(c.closed) })
+	return err
+}
+
+func (c *binaryStageClosedConn) SetDeadline(at time.Time) error {
+	c.cancel()
+	<-c.closed
+	return c.Conn.SetDeadline(at)
+}
+
+func TestProbeSSHCancelBeforeTheHandshake(t *testing.T) {
+	for _, name := range []string{"stage", "host"} {
+		t.Run(name, func(t *testing.T) {
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			f := serveBinaryStage(t, "stall_handshake")
+			i := f.inspector(t)
+			dial := i.host.dial
+			i.host.dial = func(ctx context.Context, network, address string) (net.Conn, error) {
+				conn, err := dial(ctx, network, address)
+				if err != nil {
+					return nil, err
+				}
+				return &binaryStageClosedConn{Conn: conn, cancel: cancel, closed: make(chan struct{})}, nil
+			}
+			var err error
+			if name == "stage" {
+				_, err = i.InspectBinaryStage(ctx, f.intent)
+			} else {
+				_, err = i.host.runFixedCommand(ctx, f.intent.Identity.Host, "true")
+			}
+			if err != context.Canceled {
+				t.Fatalf("error = %v; want %v", err, context.Canceled)
+			}
+		})
+	}
+}
+
 type binaryStageHeldClose struct {
 	net.Conn
 	once             atomic.Bool

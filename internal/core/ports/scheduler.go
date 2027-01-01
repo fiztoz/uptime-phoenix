@@ -17,6 +17,12 @@ type CronScheduleChecker interface {
 	StartsEver(expr string, now time.Time, loc *time.Location) bool
 }
 
+// CronNextStarter tells when a schedule starts next.
+type CronNextStarter interface {
+	// NextStart returns the first start after now in loc, or false without one.
+	NextStart(expr string, now time.Time, loc *time.Location) (time.Time, bool)
+}
+
 // CronEvaluator evaluates whether a cron expression is currently within an active window.
 // This port keeps cron library usage out of the core/services layer.
 type CronEvaluator interface {

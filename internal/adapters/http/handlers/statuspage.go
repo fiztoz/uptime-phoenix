@@ -54,17 +54,18 @@ type CreateSPRequest struct {
 	SLATarget     *float64 `json:"sla_target"`
 }
 
-// UpdateSPRequest is the body of PUT /api/status-pages/:id.
+// UpdateSPRequest is the body of PUT /api/status-pages/:id. An omitted field
+// keeps its value; an empty text clears a field that is a pointer here.
 type UpdateSPRequest struct {
 	Slug                 string   `json:"slug"`
 	Title                string   `json:"title"`
-	Description          string   `json:"description"`
+	Description          *string  `json:"description"`
 	Icon                 *string  `json:"icon"`
 	Favicon              *string  `json:"favicon"`
 	Theme                string   `json:"theme"`
 	Published            *bool    `json:"published"`
 	AccessCode           *string  `json:"access_code"`
-	FooterText           string   `json:"footer_text"`
+	FooterText           *string  `json:"footer_text"`
 	CustomCSS            *string  `json:"custom_css"`
 	DashboardStyle       string   `json:"dashboard_style"`
 	ShowTags             *bool    `json:"show_tags"`
@@ -206,11 +207,11 @@ type CreateIncidentRequest struct {
 
 // UpdateIncidentRequest is the body of PUT /api/status-pages/:spId/incidents/:incId.
 type UpdateIncidentRequest struct {
-	Title   string `json:"title"`
-	Content string `json:"content"`
-	Style   string `json:"style"`
-	Pinned  *bool  `json:"pinned"`
-	Active  *bool  `json:"active"`
+	Title   string  `json:"title"`
+	Content *string `json:"content"` // omitted keeps the text; "" clears it
+	Style   string  `json:"style"`
+	Pinned  *bool   `json:"pinned"`
+	Active  *bool   `json:"active"`
 }
 
 // CreateIncidentUpdateRequest is the body of POST /api/status-pages/:spId/incidents/:incId/updates.
@@ -427,8 +428,8 @@ func (h *StatusPageHandlers) Update(c echo.Context) error {
 	if req.Title != "" {
 		existing.Title = req.Title
 	}
-	if req.Description != "" {
-		existing.Description = req.Description
+	if req.Description != nil {
+		existing.Description = *req.Description
 	}
 	if req.Icon != nil {
 		existing.Icon = *req.Icon
@@ -449,8 +450,8 @@ func (h *StatusPageHandlers) Update(c echo.Context) error {
 		}
 		existing.PasswordHash = hash
 	}
-	if req.FooterText != "" {
-		existing.FooterText = req.FooterText
+	if req.FooterText != nil {
+		existing.FooterText = *req.FooterText
 	}
 	if req.CustomCSS != nil {
 		existing.CustomCSS = *req.CustomCSS
@@ -588,8 +589,8 @@ func (h *StatusPageHandlers) UpdateIncident(c echo.Context) error {
 	if req.Title != "" {
 		existing.Title = req.Title
 	}
-	if req.Content != "" {
-		existing.Content = req.Content
+	if req.Content != nil {
+		existing.Content = *req.Content
 	}
 	if req.Style != "" {
 		existing.Style = req.Style

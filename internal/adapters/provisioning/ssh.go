@@ -194,6 +194,9 @@ func (s *SSHHostInspector) runFixedCommandInput(ctx context.Context, host domain
 	defer stop()
 	deadline, _ := ctx.Deadline()
 	if err := conn.SetDeadline(deadline); err != nil {
+		if err := ctx.Err(); err != nil {
+			return "", err // A cancellation has already closed the connection.
+		}
 		return "", domain.ErrProbeSSHConnect
 	}
 	trustRejected, trusted := false, false

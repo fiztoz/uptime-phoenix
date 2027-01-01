@@ -1323,12 +1323,13 @@ func (TelegramSender) Send(ctx context.Context, c map[string]any, a domain.Alert
     if a.Status == domain.StatusDown { emoji = "🔴" }
     if a.Status == domain.StatusMaintenance { emoji = "🔧" }
 
-    text := fmt.Sprintf("%s *%s* is *%s*\n%s", emoji, a.MonitorName, a.Status, a.Message)
+    // No parse_mode: Telegram refuses a message with a single _ or * in a name.
+    // The sender marks its bold parts with "entities" instead.
+    text := fmt.Sprintf("%s %s is %s\n%s", emoji, a.MonitorName, a.Status, a.Message)
 
     body, _ := json.Marshal(map[string]any{
-        "chat_id":    chatID,
-        "text":       text,
-        "parse_mode": "Markdown",
+        "chat_id": chatID,
+        "text":    text,
     })
 
     url := fmt.Sprintf("https://api.telegram.org/bot%s/sendMessage", botToken)
@@ -2373,8 +2374,15 @@ export const handle: Handle = async ({ event, resolve }) => {
   closed without a message, a minute after the monitor came up or when the next outage begins.
   Earlier versions left such alerts open when a site was repaired during a window.
 - An escalation step waits during a window, and after it until a check has confirmed that the
-  monitor is still down. This is for hubs without remote probes. With them, the queue decides
-  right before the send.
+  monitor is still down. It also waits while the monitor is paused. This is for hubs without
+  remote probes. With them, the queue decides right before the send.
+- More retries apply from the next outage on. A monitor that is already DOWN stays DOWN, on the
+  hub and on a probe.
+- Auto-resolve closes the incidents of a status page when a monitor recovers and no other
+  active monitor of the page is down. An incident does not say which monitor it is about.
+- A paused monitor does not count for the status and the alerts of its folder.
+- A check that is cut off because the hub or worker stops is not stored. One that runs into the
+  timeout of its monitor is.
 - Without remote probes, each step has 30 seconds. The steps for one channel go out one after
   the other, those for different channels at the same time. A worker claims a step right before
   it sends it, so a channel that hangs keeps no other step waiting.

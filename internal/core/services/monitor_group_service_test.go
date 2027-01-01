@@ -454,7 +454,7 @@ func TestMonitorGroupService_ResolveStatuses_NestedSubgroup(t *testing.T) {
 		t.Fatalf("create sub: %v", err)
 	}
 
-	m1 := &domain.Monitor{UserID: userID, Name: "M1", Type: "http", GroupID: &sub.ID}
+	m1 := &domain.Monitor{UserID: userID, Name: "M1", Type: "http", Active: true, GroupID: &sub.ID}
 	if err := monitors.Create(ctx, m1); err != nil {
 		t.Fatalf("create m1: %v", err)
 	}
@@ -478,7 +478,7 @@ func TestMonitorGroupService_ResolveStatuses_NestedSubgroup(t *testing.T) {
 	if err := svc.Create(ctx, ignored); err != nil {
 		t.Fatalf("create ignored group: %v", err)
 	}
-	ignoredMon := &domain.Monitor{UserID: userID, Name: "InIgnored", Type: "http", GroupID: &ignored.ID}
+	ignoredMon := &domain.Monitor{UserID: userID, Name: "InIgnored", Type: "http", Active: true, GroupID: &ignored.ID}
 	if err := monitors.Create(ctx, ignoredMon); err != nil {
 		t.Fatalf("create monitor in ignored group: %v", err)
 	}
@@ -513,6 +513,39 @@ func TestMonitorGroupService_ResolveStatuses_NestedSubgroup(t *testing.T) {
 	}
 }
 
+// The status of a folder follows the monitors that are checked.
+func TestMonitorGroupService_ResolveStatuses_LeavesOutPausedMonitors(t *testing.T) {
+	svc, monitors, hb := newGroupTestService()
+	ctx := context.Background()
+	mixed, paused := &domain.MonitorGroup{UserID: 1, Name: "Mixed"}, &domain.MonitorGroup{UserID: 1, Name: "Paused"}
+	for _, g := range []*domain.MonitorGroup{mixed, paused} {
+		if err := svc.Create(ctx, g); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, m := range []struct {
+		group  *domain.MonitorGroup
+		active bool
+		status domain.Status
+	}{{mixed, true, domain.StatusUp}, {mixed, false, domain.StatusDown}, {paused, false, domain.StatusDown}} {
+		monitor := &domain.Monitor{UserID: 1, Name: "M", Type: "http", Active: m.active, GroupID: &m.group.ID}
+		if err := monitors.Create(ctx, monitor); err != nil {
+			t.Fatal(err)
+		}
+		seedHeartbeat(t, hb, monitor.ID, m.status)
+	}
+	statuses, err := svc.ResolveStatuses(ctx, 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, ok := statuses[mixed.ID]; !ok || got != domain.StatusUp {
+		t.Errorf("status with one paused monitor = %v, %v; want UP", got, ok)
+	}
+	if got, ok := statuses[paused.ID]; ok {
+		t.Errorf("status with only a paused monitor = %v; want none", got)
+	}
+}
+
 // TestMonitorGroupService_ResolveStatuses_ScopedToUser ensures groups and
 // monitors belonging to another user never leak into the result.
 func TestMonitorGroupService_ResolveStatuses_ScopedToUser(t *testing.T) {
@@ -528,13 +561,13 @@ func TestMonitorGroupService_ResolveStatuses_ScopedToUser(t *testing.T) {
 		t.Fatalf("create theirs: %v", err)
 	}
 
-	mMine := &domain.Monitor{UserID: 1, Name: "MineMon", Type: "http", GroupID: &mine.ID}
+	mMine := &domain.Monitor{UserID: 1, Name: "MineMon", Type: "http", Active: true, GroupID: &mine.ID}
 	if err := monitors.Create(ctx, mMine); err != nil {
 		t.Fatalf("create mine monitor: %v", err)
 	}
 	seedHeartbeat(t, hb, mMine.ID, domain.StatusUp)
 
-	mTheirs := &domain.Monitor{UserID: 2, Name: "TheirMon", Type: "http", GroupID: &theirs.ID}
+	mTheirs := &domain.Monitor{UserID: 2, Name: "TheirMon", Type: "http", Active: true, GroupID: &theirs.ID}
 	if err := monitors.Create(ctx, mTheirs); err != nil {
 		t.Fatalf("create their monitor: %v", err)
 	}
@@ -588,7 +621,7 @@ func TestMonitorGroupService_Delete_PublishesRehomedMonitors(t *testing.T) {
 	if err := svc.Create(ctx, child); err != nil {
 		t.Fatalf("create child: %v", err)
 	}
-	inside := &domain.Monitor{UserID: 1, Name: "inside", GroupID: &child.ID}
+	inside := &domain.Monitor{UserID: 1, Name: "inside", Active: true, GroupID: &child.ID}
 	if err := monitors.Create(ctx, inside); err != nil {
 		t.Fatalf("create inside: %v", err)
 	}

@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/fiztoz/uptime-phoenix/internal/core/domain"
@@ -140,23 +141,26 @@ func TestMonitorUptimeBar_ExcludesMaintenanceFromUptime(t *testing.T) {
 // A monitor younger than the daily-rollup interval has no aggregates yet. Without
 // the raw-heartbeat fallback its bar would read as 90 empty days on day one.
 func TestMonitorUptimeBar_FallsBackToRawHeartbeats(t *testing.T) {
-	now := time.Now().UTC()
-	repo := &spUptimeHeartbeatRepo{
-		heartbeats: []*domain.Heartbeat{
-			{MonitorID: 1, Status: domain.StatusUp, Time: now.Add(-3 * time.Minute)},
-			{MonitorID: 1, Status: domain.StatusUp, Time: now.Add(-2 * time.Minute)},
-			{MonitorID: 1, Status: domain.StatusDown, Time: now.Add(-1 * time.Minute)},
-		},
-	}
-	bar, percentage := spServiceWith(repo).monitorUptimeBar(context.Background(), 1)
-	pct := requireUptimePercent(t, percentage)
+	synctest.Test(t, func(t *testing.T) {
+		time.Sleep(12 * time.Hour) // At noon, all checks are from today. The clock starts at midnight.
+		now := time.Now().UTC()
+		repo := &spUptimeHeartbeatRepo{
+			heartbeats: []*domain.Heartbeat{
+				{MonitorID: 1, Status: domain.StatusUp, Time: now.Add(-3 * time.Minute)},
+				{MonitorID: 1, Status: domain.StatusUp, Time: now.Add(-2 * time.Minute)},
+				{MonitorID: 1, Status: domain.StatusDown, Time: now.Add(-1 * time.Minute)},
+			},
+		}
+		bar, percentage := spServiceWith(repo).monitorUptimeBar(context.Background(), 1)
+		pct := requireUptimePercent(t, percentage)
 
-	if want := 200.0 / 3.0; pct < want-0.01 || pct > want+0.01 {
-		t.Errorf("uptime = %v%%; want ~%.2f%% computed from raw heartbeats", pct, want)
-	}
-	if got := bar[len(bar)-1].Status; got != "down" {
-		t.Errorf("today status = %q; want \"down\"", got)
-	}
+		if want := 200.0 / 3.0; pct < want-0.01 || pct > want+0.01 {
+			t.Errorf("uptime = %v%%; want ~%.2f%% computed from raw heartbeats", pct, want)
+		}
+		if got := bar[len(bar)-1].Status; got != "down" {
+			t.Errorf("today status = %q; want \"down\"", got)
+		}
+	})
 }
 
 // No checks at all is unknown uptime — there is no evidence supporting either

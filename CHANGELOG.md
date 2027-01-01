@@ -31,6 +31,47 @@ at the bottom.
 - A request that is refused stops at its error. Some requests went on after it and sent a
   second answer.
 - The error text of a failed notification no longer contains the address of the channel.
+- **An outage with a long message is recorded and alerted.** With remote probes enabled, a check
+  result with more than 4,096 bytes of text was refused, so the monitor stayed up. An HTTP
+  monitor that saves the error page could reach that. Longer texts are now cut.
+- **Discord, Telegram, Slack, LINE and Bark get long alerts.** They refuse a text over their
+  limit, so Phoenix shortens it. The link to acknowledge the alert stays whole.
+- **Telegram alerts arrive when a name or message contains `_`, `*`, `[` or a backtick.** Phoenix
+  no longer sends them as Markdown. The name and the status are still bold.
+- **E-mail alerts reach several addresses**, separated by commas as the form says. “Use TLS: No”
+  now works too: Phoenix then also uses a server that offers no encryption.
+- A ping monitor no longer goes down because one of its packets got lost.
+- Microsoft Teams workflows that answer 202 count as sent, so they no longer get the same alert
+  up to five times. A message that Feishu refuses counts as failed.
+- A failed send is repeated or given up by the provider's answer, and no longer by words such as
+  “auth” in an address or a text. Only a refused message (400) and refused credentials are final.
+- Stopping or restarting the hub no longer records a false DOWN for the checks that were
+  running.
+- A monitor that is paused while it is down no longer keeps its folder down. Later outages in
+  the folder send their alert again.
+- Without remote probes, the escalation steps of a paused monitor wait until it is active again.
+- Auto-resolve keeps the incidents of a status page open while another monitor of the page is
+  still down.
+- Raising the retries of a monitor that is down no longer turns it back to pending and alerts
+  again. Remote probes need this version too.
+- Changing a hub from remote probes back to direct alerts during an outage no longer repeats the
+  DOWN alert.
+- Workers that share the monitors release them when they stop, so that others take over within
+  one poll. Before, that took up to five minutes.
+- Monitors above `SHARD_BATCH_SIZE` are no longer left unchecked when no worker has room.
+- What is switched off stays off when it is created. A restored backup no longer reopens
+  resolved incidents or switches maintenance windows on, and a user who is created as inactive
+  cannot sign in. The same applies to proxies, pinned notices and "Powered by".
+- A new maintenance window respects "Active", and the form says that a window without monitors
+  covers none.
+- The description of a monitor and the description, footer and custom CSS of a status page can
+  be cleared.
+- Single sign-on no longer removes rights that have no group configured. Several groups for one
+  folder add up.
+- The permissions of an inactive user can be changed.
+- Subscribers get a maintenance mail only for a new or changed schedule or when a window is
+  switched on, and it states the dates with their time zone.
+- Mail to subscribers continues after the browser is closed.
 
 ### Changed
 
@@ -41,6 +82,9 @@ at the bottom.
 - Monitors, channels, maintenance windows and proxies are checked more strictly when they are
   saved: names of up to 255 characters, no negative retries, a schedule that can start, and a
   proxy host without a scheme, port or path.
+- A paused monitor no longer counts for the status of its folder.
+- In `PUT` requests for monitors, status pages and incidents, an empty description, footer, CSS
+  or content clears the text. Leave the field out to keep it.
 
 ## [0.7.9] — 2026-12-31
 

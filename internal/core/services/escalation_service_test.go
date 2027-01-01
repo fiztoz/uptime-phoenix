@@ -472,7 +472,7 @@ func newEscHarness(t *testing.T) *escHarness {
 // enough: the fan-out behavior lives in ClaimDue, which the repository contract
 // covers against real SQL.
 func (h *escHarness) monitor(groupID *int64) *domain.Monitor {
-	m := &domain.Monitor{ID: 1, Name: "monitor-1", GroupID: groupID}
+	m := &domain.Monitor{ID: 1, Name: "monitor-1", Active: true, GroupID: groupID}
 	h.monitors.byID[m.ID] = m
 	return m
 }
@@ -1261,7 +1261,7 @@ func TestEscalationListAssignments_AfterAssign(t *testing.T) {
 
 	// Direct assignments only — a sibling policy's links must not appear.
 	other := h.policies.seed(true, step(1, 1, 1))
-	m2 := &domain.Monitor{ID: 2, Name: "other-monitor"}
+	m2 := &domain.Monitor{ID: 2, Name: "other-monitor", Active: true}
 	h.monitors.byID[m2.ID] = m2
 	_ = h.svc.AssignMonitor(ctx, m2.ID, other.ID)
 

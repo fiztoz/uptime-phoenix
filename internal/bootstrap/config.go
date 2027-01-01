@@ -113,7 +113,7 @@ type Config struct {
 
 	// Sharded worker (optional, for multi-worker setups).
 	WorkerID       string `env:"WORKER_ID" envDefault:""`           // unique per pod (e.g. hostname)
-	ShardBatchSize int    `env:"SHARD_BATCH_SIZE" envDefault:"200"` // max monitors per worker
+	ShardBatchSize int    `env:"SHARD_BATCH_SIZE" envDefault:"200"` // monitors per worker, more only if no other worker has room
 	ShardLeaseTTL  int    `env:"SHARD_LEASE_TTL" envDefault:"300"`  // lease TTL in seconds
 	ShardPollEvery int    `env:"SHARD_POLL_EVERY" envDefault:"30"`  // lease refresh interval in seconds
 

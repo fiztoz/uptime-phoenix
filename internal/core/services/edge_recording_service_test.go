@@ -127,6 +127,28 @@ func TestEdgeRecordingRetryIncidentResendAndRecovery(t *testing.T) {
 	}
 }
 
+// New settings can raise the retries of a monitor that is already down.
+func TestEdgeRecordingMoreRetriesKeepTheOutage(t *testing.T) {
+	f, c, a := edgeServiceFixture()
+	svc := NewEdgeRecordingService(f, f, nil)
+	at := time.Date(2026, 9, 20, 12, 0, 0, 0, time.UTC)
+	for n, want := range []domain.Status{domain.StatusPending, domain.StatusDown, domain.StatusDown, domain.StatusDown} {
+		if n == 2 {
+			a.Monitor.MaxRetries = 9
+		}
+		o, err := svc.Record(t.Context(), c, a, ports.CheckResult{Status: domain.StatusDown}, at.Add(time.Duration(n)*time.Second))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if o.Status != want || o.DownCount != n+1 || o.Important != (n < 2) {
+			t.Fatalf("check %d: %+v; want %v", n+1, o, want)
+		}
+	}
+	if sent := len(f.records[2].DeliveryIntents) + len(f.records[3].DeliveryIntents); sent != 0 {
+		t.Fatalf("%d more alerts for the same outage", sent)
+	}
+}
+
 func TestEdgeRecordingRedactsURLCredentialsFromMessage(t *testing.T) {
 	f, c, a := edgeServiceFixture()
 	target := "wss://example.com/socket?token=query-secret#fragment-secret"

@@ -230,18 +230,22 @@ func TestUpdateStatusPage_ZeroSLATargetClearsPublicDisplay(t *testing.T) {
 	}
 }
 
-func TestUpdateStatusPage_CustomCSSCanBeRemoved(t *testing.T) {
-	repo := &handlerStatusPageRepo{page: &domain.StatusPage{ID: 1, Slug: "main", Title: "Main", CustomCSS: "h1 { color: red }"}}
-	if rec := updateStatusPageJSON(t, repo, `{"title":"Renamed"}`, handlerPasswordHasher{}); rec.Code != http.StatusOK {
-		t.Fatalf("PUT without custom_css = %d; body=%s", rec.Code, rec.Body.String())
+func TestUpdateStatusPage_EmptyTextsAreClearedAndOmittedOnesKept(t *testing.T) {
+	repo := &handlerStatusPageRepo{page: &domain.StatusPage{
+		ID: 1, Slug: "public", Title: "Public", Description: "about", FooterText: "footer", CustomCSS: "body{}",
+	}}
+	update := func(body string) *domain.StatusPage {
+		t.Helper()
+		if rec := updateStatusPageJSON(t, repo, body, handlerPasswordHasher{}); rec.Code != http.StatusOK {
+			t.Fatalf("status = %d; want 200 (body: %s)", rec.Code, rec.Body.String())
+		}
+		return repo.page
 	}
-	if repo.page.CustomCSS != "h1 { color: red }" {
-		t.Fatalf("custom CSS = %q; an update that leaves it out must keep it", repo.page.CustomCSS)
+	if page := update(`{"published":true}`); page.Description != "about" || page.FooterText != "footer" || page.CustomCSS != "body{}" {
+		t.Fatalf("omitted texts changed: %+v", page)
 	}
-	if rec := updateStatusPageJSON(t, repo, `{"custom_css":""}`, handlerPasswordHasher{}); rec.Code != http.StatusOK {
-		t.Fatalf("PUT with empty custom_css = %d; body=%s", rec.Code, rec.Body.String())
-	}
-	if repo.page.CustomCSS != "" {
-		t.Fatalf("custom CSS = %q; want it removed", repo.page.CustomCSS)
+	if page := update(`{"title":"","description":"","footer_text":"","custom_css":""}`); page.Title != "Public" ||
+		page.Description != "" || page.FooterText != "" || page.CustomCSS != "" {
+		t.Fatalf("empty texts were not cleared: %+v", page)
 	}
 }

@@ -9,6 +9,7 @@ import (
 	"net/http/httptest"
 	"sort"
 	"strconv"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -835,5 +836,89 @@ func TestMaintenanceHandlers_AssignUnassignMonitor_RoundTrip(t *testing.T) {
 	}
 	if active, err := h.maintSvc.IsActive(ctx, h.monitorAID); err != nil || active {
 		t.Fatalf("IsActive after unassign = (%v, %v); want (false, nil)", active, err)
+	}
+}
+
+// announcedWindows records the windows that subscribers hear about.
+type announcedWindows struct{ titles []string }
+
+func (a *announcedWindows) NotifyMaintenanceScheduled(_ context.Context, w *domain.MaintenanceWindow, _ []int64) error {
+	a.titles = append(a.titles, w.Title)
+	return nil
+}
+
+func TestMaintenanceHandlers_KeepTheActiveChoice(t *testing.T) {
+	h := newMaintenanceHarness(t)
+	now := time.Now().UTC()
+	save := func(method, path string, want int, active any) map[string]any {
+		t.Helper()
+		body := map[string]any{
+			"title": "W", "strategy": "single", "monitor_ids": []int64{h.monitorAID},
+			"start_date": now.Add(-time.Hour).Format(time.RFC3339), "end_date": now.Add(time.Hour).Format(time.RFC3339),
+		}
+		if active != nil {
+			body["active"] = active
+		}
+		rec := h.do(t, method, path, h.tokenA, body)
+		if rec.Code != want {
+			t.Fatalf("%s returned %d; want %d (body: %s)", method, rec.Code, want, rec.Body.String())
+		}
+		var view map[string]any
+		if err := json.Unmarshal(rec.Body.Bytes(), &view); err != nil {
+			t.Fatal(err)
+		}
+		return view
+	}
+	expect := func(step string, view map[string]any, want bool) {
+		t.Helper()
+		suppressed, err := h.maintSvc.IsActive(context.Background(), h.monitorAID)
+		if err != nil || suppressed != want || view["active"] != want {
+			t.Fatalf("%s: active=%v, suppressed=%t, want %t (%v)", step, view["active"], suppressed, want, err)
+		}
+	}
+
+	view := save(http.MethodPost, "/api/maintenance", http.StatusCreated, false)
+	path := "/api/maintenance/" + strconv.FormatInt(int64(view["id"].(float64)), 10)
+	expect("created switched off", view, false)
+	expect("updated without the field", save(http.MethodPut, path, http.StatusOK, nil), false)
+	expect("switched on", save(http.MethodPut, path, http.StatusOK, true), true)
+	expect("updated without the field", save(http.MethodPut, path, http.StatusOK, nil), true)
+	expect("switched off", save(http.MethodPut, path, http.StatusOK, false), false)
+	expect("created without the field", save(http.MethodPost, "/api/maintenance", http.StatusCreated, nil), true)
+}
+
+func TestMaintenanceHandlers_AnnounceOnlyANewSchedule(t *testing.T) {
+	h := newMaintenanceHarness(t)
+	announced := &announcedWindows{}
+	h.maintSvc.SetAnnouncementNotifier(announced)
+	start := time.Now().UTC().Add(24 * time.Hour)
+	body := map[string]any{
+		"title": "created", "strategy": "single", "active": true, "monitor_ids": []int64{h.monitorAID},
+		"start_date": start.Format(time.RFC3339), "end_date": start.Add(time.Hour).Format(time.RFC3339),
+	}
+	rec := h.do(t, http.MethodPost, "/api/maintenance", h.tokenA, body)
+	if rec.Code != http.StatusCreated {
+		t.Fatalf("create returned %d (body: %s)", rec.Code, rec.Body.String())
+	}
+	var view map[string]any
+	if err := json.Unmarshal(rec.Body.Bytes(), &view); err != nil {
+		t.Fatal(err)
+	}
+	path := "/api/maintenance/" + strconv.FormatInt(int64(view["id"].(float64)), 10)
+	for _, step := range []map[string]any{
+		{"title": "renamed"},
+		{"title": "moved", "end_date": start.Add(2 * time.Hour).Format(time.RFC3339)},
+		{"title": "switched off", "active": false},
+		{"title": "switched on", "active": true},
+	} {
+		for field, value := range step {
+			body[field] = value
+		}
+		if rec := h.do(t, http.MethodPut, path, h.tokenA, body); rec.Code != http.StatusOK {
+			t.Fatalf("update returned %d (body: %s)", rec.Code, rec.Body.String())
+		}
+	}
+	if got := strings.Join(announced.titles, ","); got != "created,moved,switched on" {
+		t.Fatalf("announced %q", got)
 	}
 }
