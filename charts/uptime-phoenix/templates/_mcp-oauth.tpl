@@ -1,7 +1,7 @@
 {{/*
 OAuth for external MCP clients (opt-in). Rendered only into the pods that serve
-the web API (deployment.yaml and deployment-api.yaml), the ones that also get
-config.env. Mirrors the startup checks so a mistake fails at render time.
+the web API (deployment.yaml and deployment-api.yaml), the ones that also get all
+of config.env. Mirrors the startup checks so a mistake fails at render time.
 */}}
 {{- define "phoenix.mcpOAuthEnv" -}}
 {{- $oauth := .Values.mcpOAuth | default dict -}}

@@ -72,7 +72,7 @@
         {
           "datasource": { "type": "prometheus", "uid": "${datasource}" },
           "editorMode": "code",
-          "expr": "phoenix_monitors_active",
+          "expr": "max by (job) (phoenix_monitors_active)",
           "range": false,
           "instant": true,
           "refId": "A",
@@ -107,7 +107,7 @@
         {
           "datasource": { "type": "prometheus", "uid": "${datasource}" },
           "editorMode": "code",
-          "expr": "count(phoenix_monitor_status == 1) or vector(0)",
+          "expr": "count(max by (job, monitor_id, monitor_name) (phoenix_monitor_status) == 1) or vector(0)",
           "range": false,
           "instant": true,
           "refId": "A",
@@ -149,7 +149,7 @@
         {
           "datasource": { "type": "prometheus", "uid": "${datasource}" },
           "editorMode": "code",
-          "expr": "count(phoenix_monitor_status == 0) or vector(0)",
+          "expr": "count(max by (job, monitor_id, monitor_name) (phoenix_monitor_status) == 0) or vector(0)",
           "range": false,
           "instant": true,
           "refId": "A",
@@ -184,7 +184,7 @@
         {
           "datasource": { "type": "prometheus", "uid": "${datasource}" },
           "editorMode": "code",
-          "expr": "sum(rate(phoenix_heartbeats_total[5m]))",
+          "expr": "sum(max by (job, monitor_id, status) (rate(phoenix_heartbeats_total[5m])))",
           "range": false,
           "instant": true,
           "refId": "A",
@@ -204,7 +204,7 @@
       "id": 5,
       "type": "state-timeline",
       "title": "Monitor Status Timeline",
-      "description": "phoenix_monitor_status over time (0=DOWN,1=UP,2=PENDING,3=MAINTENANCE).",
+      "description": "phoenix_monitor_status over time (0=DOWN,1=UP,2=PENDING,3=MAINTENANCE,4=UNKNOWN).",
       "datasource": { "type": "prometheus", "uid": "${datasource}" },
       "gridPos": { "h": 9, "w": 24, "x": 0, "y": 7 },
       "options": {
@@ -223,7 +223,8 @@
             { "type": "value", "options": { "0": { "text": "DOWN", "color": "red", "index": 0 } } },
             { "type": "value", "options": { "1": { "text": "UP", "color": "green", "index": 1 } } },
             { "type": "value", "options": { "2": { "text": "PENDING", "color": "yellow", "index": 2 } } },
-            { "type": "value", "options": { "3": { "text": "MAINTENANCE", "color": "blue", "index": 3 } } }
+            { "type": "value", "options": { "3": { "text": "MAINTENANCE", "color": "blue", "index": 3 } } },
+            { "type": "value", "options": { "4": { "text": "UNKNOWN", "color": "gray", "index": 4 } } }
           ],
           "thresholds": {
             "mode": "absolute",
@@ -231,7 +232,8 @@
               { "color": "red", "value": null },
               { "color": "green", "value": 1 },
               { "color": "yellow", "value": 2 },
-              { "color": "blue", "value": 3 }
+              { "color": "blue", "value": 3 },
+              { "color": "gray", "value": 4 }
             ]
           }
         },
@@ -241,7 +243,7 @@
         {
           "datasource": { "type": "prometheus", "uid": "${datasource}" },
           "editorMode": "code",
-          "expr": "phoenix_monitor_status{monitor_name=~\"$monitor\"}",
+          "expr": "max by (job, monitor_id, monitor_name, type) (phoenix_monitor_status{monitor_name=~\"$monitor\"})",
           "range": true,
           "instant": false,
           "refId": "A",
@@ -285,7 +287,7 @@
         {
           "datasource": { "type": "prometheus", "uid": "${datasource}" },
           "editorMode": "code",
-          "expr": "phoenix_monitor_latency_ms{monitor_name=~\"$monitor\"}",
+          "expr": "max by (job, monitor_id, monitor_name) (phoenix_monitor_latency_ms{monitor_name=~\"$monitor\"})",
           "range": true,
           "instant": false,
           "refId": "A",
@@ -329,7 +331,7 @@
         {
           "datasource": { "type": "prometheus", "uid": "${datasource}" },
           "editorMode": "code",
-          "expr": "sum by (status) (rate(phoenix_heartbeats_total{monitor_id=~\".+\"}[5m]))",
+          "expr": "sum by (status) (max by (job, monitor_id, status) (rate(phoenix_heartbeats_total[5m])))",
           "range": true,
           "instant": false,
           "refId": "A",
@@ -362,7 +364,8 @@
                   { "type": "value", "options": { "0": { "text": "DOWN", "color": "red", "index": 0 } } },
                   { "type": "value", "options": { "1": { "text": "UP", "color": "green", "index": 1 } } },
                   { "type": "value", "options": { "2": { "text": "PENDING", "color": "yellow", "index": 2 } } },
-                  { "type": "value", "options": { "3": { "text": "MAINTENANCE", "color": "blue", "index": 3 } } }
+                  { "type": "value", "options": { "3": { "text": "MAINTENANCE", "color": "blue", "index": 3 } } },
+                  { "type": "value", "options": { "4": { "text": "UNKNOWN", "color": "gray", "index": 4 } } }
                 ]
               },
               { "id": "custom.cellOptions", "value": { "type": "color-background" } },
@@ -375,7 +378,7 @@
         {
           "datasource": { "type": "prometheus", "uid": "${datasource}" },
           "editorMode": "code",
-          "expr": "phoenix_monitor_status{monitor_name=~\"$monitor\"}",
+          "expr": "max by (job, monitor_id, monitor_name, type) (phoenix_monitor_status{monitor_name=~\"$monitor\"})",
           "range": false,
           "instant": true,
           "refId": "A",

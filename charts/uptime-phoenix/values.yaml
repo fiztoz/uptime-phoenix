@@ -548,7 +548,10 @@ config:
   # subscription confirmation/unsubscribe links and OIDC post-login redirects.
   # Empty disables email subscriptions and requires OIDC_REDIRECT_URL when SSO is on.
   publicUrl: ""
-  # Additional env vars for the Go binary
+  # Additional env vars for the Go binary. In split mode the API and the worker
+  # both get them. The worker does not get those of the web API: HOST, PORT,
+  # TRUSTED_PROXY_CIDRS, BOOTSTRAP_*, MCP_*, OIDC_*, WEBAUTHN_*, WS_*, CORS_*,
+  # RATE_LIMIT_*, PROBE_SSH_*. MODE, WORKER_ID and SHARD_* keep the chart's values.
   env: []
 
 # ── OAuth for external MCP clients (opt-in) ───────────────────────────────────
@@ -673,7 +676,9 @@ networkPolicy:
 
 # ── Prometheus Operator PodMonitor (optional) ─────────────────────────────────
 prometheus:
-  # API key for scraping /metrics (stored in Secret when podMonitor enabled)
+  # API key for scraping /metrics (stored in Secret when podMonitor enabled).
+  # An administrator creates it with the "metrics" scope. In split mode the API
+  # pods expose the metrics of the whole installation.
   apiKey: ""
   podMonitor:
     enabled: false
@@ -701,6 +706,7 @@ cronJobs:
     username: root
     passwordSecretKey: mariadb-root-password
     database: phoenix
+    # Raw checks older than this are dropped with their monthly partition.
     retentionMonths: 12
   rollup:
     enabled: false

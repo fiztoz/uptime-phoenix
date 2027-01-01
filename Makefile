@@ -314,6 +314,7 @@ release-image-gate: ## Verify image/chart operations and local image corresponde
 	python3 scripts/release/test-binary-sboms.py
 	python3 scripts/release/test-promote-oci-image.py
 	python3 scripts/release/test-ci-gate.py
+	python3 -B scripts/release/test-web-build.py
 
 .PHONY: build-docker
 build-docker: ## Build Docker image
@@ -352,6 +353,10 @@ helm-validate: ## Assert the MariaDB topology renders its workload and the guard
 	@python3 -B scripts/test-helm-extension-tickets.py
 	@echo "==> MCP OAuth renders only into API pods, and only with its prerequisites"
 	@python3 -B scripts/test-helm-mcp-oauth.py
+	@echo "==> config.env and the metrics scrape reach the right pods"
+	@python3 -B scripts/test-helm-app-env.py
+	@echo "==> the partition and rollup CronJobs can run in every month, and twice"
+	@python3 -B scripts/test-helm-database-jobs.py
 	@echo "==> remote-probe flag renders only with an explicit secret reference"
 	@./scripts/helm-probes-check.sh
 	@python3 -B scripts/test-helm-probe-installer.py

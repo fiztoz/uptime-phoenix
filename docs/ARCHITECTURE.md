@@ -926,15 +926,27 @@ CREATE TABLE notification_sent_history (
 
 ### Partition Management
 
-A monthly cron job (or application-scheduled task) runs:
+Partition `pYYYYMM` holds the checks of that month. The last partition, `pmax`, has
+no upper bound and takes every later check. So a missing month never loses a check,
+but `pmax` then grows and is read for every query on recent data.
+
+Migration 001 creates the months up to `p202706` and `pmax`. Later months are split
+off from `pmax`; `ADD PARTITION` is refused while it exists:
 
 ```sql
-ALTER TABLE heartbeats ADD PARTITION (
-    PARTITION p202701 VALUES LESS THAN (UNIX_TIMESTAMP('2027-02-01 00:00:00'))
+ALTER TABLE heartbeats REORGANIZE PARTITION pmax INTO (
+    PARTITION p202707 VALUES LESS THAN (UNIX_TIMESTAMP('2027-08-01 00:00:00')),
+    PARTITION pmax VALUES LESS THAN MAXVALUE
 );
 -- And drops partitions older than retention period:
-ALTER TABLE heartbeats DROP PARTITION p202506;
+ALTER TABLE heartbeats DROP PARTITION p202606;
 ```
+
+The Helm CronJob `cronJobs.partition` (off by default) does this every month with
+`charts/uptime-phoenix/files/partition-manage.sh`, three months ahead. Outside
+Kubernetes run `scripts/ops/partition-manage.sh`. It adds all missing months at once,
+so it can start late. Checks that are already in `pmax` are then copied to the
+partition of their month, which blocks writes to the table until it is done.
 
 ### Common Queries
 
@@ -2666,16 +2678,30 @@ database profiling work.
 
 ### Metrics (`/metrics` endpoint)
 
-Exposed via `prometheus/client_golang`, behind API-key Basic Auth:
+Exposed via `prometheus/client_golang` to an administrator's API key with the
+`metrics` scope (`Authorization: ApiKey <key>`, or the key as Basic Auth user name):
 
 | Metric | Type | Labels |
 |---|---|---|
 | `phoenix_monitor_status` | Gauge | `monitor_id`, `monitor_name`, `type` |
 | `phoenix_monitor_latency_ms` | Gauge | `monitor_id`, `monitor_name` |
+| `phoenix_monitor_cert_days_remaining` | Gauge | `monitor_id`, `monitor_name` |
 | `phoenix_heartbeats_total` | Counter | `monitor_id`, `status` |
 | `phoenix_notifications_sent_total` | Counter | `provider`, `status` |
 | `phoenix_ws_connections_active` | Gauge | — (used by HPA) |
 | `phoenix_monitors_active` | Gauge | — |
+
+`phoenix_notifications_sent_total` is registered but not filled yet.
+
+The per-monitor series are built on each scrape from the database
+(`services.MonitorMetricsService`), for active monitors only. So they survive a
+restart, and a paused, deleted or renamed monitor leaves no series behind. The
+heartbeat counter is the exception: each process counts the `heartbeat` events of
+the bus from its start.
+
+The process with the HTTP API exposes them: the single pod, or in split mode every
+API replica. Workers have no HTTP server. Replicas expose the same monitors, so
+queries must take `max by (job, monitor_id, …)` and not the sum.
 
 ### Logging
 
