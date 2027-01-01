@@ -126,11 +126,8 @@ func (checker GRPCChecker) Check(ctx context.Context, config map[string]any) (po
 
 	// Create the gRPC health client and perform the check.
 	healthClient := grpc_health_v1.NewHealthClient(conn)
-	healthCheckCtx, healthCancel := context.WithTimeout(checkCtx, time.Duration(timeoutSec*float64(time.Second))/2)
-	defer healthCancel()
-
 	healthStart := time.Now()
-	resp, err := healthClient.Check(healthCheckCtx, &grpc_health_v1.HealthCheckRequest{Service: serviceName})
+	resp, err := healthClient.Check(checkCtx, &grpc_health_v1.HealthCheckRequest{Service: serviceName})
 	latencyMs = time.Since(healthStart).Milliseconds()
 
 	if err != nil {
