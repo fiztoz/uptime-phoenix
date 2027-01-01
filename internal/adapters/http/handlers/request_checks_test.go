@@ -14,9 +14,9 @@ import (
 	"github.com/fiztoz/uptime-phoenix/internal/adapters/http/handlers"
 )
 
-// decodeSingleError asserts that a refused request carries one error object and
+// requireSingleError asserts that a refused request carries one error object and
 // nothing after it.
-func decodeSingleError(t *testing.T, rec *httptest.ResponseRecorder) string {
+func requireSingleError(t *testing.T, rec *httptest.ResponseRecorder) {
 	t.Helper()
 	var body struct {
 		Error string `json:"error"`
@@ -31,7 +31,6 @@ func decodeSingleError(t *testing.T, rec *httptest.ResponseRecorder) string {
 	if decoder.More() {
 		t.Fatal("refused request was answered a second time after its error")
 	}
-	return body.Error
 }
 
 func TestAlertHandlers_ListStopsAtInvalidFilter(t *testing.T) {
@@ -45,7 +44,7 @@ func TestAlertHandlers_ListStopsAtInvalidFilter(t *testing.T) {
 			if rec.Code != http.StatusBadRequest {
 				t.Fatalf("status = %d, want 400", rec.Code)
 			}
-			decodeSingleError(t, rec)
+			requireSingleError(t, rec)
 		})
 	}
 }
@@ -66,7 +65,7 @@ func TestMaintenanceHandlers_RefusedMonitorSetStoresNothing(t *testing.T) {
 	if rec.Code != http.StatusNotFound {
 		t.Fatalf("create = %d, want 404", rec.Code)
 	}
-	decodeSingleError(t, rec)
+	requireSingleError(t, rec)
 	windows, err := h.maintSvc.ListAll(t.Context())
 	if err != nil {
 		t.Fatal(err)
@@ -88,7 +87,7 @@ func TestMaintenanceHandlers_RefusedMonitorSetStoresNothing(t *testing.T) {
 	if rec.Code != http.StatusNotFound {
 		t.Fatalf("update = %d, want 404", rec.Code)
 	}
-	decodeSingleError(t, rec)
+	requireSingleError(t, rec)
 	stored, err := h.maintSvc.GetByID(t.Context(), created.ID)
 	if err != nil {
 		t.Fatal(err)
@@ -117,7 +116,7 @@ func TestNotificationHandlers_MalformedLinkBodyChangesNothing(t *testing.T) {
 	if rec.Code != http.StatusBadRequest {
 		t.Fatalf("attach = %d, want 400", rec.Code)
 	}
-	decodeSingleError(t, rec)
+	requireSingleError(t, rec)
 	if h.monLinks.hasLink(h.monitorBID, id) {
 		t.Fatal("a refused attach linked the channel")
 	}
@@ -151,7 +150,7 @@ func TestInvestigationHandlers_StopAtInvalidArgument(t *testing.T) {
 			if rec.Code != http.StatusBadRequest {
 				t.Fatalf("status = %d, want 400", rec.Code)
 			}
-			decodeSingleError(t, rec)
+			requireSingleError(t, rec)
 		})
 	}
 }
