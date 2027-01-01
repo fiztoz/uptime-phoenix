@@ -520,6 +520,11 @@ func Run(cfg Config) error {
 
 	isAPI := cfg.Mode == "all" || cfg.Mode == "api"
 	isWorker := cfg.Mode == "all" || cfg.Mode == "worker"
+	if isAPI {
+		// Only the API serves /metrics. In split mode the workers' checks reach
+		// it over the bus.
+		go services.CountHeartbeats(bus.Subscribe("heartbeat"), metricsExporter)
+	}
 	var historyDone chan struct{}
 	if isWorker {
 		historyDone = make(chan struct{})
@@ -917,6 +922,11 @@ func Run(cfg Config) error {
 		summaries = sqliterepo.NewMonitorRepo(db)
 	}
 	healthSummary := services.NewHealthSummaryService(accessSvc, summaries)
+	latestHeartbeats, ok := repos.heartbeat.(ports.HeartbeatBatchReader)
+	if !ok {
+		return fmt.Errorf("heartbeat repository does not support batched latest reads")
+	}
+	metricsExporter.SetMonitorReader(services.NewMonitorMetricsService(summaries, latestHeartbeats, repo.NewCertificateDaysStore(db)))
 	var regions *services.MonitorRegionsService
 	if cfg.ProbesEnabled {
 		regions = services.NewMonitorRegionsService(healthSvc, cfg.JWTSecret)

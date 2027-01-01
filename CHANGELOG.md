@@ -104,6 +104,14 @@ at the bottom.
   as changed.
 - The Uptime Kuma import reads the length of maintenance windows in seconds. Two hours became
   120 hours. Basic authentication is imported, and other sign-in methods are reported.
+- Prometheus shows the monitors with status, latency and certificate days. Import the Grafana
+  dashboard again.
+- The PodMonitor of the Helm chart can sign in, and it scrapes only the API pods.
+- In split mode, `config.env` of the Helm chart also reaches the worker, for example
+  `HEARTBEAT_RETENTION_DAYS`.
+- The monthly partition job no longer fails from June 2027 on.
+- Hourly and daily statistics count all checks.
+- A failed or incomplete web build stops the image and release builds.
 
 ### Changed
 

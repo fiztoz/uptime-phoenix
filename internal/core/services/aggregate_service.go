@@ -14,6 +14,9 @@ import (
 // AggregateService handles rollup computation from raw heartbeats.
 // It reads heartbeats from the repository, groups them into time buckets,
 // and writes aggregated statistics to the heartbeat_1m/1h/1d tables.
+//
+// A saved bucket replaces the stored one, so every rollup starts at the
+// beginning of its first bucket. The rest of a bucket would replace the whole.
 type AggregateService struct {
 	heartbeats ports.HeartbeatRepository
 	monitors   ports.MonitorRepository
@@ -54,6 +57,7 @@ func (s *AggregateService) Rollup1m(ctx context.Context, from, to time.Time) err
 		return fmt.Errorf("listing active monitors: %w", err)
 	}
 
+	from = from.UTC().Truncate(time.Minute) // See AggregateService.
 	for _, m := range monitors {
 		if err := s.rollup1mForMonitor(ctx, m.ID, from, to); err != nil {
 			s.logger.Error("aggregate: rollup1m failed for monitor",
@@ -95,6 +99,7 @@ func (s *AggregateService) Rollup1h(ctx context.Context, from, to time.Time) err
 		return fmt.Errorf("listing active monitors: %w", err)
 	}
 
+	from = from.UTC().Truncate(time.Hour) // See AggregateService.
 	for _, m := range monitors {
 		if err := s.rollup1hForMonitor(ctx, m.ID, from, to); err != nil {
 			s.logger.Error("aggregate: rollup1h failed for monitor",
@@ -135,6 +140,7 @@ func (s *AggregateService) Rollup1d(ctx context.Context, from, to time.Time) err
 		return fmt.Errorf("listing active monitors: %w", err)
 	}
 
+	from = from.UTC().Truncate(24 * time.Hour) // See AggregateService.
 	for _, m := range monitors {
 		if err := s.rollup1dForMonitor(ctx, m.ID, from, to); err != nil {
 			s.logger.Error("aggregate: rollup1d failed for monitor",

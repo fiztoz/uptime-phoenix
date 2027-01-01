@@ -23,19 +23,43 @@ deploy/grafana/
 
 ## Metrics this integration uses
 
-All panels are built **only** from metrics Uptime Phoenix actually registers in
-`internal/adapters/metrics/prometheus.go`:
+All panels are built **only** from metrics Uptime Phoenix actually exposes
+(`internal/adapters/metrics/`):
 
 | Metric | Type | Labels | Used by |
 |---|---|---|---|
 | `phoenix_monitor_status` | gauge | `monitor_id`, `monitor_name`, `type` | UP/DOWN stats, status timeline, status table |
 | `phoenix_monitor_latency_ms` | gauge | `monitor_id`, `monitor_name` | Latency time series |
+| `phoenix_monitor_cert_days_remaining` | gauge | `monitor_id`, `monitor_name` | _(available, not on this dashboard)_ |
 | `phoenix_heartbeats_total` | counter | `monitor_id`, `status` | Heartbeats/sec stat, heartbeat-rate-by-status series |
 | `phoenix_monitors_active` | gauge | _(none)_ | Active Monitors stat |
-| `phoenix_notifications_sent_total` | counter | `provider`, `status` | _(available, not on this dashboard)_ |
+| `phoenix_notifications_sent_total` | counter | `provider`, `status` | _(reserved, not filled yet)_ |
 | `phoenix_ws_connections_active` | gauge | _(none)_ | _(available, not on this dashboard)_ |
 
-`phoenix_monitor_status` values: **0 = DOWN, 1 = UP, 2 = PENDING, 3 = MAINTENANCE**.
+`phoenix_monitor_status` values: **0 = DOWN, 1 = UP, 2 = PENDING, 3 = MAINTENANCE,
+4 = UNKNOWN** (no result yet, or no fresh result from the regions).
+
+- Every scrape reads the stored state, so the values are right directly after a
+  restart. If the database cannot be read, the scrape fails; it never reports
+  "0 down" instead.
+- Only active monitors have series. A paused or deleted monitor disappears with
+  the next scrape.
+- The latency is absent when the last check measured none. The certificate days
+  are those the last check saw. With several regions they are the smallest value.
+- The heartbeat counter starts at 0 in each process and counts the checks of the
+  hub's own workers, not those of remote probes.
+
+### Split mode and several API replicas
+
+The API pods expose `/metrics`, for the whole installation. Workers have no HTTP
+server and are not scraped; their checks reach the API through the database and
+Redis. Every API replica exposes the same monitors, so do not add the replicas
+up. The dashboard uses `max by (job, monitor_id, …)` for that; do the same in
+your own queries and alerts:
+
+```promql
+count(max by (job, monitor_id, monitor_name) (phoenix_monitor_status) == 0)
+```
 
 The dashboard uses a `$datasource` (Prometheus) template variable and a
 `$monitor` variable populated from
@@ -49,13 +73,11 @@ hard-coded — every panel references `${datasource}`.
 Uptime Phoenix's `/metrics` route is guarded by the API-key middleware
 (`internal/adapters/http/middleware/apikey.go`). It accepts:
 
-- **`Authorization: ApiKey <plaintext>`** — the middleware takes the plaintext,
-  SHA-256-hashes it, and looks the hash up. **This is the supported path.**
-- A `Basic ` branch exists but uses the **raw base64 blob** after `Basic ` as the
-  key *without decoding it*, so a normal HTTP Basic Auth client (which sends
-  `base64("user:pass")`) will **not** match the stored hash. Use the `ApiKey`
-  form instead. The `basic_auth` snippets in the config files are included only
-  for completeness and are commented out / marked as non-working.
+- **`Authorization: ApiKey <plaintext>`** — the recommended form.
+- **HTTP Basic Auth** with the API key as the user name. The password is ignored.
+
+`Authorization: Bearer` is refused. The key needs the `metrics` scope and must
+belong to an administrator, because the metrics name every active monitor.
 
 ### Get a Uptime Phoenix API key
 
@@ -145,7 +167,7 @@ pick your Prometheus data source when prompted (it maps to `$datasource`).
 The Uptime Phoenix Helm chart can have Prometheus Operator scrape `/metrics` directly
 via a `PodMonitor` — set `prometheus.podMonitor.enabled=true` and
 `prometheus.apiKey=<phx_...>` in `values.yaml` (see
-`charts/uptime-phoenix/templates/podmonitor.yaml`). Once Prometheus is scraping
+`charts/uptime-phoenix/templates/podmonitor.yaml`). It scrapes the API pods only. Once Prometheus is scraping
 Uptime Phoenix, add it as a Grafana data source and import
 `dashboards/phoenix-overview.json` exactly as above — the dashboard is
 deployment-agnostic.
@@ -154,8 +176,7 @@ deployment-agnostic.
 
 ## Validation
 
-All YAML and the dashboard JSON in this directory parse cleanly, and every
-PromQL expression references a metric/label that genuinely exists in
-`internal/adapters/metrics/prometheus.go`. If you have `promtool`, you can
+All YAML and the dashboard JSON in this directory parse cleanly, and a test in
+`internal/adapters/metrics/` checks that every metric on the dashboard is exposed. If you have `promtool`, you can
 additionally check the scrape config with
 `promtool check config prometheus.yml`.

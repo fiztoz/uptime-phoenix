@@ -148,8 +148,8 @@ IMPLEMENTATION_STATUS). The systemd path is:
 3. activation (enrolled, config applied);
 4. cleanup.
 
-The only open item is the optional Docker container path. Its seams are image
-metadata, archive and snapshot. Before starting it, read
+The [Docker container path](M8_DOCKER_INSTALL.md) passed its own matrix on real hosts
+later (AWS run `1a4e47cca4db`), so nothing of M8 is open. For changes, read
 [cleanup](M8_CLEANUP.md), [installer API](M8_INSTALL_API.md) and
 [activation](M8_ACTIVATION.md). The history below is retained for context.
 

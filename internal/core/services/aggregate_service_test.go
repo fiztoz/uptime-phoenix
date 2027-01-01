@@ -343,6 +343,48 @@ func TestRollup1d_MergesFrom1h(t *testing.T) {
 	}
 }
 
+// The hub repeats each rollup with a window that ends now and starts at any time
+// within a bucket. Repeating it must not shrink a bucket that was complete.
+func TestRollups_KeepWholeBuckets(t *testing.T) {
+	hbRepo := newAggFakeHeartbeatRepo()
+	svc := NewAggregateService(hbRepo, &fakeMonitorRepo{monitors: []*domain.Monitor{{ID: 1, Active: true}}}, testLogger())
+	ctx := t.Context()
+	day := time.Date(2027, 1, 1, 0, 0, 0, 0, time.UTC)
+	for at := day; at.Before(day.Add(2 * time.Hour)); at = at.Add(20 * time.Second) {
+		hbRepo.heartbeats = append(hbRepo.heartbeats, &domain.Heartbeat{MonitorID: 1, Status: domain.StatusUp, Time: at})
+	}
+	end := day.Add(2 * time.Hour)
+
+	if err := svc.Rollup1m(ctx, day.Add(30*time.Second), end); err != nil {
+		t.Fatal(err)
+	}
+	if got := hbRepo.aggs1m[1][0].TotalChecks; got != 3 {
+		t.Errorf("the first minute has %d checks, want 3", got)
+	}
+
+	hbRepo.aggs1m = make(map[int64][]*ports.Aggregate1m)
+	if err := svc.Rollup1m(ctx, day, end); err != nil {
+		t.Fatal(err)
+	}
+	if err := svc.Rollup1h(ctx, day.Add(50*time.Minute), end); err != nil {
+		t.Fatal(err)
+	}
+	if got := hbRepo.aggs1h[1][0].TotalChecks; got != 180 {
+		t.Errorf("the first hour has %d checks, want 180", got)
+	}
+
+	hbRepo.aggs1h = make(map[int64][]*ports.Aggregate1h)
+	if err := svc.Rollup1h(ctx, day, end); err != nil {
+		t.Fatal(err)
+	}
+	if err := svc.Rollup1d(ctx, day.Add(30*time.Minute), end); err != nil {
+		t.Fatal(err)
+	}
+	if got := hbRepo.aggs1d[1][0].TotalChecks; got != 360 {
+		t.Errorf("the day has %d checks, want 360", got)
+	}
+}
+
 func TestGetUptimePercent_AllUp(t *testing.T) {
 	hbRepo := newAggFakeHeartbeatRepo()
 	monRepo := &fakeMonitorRepo{}
