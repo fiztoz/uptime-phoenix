@@ -132,8 +132,9 @@ func feishuAnswer(body io.Reader) error {
 		Code int    `json:"code"`
 		Msg  string `json:"msg"`
 	}
-	// An answer in another form says nothing about a refusal.
-	if json.Unmarshal(raw, &answer) != nil || answer.Code == 0 || answer.Code == http.StatusOK {
+	// An answer in another form leaves the code at 0 and says nothing about a refusal.
+	_ = json.Unmarshal(raw, &answer)
+	if answer.Code == 0 || answer.Code == http.StatusOK {
 		return nil
 	}
 	refusal := fmt.Errorf("feishu: api error code %d: %s", answer.Code, answer.Msg)
