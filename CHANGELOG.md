@@ -112,6 +112,8 @@ at the bottom.
 - The monthly partition job no longer fails from June 2027 on.
 - Hourly and daily statistics count all checks.
 - A failed or incomplete web build stops the image and release builds.
+- With SQLite, the preflight of a probe installation is no longer refused while the hub stores
+  other things.
 
 ### Changed
 
