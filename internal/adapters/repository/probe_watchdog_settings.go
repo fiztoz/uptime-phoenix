@@ -60,6 +60,17 @@ func (r *ProbeWatchdogSettingsStore) Get(ctx context.Context, probeID string) (d
 // links. A same-value retry at the current revision is a no-op. Channel deletion
 // removes its link by FK and will change the complete configuration hash.
 func (r *ProbeWatchdogSettingsStore) Replace(ctx context.Context, probeID string, expectedRevision int64, desired domain.ProbeWatchdogSettings) (domain.ProbeWatchdogSettings, error) {
+	return r.save(ctx, probeID, expectedRevision, desired, true)
+}
+
+// Restore saves the first settings of a probe and returns ErrConflict when it
+// already has some. Like ProbeAlertChannelStore.Restore it also accepts a
+// disabled probe.
+func (r *ProbeWatchdogSettingsStore) Restore(ctx context.Context, probeID string, settings domain.ProbeWatchdogSettings) (domain.ProbeWatchdogSettings, error) {
+	return r.save(ctx, probeID, 0, settings, false)
+}
+
+func (r *ProbeWatchdogSettingsStore) save(ctx context.Context, probeID string, expectedRevision int64, desired domain.ProbeWatchdogSettings, enabledOnly bool) (domain.ProbeWatchdogSettings, error) {
 	var out domain.ProbeWatchdogSettings
 	if r == nil || r.db == nil || !domain.ValidHubID(probeID) || expectedRevision < 0 || domain.ValidateProbeWatchdogSettings(desired) != nil {
 		return out, domain.ErrValidation
@@ -69,7 +80,7 @@ func (r *ProbeWatchdogSettingsStore) Replace(ctx context.Context, probeID string
 	err := runConfigAuthorityTx(ctx, r.db, func(ctx context.Context, tx bun.Tx) error {
 		// Use the same registration-first ordering as source preparation/runtime
 		// transactions. The lock also serializes first-write contenders.
-		if err := requireRemoteWatchdogRegistration(ctx, tx, probeID, true); err != nil {
+		if err := requireRemoteWatchdogRegistration(ctx, tx, probeID, enabledOnly); err != nil {
 			return err
 		}
 		current, err := readProbeWatchdogSettings(ctx, tx, probeID)

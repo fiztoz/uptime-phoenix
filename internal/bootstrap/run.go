@@ -329,6 +329,10 @@ func Run(cfg Config) error {
 	backupSvc.SetMonitorService(monitorSvc)
 	backupSvc.SetProxyService(proxySvc)
 	backupSvc.SetMonitorGroupService(monitorGroupSvc)
+	backupSvc.SetEscalationRepos(repos.escalationPolicy, repos.escalationAssign)
+	backupSvc.SetProbeAlertSettings(repo.NewProbeAlertChannelStore(db), repo.NewProbeWatchdogSettingsStore(db))
+	backupSvc.SetIncidentUpdateRepo(repos.incidentUpdate)
+	backupSvc.SetCronEvaluator(cronEval)
 
 	configSvc := services.NewConfigService(
 		repos.configKey,
@@ -350,6 +354,7 @@ func Run(cfg Config) error {
 	configSvc.SetProbeAssignments(repos.probeAssignments)
 	configSvc.SetAggregatePagingEnabled(cfg.ProbesAggregatePagingEnabled)
 	configSvc.SetFleetActivationGate(fleetGate)
+	configSvc.SetCronEvaluator(cronEval)
 
 	// Wire automatic alerting: the dispatcher turns confirmed status transitions
 	// into notifications (with maintenance suppression and resend throttling).

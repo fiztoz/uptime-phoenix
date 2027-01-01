@@ -120,7 +120,7 @@ func TestConfigFileDecidesTheBrandingOfAPage(t *testing.T) {
 		if err != nil || page.ShowPoweredBy != step.want {
 			t.Fatalf("%s: shown=%t, want %t (%v)", step.name, page.ShowPoweredBy, step.want, err)
 		}
-		if opposite := !step.want; statusPageEqual(page, ConfigStatusPage{
+		if opposite := !step.want; svc.statusPageEqual(page, ConfigStatusPage{
 			Slug: "page", Title: "Page", DashboardStyle: page.DashboardStyle, Published: &page.Published, ShowPoweredBy: &opposite,
 		}) {
 			t.Fatalf("%s: a changed choice is not seen", step.name)

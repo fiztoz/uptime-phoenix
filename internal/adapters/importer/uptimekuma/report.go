@@ -37,6 +37,8 @@ type Report struct {
 	MaintenanceMonitors  int          `json:"maintenance_monitors"`
 	Skipped              []SkipReason `json:"skipped"`
 	SkipCount            int          `json:"skip_count"`
+	// Adjusted lists converted entities with a value that had to be changed.
+	Adjusted []SkipReason `json:"adjusted,omitempty"`
 }
 
 // WriteReport writes a JSON report with mode 0600.
