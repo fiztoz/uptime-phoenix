@@ -11,7 +11,7 @@ func decodeConfigChannelForTarget(data []byte, local bool) (ConfigChannel, error
 	if _, err := decodeConfigFields(data, &channel, "id version type name active config include_ack_url", "template_id"); err != nil {
 		return channel, err
 	}
-	if channel.ID <= 0 || channel.Version <= 0 || !notificationProvider(channel.Type) || !validConfigName(channel.Name) || !local && channel.IncludeAckURL || channel.TemplateID != nil && *channel.TemplateID <= 0 || !validConfigExtension(channel.Config, MaxConfigObjectBytes) {
+	if channel.ID <= 0 || channel.Version <= 0 || !notificationProvider(channel.Type) || !validConfigName(channel.Name, local) || !local && channel.IncludeAckURL || channel.TemplateID != nil && *channel.TemplateID <= 0 || !validConfigExtension(channel.Config, MaxConfigObjectBytes) {
 		return channel, errors.New("invalid channel identity, provider, metadata, config, or remote acknowledgement setting")
 	}
 	return channel, nil
@@ -27,7 +27,7 @@ func decodeConfigTemplate(data []byte) (ConfigTemplate, error) {
 	default:
 		return template, errors.New("unsupported template provider")
 	}
-	if template.ID <= 0 || template.Version <= 0 || !validConfigName(template.Name) || len(template.TitleTemplate) > 1000 || len(template.BodyTemplate) > 64<<10 || !validConfigExtension(template.Config, MaxTemplateConfigBytes) {
+	if template.ID <= 0 || template.Version <= 0 || !validConfigName(template.Name, false) || len(template.TitleTemplate) > 1000 || len(template.BodyTemplate) > 64<<10 || !validConfigExtension(template.Config, MaxTemplateConfigBytes) {
 		return template, errors.New("invalid template identity, metadata, or object bounds")
 	}
 	return template, nil
@@ -72,7 +72,7 @@ func decodeConfigProxy(data []byte) (ConfigProxy, error) {
 	return proxy, nil
 }
 
-func decodeConfigEscalation(data []byte) (ConfigEscalation, error) {
+func decodeConfigEscalationForTarget(data []byte, local bool) (ConfigEscalation, error) {
 	var policy ConfigEscalation
 	fields, err := decodeConfigFields(data, &policy, "id version enabled steps", "")
 	if err != nil {
@@ -81,7 +81,9 @@ func decodeConfigEscalation(data []byte) (ConfigEscalation, error) {
 	if policy.ID <= 0 || policy.Version <= 0 {
 		return policy, errors.New("invalid escalation identity/version")
 	}
-	policy.Steps, err = decodeConfigList(fields["steps"], 20, decodeConfigEscalationStep)
+	policy.Steps, err = decodeConfigList(fields["steps"], 20, func(data []byte) (ConfigEscalationStep, error) {
+		return decodeConfigEscalationStepForTarget(data, local)
+	})
 	if err != nil {
 		return policy, err
 	}
@@ -93,12 +95,15 @@ func decodeConfigEscalation(data []byte) (ConfigEscalation, error) {
 	return policy, nil
 }
 
-func decodeConfigEscalationStep(data []byte) (ConfigEscalationStep, error) {
+// decodeConfigEscalationStepForTarget accepts a step without channels only in
+// the local dialect: deleting a step's only channel leaves it behind, and the
+// hub's escalations name their next step by number.
+func decodeConfigEscalationStepForTarget(data []byte, local bool) (ConfigEscalationStep, error) {
 	var step ConfigEscalationStep
 	if _, err := decodeConfigFields(data, &step, "step delay_seconds notification_ids", ""); err != nil {
 		return step, err
 	}
-	if step.Step <= 0 || step.DelaySeconds < 0 || step.DelaySeconds > 7*24*60*60 || step.DelaySeconds%60 != 0 || len(step.NotificationIDs) == 0 || !validConfigIDs(step.NotificationIDs, MaxConfigDependencies) {
+	if step.Step <= 0 || step.DelaySeconds < 0 || step.DelaySeconds > 7*24*60*60 || step.DelaySeconds%60 != 0 || !local && len(step.NotificationIDs) == 0 || !validConfigIDs(step.NotificationIDs, MaxConfigDependencies) {
 		return step, errors.New("invalid escalation order, minute-based delay, or channels")
 	}
 	return step, nil

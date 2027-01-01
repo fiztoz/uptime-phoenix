@@ -31,8 +31,9 @@ and reconciling stream cursors before resuming workers.
 **User sessions after a hub database restore.** Session JWTs are signed with
 `JWT_SECRET` and are not stored in the database, so restoring the database does not
 end them. If the restored hub runs with the same `JWT_SECRET`, which is the usual
-case, every session issued before the restore stays valid until it expires
-(`JWT_EXPIRE_HOURS`, 24 by default). The restored database also brings back the API
+case, a session issued before the restore stays valid until it expires
+(`JWT_EXPIRE_HOURS`, 24 by default), as long as the restored account has the password
+the session was opened under. The restored database also brings back the API
 keys that existed at backup time, including any revoked after it.
 
 If the restore follows a suspected compromise or credential leak:
@@ -799,7 +800,8 @@ which then refuses the real owner too. To unlock an account immediately:
 
 1. **Admin action (preferred).** Another admin sets the user's password, or re-activates the
    account, through `PUT /api/users/:id` (Settings, Users). Either clears every lockout on
-   that account in the API pod that handles the request.
+   that account in the API pod that handles the request. Setting the password also ends every
+   session of that account, including your own if it is your account. API keys keep working.
 2. **Restart.** Counters are in memory per API process, so restarting the API pods
    (`kubectl rollout restart deployment/<release>-api`, or the all-in-one Deployment) clears
    all of them. With several API replicas, a lockout only exists on the replica that counted

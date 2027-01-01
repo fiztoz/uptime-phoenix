@@ -9,7 +9,7 @@ import (
 	"github.com/fiztoz/uptime-phoenix/internal/core/services"
 )
 
-// errAccessDenied signals that an access check failed and the HTTP response
+// errAccessDenied signals that a check refused the request and the HTTP response
 // has ALREADY been written by the check itself. Callers must stop immediately
 // and return it; Echo's error handler skips responses that are already
 // committed, so no second body is written.

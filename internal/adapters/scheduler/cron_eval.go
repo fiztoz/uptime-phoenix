@@ -2,6 +2,7 @@
 package scheduler
 
 import (
+	"strings"
 	"time"
 
 	"github.com/robfig/cron/v3"
@@ -14,6 +15,9 @@ type CronEvaluator struct{}
 func NewCronEvaluator() *CronEvaluator {
 	return &CronEvaluator{}
 }
+
+// maxCronExpressionBytes is the longest expression a region accepts.
+const maxCronExpressionBytes = 4096
 
 var maintenanceCronParser = cron.NewParser(cron.Minute | cron.Hour | cron.Dom | cron.Month | cron.Dow | cron.Descriptor)
 
@@ -75,4 +79,18 @@ func (CronEvaluator) StartsWithin(expr string, now, until time.Time, loc *time.L
 		}
 	}
 	return !next.IsZero() && !next.After(until)
+}
+
+// StartsEver reports whether expr is a schedule with a start after now. A zone
+// inside the expression must name a place, not the host's own setting.
+func (CronEvaluator) StartsEver(expr string, now time.Time, loc *time.Location) bool {
+	if loc == nil {
+		loc = time.UTC
+	}
+	fields := strings.Fields(expr)
+	if len(fields) == 0 || fields[0] == "TZ=Local" || fields[0] == "CRON_TZ=Local" || len(expr) > maxCronExpressionBytes {
+		return false
+	}
+	sched, err := maintenanceCronParser.Parse(expr)
+	return err == nil && !sched.Next(now.In(loc)).IsZero()
 }

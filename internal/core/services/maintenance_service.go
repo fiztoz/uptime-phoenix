@@ -44,10 +44,23 @@ func (s *MaintenanceService) SetAnnouncementNotifier(n maintenanceAnnouncementNo
 
 // Create creates a new maintenance window after validating timezone.
 func (s *MaintenanceService) Create(ctx context.Context, mw *domain.MaintenanceWindow) error {
-	if err := normalizeAndValidateWindow(mw); err != nil {
+	if err := s.validateWindow(mw); err != nil {
 		return err
 	}
 	return s.repo.Create(ctx, mw)
+}
+
+// validateWindow also asks the scheduler whether a cron expression can start, so
+// a typing mistake is refused instead of leaving a window that never applies.
+func (s *MaintenanceService) validateWindow(mw *domain.MaintenanceWindow) error {
+	if err := normalizeAndValidateWindow(mw); err != nil {
+		return err
+	}
+	checker, ok := s.cronEval.(ports.CronScheduleChecker)
+	if mw.Strategy == "cron" && ok && !checker.StartsEver(mw.CronExpr, time.Now().UTC(), locationForTimezone(mw.Timezone)) {
+		return fmt.Errorf("%w: cron_expr is not a schedule that ever starts", domain.ErrValidation)
+	}
+	return nil
 }
 
 // normalizeAndValidateWindow forces UTC bounds, defaults empty timezone to UTC,
@@ -59,7 +72,8 @@ func normalizeAndValidateWindow(mw *domain.MaintenanceWindow) error {
 		tz = "UTC"
 		mw.Timezone = tz
 	}
-	if _, err := time.LoadLocation(tz); err != nil {
+	// "Local" would mean a different time on every host.
+	if _, err := time.LoadLocation(tz); err != nil || tz == "Local" {
 		return fmt.Errorf("%w: invalid timezone %q", domain.ErrValidation, mw.Timezone)
 	}
 	return validateWindowShape(mw)
@@ -85,7 +99,7 @@ func validateWindowShape(mw *domain.MaintenanceWindow) error {
 		if strings.TrimSpace(mw.CronExpr) == "" {
 			return fmt.Errorf("%w: cron maintenance windows need cron_expr", domain.ErrValidation)
 		}
-		if mw.Duration <= 0 {
+		if mw.Duration <= 0 || mw.Duration > domain.MaxConfigMinutes {
 			return fmt.Errorf("%w: cron maintenance windows need a positive duration (minutes)", domain.ErrValidation)
 		}
 	default:
@@ -153,7 +167,7 @@ func (s *MaintenanceService) ListForMonitors(ctx context.Context, monitorIDs []i
 
 // Update updates a maintenance window after validating timezone.
 func (s *MaintenanceService) Update(ctx context.Context, mw *domain.MaintenanceWindow) error {
-	if err := normalizeAndValidateWindow(mw); err != nil {
+	if err := s.validateWindow(mw); err != nil {
 		return err
 	}
 	return s.repo.Update(ctx, mw)

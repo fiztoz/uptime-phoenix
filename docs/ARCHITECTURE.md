@@ -1638,9 +1638,12 @@ export const realtime = createWsStore(`${location.protocol === 'https:' ? 'wss' 
 5. **JWT verification:** Protected HTTP middleware and WebSocket admission call
    `AuthService.VerifyToken`, which verifies the JWT and loads its current user.
    Missing or inactive accounts are rejected even if the token has not expired;
-   principal-storage failures fail closed. WebSocket sessions retain the signed
+   principal-storage failures fail closed. Session tokens and pending 2FA tickets also
+   carry a keyed digest of the password hash they were issued under, so setting a new
+   password ends them on the next request; tokens without it, issued by older versions,
+   end when the account row next changes. WebSocket sessions retain the signed
    expiry and close at that deadline. They also revalidate periodically and when
-   `access.invalidate` reports a user change, so deactivation or deletion closes
+   `access.invalidate` reports a user change, so deactivation, deletion or a new password closes
    an already-open connection while ordinary grant changes refresh its snapshot.
 6. **API keys:** `GET /metrics` and external API access use API keys (hashed in DB, shown once at creation).
    A request accepted with a key (active, unexpired, active owner, required scope) records
@@ -2303,8 +2306,9 @@ export const handle: Handle = async ({ event, resolve }) => {
 - Optional per-page SLA target (`status_pages.sla_target`, migration `018`). The public history
   page compares measured periods only when configured; `0` on update clears the target.
 - Optional password protection through the `PasswordHasher` port (8–72-byte
-  access codes, five verification attempts per client/page per minute; Redis
-  shares the limiter across API pods when configured)
+  access codes, five verification attempts per client/page per minute, counted
+  together for the page, its feeds and its sign-up form; Redis shares the
+  limiter across API pods when configured)
 - Protected Atom and iCalendar subscriptions use a purpose-bound, page-scoped
   feed capability minted only after access-code verification. Feed tokens are
   bound to the current bcrypt hash, so changing the page code revokes existing

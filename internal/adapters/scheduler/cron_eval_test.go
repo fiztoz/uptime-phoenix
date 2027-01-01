@@ -108,3 +108,16 @@ func TestMaintenanceCronBoundaries(t *testing.T) {
 		t.Fatal("cron boundaries or impossible schedule matched unexpectedly")
 	}
 }
+
+func TestCronStartsEver(t *testing.T) {
+	e := NewCronEvaluator()
+	now := time.Date(2026, 12, 1, 1, 0, 0, 0, time.UTC)
+	for expr, want := range map[string]bool{
+		"0 2 * * *": true, "@daily": true, "@every 5m": true, "CRON_TZ=Asia/Bangkok 0 2 * * *": true, "0 0 29 2 *": true,
+		"": false, "every night": false, "0 0 30 2 *": false, "0 0 2 * * *": false, "CRON_TZ=Local 0 2 * * *": false, "TZ=Local 0 2 * * *": false,
+	} {
+		if got := e.StartsEver(expr, now, nil); got != want {
+			t.Errorf("StartsEver(%q) = %v, want %v", expr, got, want)
+		}
+	}
+}

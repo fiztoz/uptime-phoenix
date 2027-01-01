@@ -216,7 +216,8 @@
   let selectedNotifToAdd = $state("");
   let selectedTagToAdd = $state("");
   let tagValueInput = $state("");
-  let showEditForm = $state(false);
+  /** The complete monitor the edit form opened on; null keeps the form closed. */
+  let editingMonitor = $state<Monitor | null>(null);
   let clearingHistory = $state(false);
   let actionLoading = $state(false);
   let historyClearedAt = $state<string | null>(null);
@@ -819,6 +820,22 @@
     }
   }
 
+  /**
+   * The page can show a live row before its details arrive, or details from
+   * before someone else's edit. The form saves every setting it holds, so it
+   * opens on the monitor as it is now or not at all.
+   */
+  async function openEditForm() {
+    const id = monitorId;
+    try {
+      const complete = await monitorsApi.get(id);
+      if (id === monitorId) editingMonitor = complete;
+    } catch (e: any) {
+      if (id === monitorId)
+        toast.error(e?.message || m.monitor_detail_page_load_failed());
+    }
+  }
+
   async function loadNotifications() {
     const id = monitorId;
     const generation = detailsGeneration;
@@ -1320,7 +1337,7 @@
           </button>
           <button
             type="button"
-            onclick={() => (showEditForm = true)}
+            onclick={openEditForm}
             class="inline-flex items-center gap-1.5 rounded-lg border border-border px-3 py-1.5 text-sm transition-colors hover:bg-accent"
           >
             <Pencil class="h-4 w-4" />
@@ -1827,13 +1844,13 @@
   {/if}
 </div>
 
-{#if showEditForm && monitor}
+{#if editingMonitor}
   <MonitorForm
-    {monitor}
+    monitor={editingMonitor}
     onSaved={() => {
-      showEditForm = false;
+      editingMonitor = null;
       loadDetails();
     }}
-    onClose={() => (showEditForm = false)}
+    onClose={() => (editingMonitor = null)}
   />
 {/if}

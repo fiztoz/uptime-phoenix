@@ -718,6 +718,24 @@ collection to 1,000, policy steps to 20,000 and relation rows to 262,144. Final 
 still obey all protocol limits. Source/encoding failures return fixed diagnostics and
 sentinels without credentials. No schema change or default startup wiring is added.
 
+Because the document is complete, one stored value it cannot carry would stop every
+check of its region. Resolution therefore replaces such values on copies, for local and
+remote probes alike (`probe_config_repair.go`): blank or overlong names, overlong texts,
+negative or oversized counters, surplus tags and status codes, a layout whose provider
+no longer matches its channel, and a proxy address that is not a bare host, which becomes
+a reserved name that never resolves. An escalation step whose only channel was deleted
+stays in the local document, because running escalations name steps by number, and sends
+nothing. Remote documents leave it out and add its wait to the next step, because older
+probes refuse it. The encoder leaves out maintenance windows that could never be active
+and uses UTC for a zone that cannot be loaded, as `MaintenanceService` does. Every
+replacement depends only on the source and the document's timestamps, so rebuilding gives
+the same bytes. Saving refuses these values (`domain/config_limits.go`).
+
+Anything else that validation refuses, such as monitor settings without an address,
+still blocks the region. The hub then starts without running its own checks, logs the
+setting's kind and ID, retries every few seconds, and keeps one refused copy rather than
+storing a new one each time.
+
 `LocalProbeConfigValidationService.ValidatePrepared` authenticates an exact positive
 local revision and passes its original bytes to `LocalConfigValidator`. It does not
 accept revision zero/latest. The adapter rechecks target and graph, requires installed
@@ -729,8 +747,8 @@ rules as CRUD through the nonmutating `ValidateNotificationTemplate` entry point
 Maintenance checks load the timezone and parse the evaluator's five-field/descriptor
 cron grammar, rejecting schedules with no next occurrence and host-specific `Local`
 zones. Proxy hosts must be valid host components, including unbracketed IPv6, rather
-than URLs or host:port strings. Errors expose fixed sections/indexes or service
-sentinels, never raw validator diagnostics. No checks or notifications execute.
+than URLs or host:port strings. Errors expose a fixed kind and the numeric ID of the
+setting or service sentinels, never raw validator diagnostics. No checks or notifications execute.
 
 Local push credentials are deliberately absent from snapshots, so the validator
 checks the registered push implementation/capabilities but does not call its

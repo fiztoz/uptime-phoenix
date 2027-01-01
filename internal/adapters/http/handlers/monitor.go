@@ -4,6 +4,7 @@ package handlers
 import (
 	"context"
 	"errors"
+	"fmt"
 	"log/slog"
 	"net/http"
 	"strconv"
@@ -296,6 +297,58 @@ func validateAcceptedStatusCodes(codes []string) error {
 	return domain.ValidateAcceptedStatusCodes(codes)
 }
 
+// monitorLimits are the submitted values that have an upper bound. A nil
+// pointer was not submitted.
+type monitorLimits struct {
+	Name, Description, Owner                  *string
+	Interval                                  int
+	RetryInterval, MaxRetries, ResendInterval *int
+	Config                                    map[string]any
+	StatusCodes                               []string
+}
+
+// validateMonitorLimits refuses a value that could not be carried in the
+// configuration a region runs on.
+func validateMonitorLimits(limits monitorLimits) error {
+	if limits.Name != nil {
+		if err := domain.ValidateConfigName(*limits.Name); err != nil {
+			return err
+		}
+	}
+	for _, text := range []struct {
+		field string
+		value *string
+	}{{"description", limits.Description}, {"owner", limits.Owner}} {
+		if text.value != nil {
+			if err := domain.ValidateConfigText(text.field, *text.value); err != nil {
+				return err
+			}
+		}
+	}
+	for _, count := range []struct {
+		field   string
+		value   *int
+		maximum int
+	}{
+		{"retry_interval", limits.RetryInterval, domain.MaxConfigCount},
+		{"max_retries", limits.MaxRetries, domain.MaxConfigCount},
+		{"resend_interval", limits.ResendInterval, domain.MaxConfigMinutes},
+	} {
+		if count.value != nil {
+			if err := domain.ValidateConfigCount(count.field, *count.value, count.maximum); err != nil {
+				return err
+			}
+		}
+	}
+	if limits.Interval > domain.MaxConfigCount {
+		return domain.ValidateConfigCount("interval", limits.Interval, domain.MaxConfigCount)
+	}
+	if len(limits.StatusCodes) > domain.MaxAcceptedStatusCodes {
+		return fmt.Errorf("%w: accepted_statuscodes must have at most %d entries; use ranges", domain.ErrValidation, domain.MaxAcceptedStatusCodes)
+	}
+	return domain.ValidateConfigSettings(limits.Config)
+}
+
 // --- Handlers -----------------------------------------------------------
 
 // grantCreatorAccess gives the creator a view grant on the monitor they just
@@ -344,6 +397,13 @@ func (h *MonitorHandlers) Create(c echo.Context) error {
 	}
 	if req.Type == "" {
 		return badRequest(c, "type is required")
+	}
+	if err := validateMonitorLimits(monitorLimits{
+		Name: &req.Name, Description: &req.Description, Owner: &req.Owner,
+		Interval: req.Interval, RetryInterval: &req.RetryInterval, MaxRetries: &req.MaxRetries, ResendInterval: &req.ResendInterval,
+		Config: req.Config, StatusCodes: req.AcceptedStatusCodes,
+	}); err != nil {
+		return badRequest(c, err.Error())
 	}
 	if h.access == nil {
 		return c.JSON(http.StatusForbidden, errorBody("access control unavailable"))
@@ -653,6 +713,25 @@ func (h *MonitorHandlers) Update(c echo.Context) error {
 		if err := validateMonitorConfig(existing.Type, req.Config); err != nil {
 			return badRequest(c, "invalid config: "+err.Error())
 		}
+	}
+
+	// Only what the client sent is checked, so pausing or moving a monitor with
+	// an older out-of-range value keeps working.
+	limits := monitorLimits{Description: &req.Description, Owner: req.Owner, Interval: req.Interval, Config: req.Config, StatusCodes: req.AcceptedStatusCodes}
+	if req.Name != "" && req.Name != existing.Name {
+		limits.Name = &req.Name
+	}
+	// Negative counters keep the stored value below, as they always have.
+	for _, counter := range []struct {
+		sent   *int
+		target **int
+	}{{req.RetryInterval, &limits.RetryInterval}, {req.MaxRetries, &limits.MaxRetries}, {req.ResendInterval, &limits.ResendInterval}} {
+		if counter.sent != nil && *counter.sent >= 0 {
+			*counter.target = counter.sent
+		}
+	}
+	if err := validateMonitorLimits(limits); err != nil {
+		return badRequest(c, err.Error())
 	}
 
 	// Outbound-sensitive options (#88): see requireMonitorOutboundSettings.

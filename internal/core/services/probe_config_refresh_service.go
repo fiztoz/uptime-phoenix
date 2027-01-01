@@ -2,6 +2,8 @@ package services
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"log/slog"
 	"sync"
@@ -139,6 +141,11 @@ func (s *LocalProbeConfigRefreshService) Refresh(ctx context.Context) (*domain.P
 				if current && !errors.Is(actErr, ports.ErrConflict) {
 					return s.reconcilePreparationRounds(ctx, active)
 				}
+				// The same settings would be refused again. Keep the copy that says so
+				// instead of storing another one on every round.
+				if errors.Is(actErr, domain.ErrValidation) && s.preparedMatchesSource(ctx, target, latestMeta) {
+					return nil, actErr
+				}
 			}
 		} else if !errors.Is(latestErr, ports.ErrNotFound) {
 			return nil, latestErr
@@ -180,6 +187,28 @@ func (s *LocalProbeConfigRefreshService) Refresh(ctx context.Context) (*domain.P
 		}
 	}
 	return nil, ports.ErrConflict
+}
+
+// preparedMatchesSource reports whether building the settings again would give
+// the prepared document. Any doubt counts as no, which prepares a new one.
+func (s *LocalProbeConfigRefreshService) preparedMatchesSource(ctx context.Context, target domain.ProbeConfigTarget, meta domain.ProbeConfigMetadata) bool {
+	source, err := s.source.ReadLocal(ctx)
+	if err != nil {
+		return false
+	}
+	definition, err := ResolveLocalProbeConfig(source)
+	if err != nil {
+		return false
+	}
+	definition.Target, definition.Revision = target, meta.Revision
+	definition.CreatedAt, definition.EffectiveAt = meta.CreatedAt.UTC(), meta.EffectiveAt.UTC()
+	document, err := s.encoder.EncodeLocal(definition)
+	if err != nil {
+		return false
+	}
+	defer clear(document)
+	hash := sha256.Sum256(document)
+	return hex.EncodeToString(hash[:]) == meta.SHA256
 }
 
 // localConfigHasAssignmentBindings keeps legacy snapshots executable while

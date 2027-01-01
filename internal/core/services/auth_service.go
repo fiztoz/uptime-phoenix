@@ -413,6 +413,10 @@ func (s *AuthService) Begin2FALogin(ctx context.Context, username, password stri
 	if err != nil {
 		return "", nil, fmt.Errorf("auth service: issue 2fa ticket: %w", err)
 	}
+	// The password may have been changed since it was checked above.
+	if !s.tokenMatchesCredentials(ticket, user) {
+		return "", nil, fmt.Errorf("%w", ErrInvalidCredentials)
+	}
 	return ticket, user, nil
 }
 
@@ -440,6 +444,9 @@ func (s *AuthService) Complete2FALogin(ctx context.Context, ticket, totpToken st
 	if err != nil {
 		return "", nil, fmt.Errorf("auth service: complete 2fa: %w", err)
 	}
+	if !s.tokenMatchesCredentials(ticket, user) {
+		return "", nil, fmt.Errorf("auth service: verify 2fa ticket: %w", ErrTicketInvalid)
+	}
 	att, err := s.reserveLoginAttempt(ctx, userAccountKey(user.ID), user.Username)
 	if err != nil {
 		return "", nil, err
@@ -462,6 +469,9 @@ func (s *AuthService) Complete2FALogin(ctx context.Context, ticket, totpToken st
 	token, err := s.auth.IssueSession(ctx, user.ID)
 	if err != nil {
 		return "", nil, fmt.Errorf("auth service: issue session: %w", err)
+	}
+	if !s.tokenMatchesCredentials(token, user) {
+		return "", nil, fmt.Errorf("auth service: verify 2fa ticket: %w", ErrTicketInvalid)
 	}
 	return token, user, nil
 }
@@ -493,15 +503,16 @@ func (s *AuthService) consumeTOTP(ctx context.Context, user *domain.User, token 
 	return nil
 }
 
-// VerifyToken validates a session JWT and checks that its principal still exists
-// and is active. Account deactivation/deletion takes effect on the next request,
-// without waiting for a previously issued token to expire.
+// VerifyToken validates a session JWT and checks that its principal still exists,
+// is active and has the password the session was opened under. Deactivation,
+// deletion and a password change take effect on the next request, without waiting
+// for a previously issued token to expire.
 func (s *AuthService) VerifyToken(ctx context.Context, token string) (int64, error) {
 	id, err := s.auth.VerifyToken(ctx, token)
 	if err != nil {
 		return 0, err
 	}
-	if err := s.verifySessionPrincipal(ctx, id); err != nil {
+	if err := s.verifySessionPrincipal(ctx, token, id); err != nil {
 		return 0, err
 	}
 	return id, nil
@@ -522,13 +533,13 @@ func (s *AuthService) VerifySession(ctx context.Context, token string) (int64, t
 	if expiresAt.IsZero() || !expiresAt.After(s.clock.Now()) {
 		return 0, time.Time{}, ErrInvalidCredentials
 	}
-	if err := s.verifySessionPrincipal(ctx, id); err != nil {
+	if err := s.verifySessionPrincipal(ctx, token, id); err != nil {
 		return 0, time.Time{}, err
 	}
 	return id, expiresAt, nil
 }
 
-func (s *AuthService) verifySessionPrincipal(ctx context.Context, id int64) error {
+func (s *AuthService) verifySessionPrincipal(ctx context.Context, token string, id int64) error {
 	if s.users == nil {
 		return domain.ErrInternal
 	}
@@ -539,10 +550,17 @@ func (s *AuthService) verifySessionPrincipal(ctx context.Context, id int64) erro
 	if err != nil {
 		return fmt.Errorf("auth service: verify session principal: %w", err)
 	}
-	if user == nil || user.ID != id || !user.Active {
+	if user == nil || user.ID != id || !user.Active || !s.tokenMatchesCredentials(token, user) {
 		return ErrInvalidCredentials
 	}
 	return nil
+}
+
+// tokenMatchesCredentials reports whether token was issued for the credentials
+// in user. Authenticators that do not tie tokens to credentials always match.
+func (s *AuthService) tokenMatchesCredentials(token string, user *domain.User) bool {
+	verifier, ok := s.auth.(ports.TokenCredentialVerifier)
+	return !ok || verifier.VerifyTokenCredential(token, user) == nil
 }
 
 // Register creates a new user with the supplied credentials.

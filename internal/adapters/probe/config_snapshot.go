@@ -262,7 +262,7 @@ func decodeConfigSnapshotForTarget(data []byte, local bool) (ConfigSnapshot, err
 	if snapshot.ProxyBindings, err = decodeConfigList(fields["proxy_bindings"], MaxConfigDependencies, decodeConfigProxy); err != nil {
 		return snapshot, fmt.Errorf("proxy_bindings: %w", err)
 	}
-	if snapshot.EscalationPolicies, err = decodeConfigList(fields["escalation_policies"], MaxConfigDependencies, decodeConfigEscalation); err != nil {
+	if snapshot.EscalationPolicies, err = decodeConfigList(fields["escalation_policies"], MaxConfigDependencies, func(data []byte) (ConfigEscalation, error) { return decodeConfigEscalationForTarget(data, local) }); err != nil {
 		return snapshot, fmt.Errorf("escalation_policies: %w", err)
 	}
 	snapshot.Watchdog, err = decodeConfigWatchdog(fields["watchdog"])
@@ -330,7 +330,7 @@ func decodeConfigMonitorForTarget(data []byte, local bool) (ConfigMonitor, error
 	if err != nil {
 		return monitor, err
 	}
-	if !validConfigName(monitor.Name) || len(monitor.Description) > 16<<10 || len(monitor.Owner) > 16<<10 || len(monitor.EffectiveOwner) > 16<<10 || (!pullMonitorType(monitor.Type) && !(local && monitor.Type == "push")) {
+	if !validConfigName(monitor.Name, local) || len(monitor.Description) > 16<<10 || len(monitor.Owner) > 16<<10 || len(monitor.EffectiveOwner) > 16<<10 || (!pullMonitorType(monitor.Type) && !(local && monitor.Type == "push")) {
 		return monitor, errors.New("invalid monitor metadata or unsupported remote type")
 	}
 	if monitor.Interval <= 0 || monitor.RetryInterval < 0 || monitor.MaxRetries < 0 || monitor.Timeout <= 0 || monitor.Timeout > math.MaxInt32 || !validConfigMinutes(monitor.ResendInterval) {
@@ -344,7 +344,7 @@ func decodeConfigMonitorForTarget(data []byte, local bool) (ConfigMonitor, error
 			return monitor, errors.New("invalid status-code string length")
 		}
 	}
-	monitor.Tags, err = decodeConfigList(fields["tags"], MaxConfigTags, decodeConfigTag)
+	monitor.Tags, err = decodeConfigList(fields["tags"], MaxConfigTags, func(data []byte) (ConfigTag, error) { return decodeConfigTagForTarget(data, local) })
 	if err != nil {
 		return monitor, err
 	}
@@ -358,12 +358,12 @@ func decodeConfigMonitorForTarget(data []byte, local bool) (ConfigMonitor, error
 	return monitor, nil
 }
 
-func decodeConfigTag(data []byte) (ConfigTag, error) {
+func decodeConfigTagForTarget(data []byte, local bool) (ConfigTag, error) {
 	var tag ConfigTag
 	if _, err := decodeConfigFields(data, &tag, "name value", ""); err != nil {
 		return tag, err
 	}
-	if !validConfigName(tag.Name) || len(tag.Value) > MaxMessageBytes {
+	if !validConfigName(tag.Name, local) || len(tag.Value) > MaxMessageBytes {
 		return tag, errors.New("invalid tag metadata")
 	}
 	return tag, nil
@@ -478,7 +478,12 @@ func validConfigIDs(ids []int64, limit int) bool {
 	return true
 }
 
-func validConfigName(name string) bool {
+// validConfigName counts characters in the local dialect, as the database does.
+// The remote protocol keeps its published limit of 255 bytes.
+func validConfigName(name string, local bool) bool {
+	if local {
+		return domain.ValidateConfigName(name) == nil
+	}
 	return strings.TrimSpace(name) != "" && len(name) <= 255
 }
 

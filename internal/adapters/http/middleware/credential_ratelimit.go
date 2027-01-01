@@ -4,6 +4,7 @@ import (
 	"context"
 	"net/http"
 	"strconv"
+	"strings"
 	"sync"
 	"time"
 
@@ -75,7 +76,7 @@ func CredentialRateLimit(cfg CredentialRateLimitConfig) echo.MiddlewareFunc {
 
 	return func(next echo.HandlerFunc) echo.HandlerFunc {
 		return func(c echo.Context) error {
-			bucket := c.RealIP() + ":" + c.Param("slug")
+			bucket := c.RealIP() + ":" + credentialSlug(c.Param("slug"))
 			if cfg.Key != nil {
 				bucket = cfg.Key(c)
 			}
@@ -106,6 +107,19 @@ func CredentialRateLimit(cfg CredentialRateLimitConfig) echo.MiddlewareFunc {
 			return err
 		}
 	}
+}
+
+// credentialSlug returns the slug attempts are counted under. Some databases
+// compare slugs without case, accents or trailing blanks, so one page can answer
+// to several spellings; they share a budget here.
+func credentialSlug(slug string) string {
+	slug = strings.ToLower(strings.TrimSpace(slug))
+	for _, r := range slug {
+		if (r < 'a' || r > 'z') && (r < '0' || r > '9') && r != '-' && r != '_' {
+			return "*"
+		}
+	}
+	return slug
 }
 
 type credentialAttemptWindow struct {
@@ -217,4 +231,17 @@ return 0
 // the window one attempt tighter, so the error is dropped.
 func (r *credentialRedisLimiter) refund(ctx context.Context, redisKey string) {
 	_ = credentialRefundScript.Run(ctx, r.client, []string{redisKey}).Err()
+}
+
+// WhenHeaderSet applies limit only to requests that carry a value in header.
+func WhenHeaderSet(header string, limit echo.MiddlewareFunc) echo.MiddlewareFunc {
+	return func(next echo.HandlerFunc) echo.HandlerFunc {
+		limited := limit(next)
+		return func(c echo.Context) error {
+			if c.Request().Header.Get(header) != "" {
+				return limited(c)
+			}
+			return next(c)
+		}
+	}
 }

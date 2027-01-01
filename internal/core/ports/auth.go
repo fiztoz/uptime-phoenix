@@ -49,6 +49,14 @@ type SessionTokenVerifier interface {
 	VerifySessionToken(ctx context.Context, token string) (userID int64, expiresAt time.Time, err error)
 }
 
+// TokenCredentialVerifier reports whether a verified token still belongs to the
+// credentials user has now, so that a password change ends the sessions and
+// pending sign-ins issued before it. Authenticators that do not tie tokens to
+// credentials leave it out.
+type TokenCredentialVerifier interface {
+	VerifyTokenCredential(token string, user *domain.User) error
+}
+
 // FactorManagementTicketRepository persists short-lived, purpose-bound
 // authorization tickets used for authentication-factor mutations. Ticket
 // material is hashed before it crosses this port; Consume must atomically

@@ -11,6 +11,37 @@ at the bottom.
 
 ## [Unreleased]
 
+### Fixed
+
+- **A saved setting that a region cannot use no longer stops its checks.** With remote probes
+  enabled, the hub applies all settings of a region as one set. An escalation step whose only
+  channel was deleted, a monitor or channel name of more than 255 bytes (about 85 Thai
+  characters), a negative retry count, a maintenance window with an unreadable schedule, a
+  proxy address with `http://` in front of it, or a notification layout changed to another
+  provider stopped every check of that region, and the hub did not start again. The hub now
+  uses the closest value that works. An escalation skips a step without channels and goes on
+  with the next one. A maintenance window that could never start is left out.
+- If a setting still cannot be used, the hub starts and the log names the monitor or channel to
+  correct. Before, the hub stopped at startup. It also no longer stores a new copy of the same
+  refused settings every few seconds.
+- **Editing a monitor from the Monitors list keeps its other settings.** Saving put the
+  description, retries, resend interval, accepted status codes, proxy, TLS options,
+  certificate alerts and upside-down mode back to their defaults. The form now loads the
+  complete monitor first, also on the monitor page.
+- A request that is refused stops at its error. Some requests went on after it and sent a
+  second answer.
+- The error text of a failed notification no longer contains the address of the channel.
+
+### Changed
+
+- **Changing a user's password signs that user out everywhere**, on every device. Sessions that
+  were opened before this version end when the account is next changed. API keys keep working.
+- The page, the feeds and the sign-up form of a status page count access-code attempts together:
+  five per minute for each client. Feed readers that use a feed token are not limited.
+- Monitors, channels, maintenance windows and proxies are checked more strictly when they are
+  saved: names of up to 255 characters, no negative retries, a schedule that can start, and a
+  proxy host without a scheme, port or path.
+
 ## [0.7.9] — 2026-12-31
 
 This version reworks the admin pages: a grouped menu, clearer forms and better use with a

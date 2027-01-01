@@ -10,6 +10,13 @@ type Scheduler interface {
 	Run(ctx context.Context) error
 }
 
+// CronScheduleChecker tells whether an expression is a schedule at all. It is
+// optional: evaluators without it accept every expression.
+type CronScheduleChecker interface {
+	// StartsEver reports whether expr can be parsed and has a start after now.
+	StartsEver(expr string, now time.Time, loc *time.Location) bool
+}
+
 // CronEvaluator evaluates whether a cron expression is currently within an active window.
 // This port keeps cron library usage out of the core/services layer.
 type CronEvaluator interface {

@@ -218,6 +218,9 @@ func (h *NotificationHandlers) Create(c echo.Context) error {
 	if req.Name == "" {
 		return badRequest(c, "name is required")
 	}
+	if err := domain.ValidateConfigName(req.Name); err != nil {
+		return badRequest(c, err.Error())
+	}
 	if req.Type == "" {
 		return badRequest(c, "type is required")
 	}
@@ -522,7 +525,10 @@ func (h *NotificationHandlers) Update(c echo.Context) error {
 		return err
 	}
 
-	if req.Name != "" {
+	if req.Name != "" && req.Name != existing.Name {
+		if err := domain.ValidateConfigName(req.Name); err != nil {
+			return badRequest(c, err.Error())
+		}
 		existing.Name = req.Name
 	}
 	if req.Active != nil {
@@ -620,7 +626,8 @@ func bindIncludeTarget(c echo.Context) (bool, error) {
 		IncludeTarget *bool `json:"include_target"`
 	}
 	if err := json.NewDecoder(c.Request().Body).Decode(&req); err != nil && !errors.Is(err, io.EOF) {
-		return false, badRequest(c, "invalid request body")
+		_ = badRequest(c, "invalid request body")
+		return false, errAccessDenied
 	}
 	includeTarget := domain.DefaultIncludeTarget
 	if req.IncludeTarget != nil {
