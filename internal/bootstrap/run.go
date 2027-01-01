@@ -257,10 +257,12 @@ func Run(cfg Config) error {
 
 	tagSvc := services.NewTagService(repos.tag, repos.monitorTag)
 	notificationSvc.SetTagReader(tagSvc)
+	statusPageSvc.SetTagReader(tagSvc)
 	cronEval := scheduler.NewCronEvaluator()
 	maintenanceSvc := services.NewMaintenanceService(repos.maintenance, repos.maintMonitor, cronEval)
 	// Maintenance create/reschedule fan-out to status-page email subscribers.
 	maintenanceSvc.SetAnnouncementNotifier(subscriptionSvc)
+	subscriptionSvc.SetSchedules(cronEval)
 	conditionSvc := services.NewMonitorConditionService(repos.monitorCondition, notificationSvc, maintenanceSvc, bus)
 	heartbeatSvc.SetConditionEvaluator(conditionSvc)
 	heartbeatSvc.SetMaintenance(maintenanceSvc)
@@ -327,6 +329,10 @@ func Run(cfg Config) error {
 	backupSvc.SetMonitorService(monitorSvc)
 	backupSvc.SetProxyService(proxySvc)
 	backupSvc.SetMonitorGroupService(monitorGroupSvc)
+	backupSvc.SetEscalationRepos(repos.escalationPolicy, repos.escalationAssign)
+	backupSvc.SetProbeAlertSettings(repo.NewProbeAlertChannelStore(db), repo.NewProbeWatchdogSettingsStore(db))
+	backupSvc.SetIncidentUpdateRepo(repos.incidentUpdate)
+	backupSvc.SetCronEvaluator(cronEval)
 
 	configSvc := services.NewConfigService(
 		repos.configKey,
@@ -348,6 +354,7 @@ func Run(cfg Config) error {
 	configSvc.SetProbeAssignments(repos.probeAssignments)
 	configSvc.SetAggregatePagingEnabled(cfg.ProbesAggregatePagingEnabled)
 	configSvc.SetFleetActivationGate(fleetGate)
+	configSvc.SetCronEvaluator(cronEval)
 
 	// Wire automatic alerting: the dispatcher turns confirmed status transitions
 	// into notifications (with maintenance suppression and resend throttling).
@@ -655,7 +662,7 @@ func Run(cfg Config) error {
 
 	var sched ports.Scheduler
 	var schedCancel context.CancelFunc
-	var escalationsDone chan struct{}
+	var schedDone, escalationsDone chan struct{}
 	if isWorker {
 		if cfg.WorkerID != "" {
 			// Sharded mode: multiple workers share the load via DB leases.
@@ -713,7 +720,9 @@ func Run(cfg Config) error {
 		var schedCtx context.Context
 		schedCtx, schedCancel = context.WithCancel(context.Background())
 		defer schedCancel()
+		schedDone = make(chan struct{})
 		go func() {
+			defer close(schedDone)
 			if err := sched.Run(schedCtx); err != nil {
 				log.Error("scheduler stopped with error", "error", err)
 			}
@@ -1053,11 +1062,22 @@ func Run(cfg Config) error {
 	if schedCancel != nil {
 		schedCancel()
 	}
+	stopCtx, stopCancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer stopCancel()
+	if schedDone != nil {
+		// Results that are being recorded are still stored, and a sharded worker releases its
+		// monitors. Both need the database.
+		select {
+		case <-schedDone:
+		case <-stopCtx.Done():
+			log.Warn("scheduler did not stop in time")
+		}
+	}
 	if escalationsDone != nil {
 		// Steps that are being sent still store their outcome or are given back.
 		select {
 		case <-escalationsDone:
-		case <-time.After(15 * time.Second):
+		case <-stopCtx.Done():
 			log.Warn("escalation runner did not stop in time")
 		}
 	}
@@ -1069,6 +1089,13 @@ func Run(cfg Config) error {
 		if err := e.Shutdown(shutdownCtx); err != nil {
 			log.Error("server shutdown error", "error", err)
 		}
+	}
+
+	// Mail to subscribers goes on after the request that caused it.
+	mailCtx, cancelMail := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancelMail()
+	if err := subscriptionSvc.Close(mailCtx); err != nil {
+		log.Warn("status page mail did not finish in time", "error", err)
 	}
 
 	bus.Close()

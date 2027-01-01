@@ -14,5 +14,8 @@ import (
 // read its graph: the caller must evaluate the intent again, not retire it.
 type EdgeDeliveryRepository interface {
 	DeliveryOutboxRepository
+	// ClaimEdgeDelivery leases the longest due intent that is not for a busy channel.
+	// It returns nil if there is none.
+	ClaimEdgeDelivery(ctx context.Context, probeID string, at time.Time, lease time.Duration, busy []int64) (*domain.QueuedDelivery, error)
 	AuthorizeEdgeDelivery(context.Context, domain.DeliveryClaim, domain.ProbeConfigMetadata, time.Duration) (*domain.QueuedDelivery, error)
 }

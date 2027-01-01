@@ -187,6 +187,8 @@ export interface PublicStatusResponse {
     // Present only when cached TLS data exists — never invent zeros.
     cert_expiry_date?: string | null;
     cert_days_left?: number | null;
+    /** Only on a page that shows tags, for a monitor that has some. */
+    tags?: Array<{ name: string; value: string; color: string }>;
   }>;
   incidents: Incident[];
 }

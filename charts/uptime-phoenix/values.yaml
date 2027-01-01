@@ -616,6 +616,7 @@ oidc:
   linkByEmail: false
   # IdP group names: YAML list or comma-separated string. Empty allowedGroups
   # = any authenticated subject. Same dual form for every *Groups / grantMap field.
+  # A right with an empty list below is left as it is set in Uptime Phoenix.
   allowedGroups: []
   adminGroups: []
   capNotificationsGroups: []

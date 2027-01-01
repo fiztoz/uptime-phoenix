@@ -5,8 +5,8 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"io"
 	"net/http"
+	"strings"
 	"time"
 
 	"github.com/fiztoz/uptime-phoenix/internal/core/domain"
@@ -38,36 +38,29 @@ func (TelegramSender) Send(ctx context.Context, config map[string]any, alert dom
 	botToken, _ := config["bot_token"].(string)
 	chatID := fmt.Sprintf("%v", config["chat_id"]) // support string or number
 
-	var text string
+	// The bold parts are sent as positions. A parse mode would make Telegram
+	// refuse every alert with a single _, * or ` in a name or a message.
+	alert = shortenAlert(alert, 3000)
+	var text telegramText
 	if isAuxiliaryAlert(alert) {
-		text = fmt.Sprintf("%s *%s*\n%s", alertEmoji(alert), alertTitle(alert), alertBody(alert))
+		text.plain(alertEmoji(alert) + " ")
+		text.bold(alertTitle(alert))
+		text.plain("\n" + alertBody(alert))
 	} else {
-		emoji := "✅"
-		switch alert.Status {
-		case domain.StatusDown:
-			emoji = "🔴"
-		case domain.StatusMaintenance:
-			emoji = "🔧"
-		case domain.StatusPending:
-			emoji = "⏳"
-		}
-		text = fmt.Sprintf("%s *%s* is *%s*%s\n%s", emoji, alert.MonitorName, alert.Status, aggregateTitleSuffix(alert), alertBody(alert))
+		text.plain(alertEmoji(alert) + " ")
+		text.bold(alert.MonitorName)
+		text.plain(" is ")
+		text.bold(alert.Status.String())
+		text.plain(aggregateTitleSuffix(alert) + "\n" + alertBody(alert))
 		if alert.CheckOutput != "" {
-			text += "\n" + disarmAggregatePrefix(alert, alert.CheckOutput)
+			text.plain("\n" + disarmAggregatePrefix(alert, alert.CheckOutput))
 		}
 	}
-
-	parseMode := "Markdown"
-	if pm, ok := config["parse_mode"].(string); ok && pm != "" {
-		parseMode = pm
-	}
-
-	body := map[string]any{
-		"chat_id":    chatID,
-		"text":       text,
-		"parse_mode": parseMode,
-	}
-	payload, _ := json.Marshal(body)
+	payload, _ := json.Marshal(map[string]any{
+		"chat_id":  chatID,
+		"text":     shortenText(text.String(), 4096),
+		"entities": text.entities,
+	})
 
 	url := fmt.Sprintf("https://api.telegram.org/bot%s/sendMessage", botToken)
 
@@ -90,8 +83,33 @@ func (TelegramSender) Send(ctx context.Context, config map[string]any, alert dom
 	defer func() { _ = resp.Body.Close() }()
 
 	if resp.StatusCode != http.StatusOK {
-		b, _ := io.ReadAll(resp.Body)
-		return fmt.Errorf("telegram: api error status %d: %s", resp.StatusCode, string(b))
+		return providerStatusError("telegram: api error", resp)
 	}
 	return nil
+}
+
+// telegramText is a message with the positions of its bold parts, in UTF-16
+// code units as Telegram counts them.
+type telegramText struct {
+	strings.Builder
+	length   int
+	entities []telegramEntity
+}
+
+type telegramEntity struct {
+	Type   string `json:"type"`
+	Offset int    `json:"offset"`
+	Length int    `json:"length"`
+}
+
+func (t *telegramText) plain(s string) {
+	t.WriteString(s)
+	t.length += textLength(s)
+}
+
+func (t *telegramText) bold(s string) {
+	if length := textLength(s); length > 0 {
+		t.entities = append(t.entities, telegramEntity{Type: "bold", Offset: t.length, Length: length})
+	}
+	t.plain(s)
 }

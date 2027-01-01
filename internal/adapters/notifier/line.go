@@ -5,7 +5,6 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"io"
 	"net/http"
 	"time"
 
@@ -37,6 +36,7 @@ func (LineSender) Validate(config map[string]any) error {
 func (LineSender) Send(ctx context.Context, config map[string]any, alert domain.AlertContext) error {
 	channelToken, _ := config["channel_access_token"].(string)
 
+	alert = shortenAlert(alert, 4000)
 	var text string
 	if isAuxiliaryAlert(alert) {
 		text = fmt.Sprintf("%s %s\n%s", alertEmoji(alert), alertTitle(alert), alertBody(alert))
@@ -59,9 +59,7 @@ func (LineSender) Send(ctx context.Context, config map[string]any, alert domain.
 	if custom {
 		text = customBody
 	}
-	if len([]rune(text)) > 5000 {
-		return fmt.Errorf("line: rendered template body exceeds 5000 characters")
-	}
+	text = shortenText(text, 5000)
 
 	// Build the push message target.
 	to := map[string]any{}
@@ -106,8 +104,7 @@ func (LineSender) Send(ctx context.Context, config map[string]any, alert domain.
 	defer func() { _ = resp.Body.Close() }()
 
 	if resp.StatusCode != http.StatusOK {
-		b, _ := io.ReadAll(resp.Body)
-		return fmt.Errorf("line: api error status %d: %s", resp.StatusCode, string(b))
+		return providerStatusError("line: api error", resp)
 	}
 	return nil
 }

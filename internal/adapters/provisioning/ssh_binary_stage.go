@@ -223,6 +223,9 @@ func (s *SSHBinaryStageInspector) openSFTP(ctx context.Context, intent domain.Pr
 	})
 	deadline, _ := ctx.Deadline()
 	if err = conn.SetDeadline(deadline); err != nil {
+		if cerr := ctx.Err(); cerr != nil {
+			return nil, cerr // A cancellation has already closed the connection.
+		}
 		return nil, domain.ErrProbeSSHConnect
 	}
 	trustRejected := false

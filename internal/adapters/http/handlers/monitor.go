@@ -108,8 +108,9 @@ type CreateMonitorRequest struct {
 // yank the monitor out of its folder. Send JSON null (or "") to clear a
 // nullable/string field; send an explicit value to change it.
 type UpdateMonitorRequest struct {
-	Name        string `json:"name"`
-	Description string `json:"description"`
+	Name string `json:"name"`
+	// Description: omitted leaves the text; "" clears it.
+	Description *string `json:"description"`
 	// Owner: omitted leaves the contact; "" or a string sets it ("" clears).
 	Owner *string `json:"owner"`
 	// InheritGroupOwner: omitted leaves the flag; true/false sets it.
@@ -717,7 +718,7 @@ func (h *MonitorHandlers) Update(c echo.Context) error {
 
 	// Only what the client sent is checked, so pausing or moving a monitor with
 	// an older out-of-range value keeps working.
-	limits := monitorLimits{Description: &req.Description, Owner: req.Owner, Interval: req.Interval, Config: req.Config, StatusCodes: req.AcceptedStatusCodes}
+	limits := monitorLimits{Description: req.Description, Owner: req.Owner, Interval: req.Interval, Config: req.Config, StatusCodes: req.AcceptedStatusCodes}
 	if req.Name != "" && req.Name != existing.Name {
 		limits.Name = &req.Name
 	}
@@ -748,8 +749,8 @@ func (h *MonitorHandlers) Update(c echo.Context) error {
 	if req.Name != "" {
 		existing.Name = req.Name
 	}
-	if req.Description != "" {
-		existing.Description = req.Description
+	if req.Description != nil {
+		existing.Description = *req.Description
 	}
 	if req.Owner != nil {
 		existing.Owner = *req.Owner

@@ -23,6 +23,13 @@ local assignment. Two sections were added:
   bound endpoint). The reserved `local` key is a valid member and needs no
   `probes` entry; the reserved local registration itself is never exported.
 
+Two optional sections were added later, without a new version. A document
+without them restores as before, and an older hub ignores them:
+
+- `probe_alert_channels` — `probe_key` and the probe's own channel list.
+- `probe_connection_alerts` — `probe_key` and the lost-connection settings:
+  enabled, timings, reminder interval and channels.
+
 Export only travels probes referenced by the exporting user's monitors; the
 fleet list is install-wide and is not leaked through a per-user export.
 
@@ -42,6 +49,11 @@ entry point: it adopts a disabled registration whose key/name/location match,
 re-enables it (revision-checked), and prepares the runtime credential as
 before. Mismatched metadata still fails; a new identity is still created
 enabled.
+
+**Alert settings.** Both sections are matched by stable key, also for a probe
+that is disabled until it is reenrolled. An unknown key, or a channel that was
+not imported, is reported in `skipped` and stops nothing else. Saved settings
+that the probe already has are kept and reported.
 
 **Assignments.** A document set is authoritative for its monitor and is
 committed through the new declarative assignment write (see below). When it

@@ -50,13 +50,19 @@ func (s *MaintenanceService) Create(ctx context.Context, mw *domain.MaintenanceW
 	return s.repo.Create(ctx, mw)
 }
 
-// validateWindow also asks the scheduler whether a cron expression can start, so
-// a typing mistake is refused instead of leaving a window that never applies.
 func (s *MaintenanceService) validateWindow(mw *domain.MaintenanceWindow) error {
+	return ValidateMaintenanceWindow(mw, s.cronEval)
+}
+
+// ValidateMaintenanceWindow normalizes a window and refuses one that could never
+// apply. It also asks the scheduler whether a cron expression can start, so a
+// typing mistake is refused instead of leaving a window that never applies. A
+// nil cronEval skips that last question.
+func ValidateMaintenanceWindow(mw *domain.MaintenanceWindow, cronEval ports.CronEvaluator) error {
 	if err := normalizeAndValidateWindow(mw); err != nil {
 		return err
 	}
-	checker, ok := s.cronEval.(ports.CronScheduleChecker)
+	checker, ok := cronEval.(ports.CronScheduleChecker)
 	if mw.Strategy == "cron" && ok && !checker.StartsEver(mw.CronExpr, time.Now().UTC(), locationForTimezone(mw.Timezone)) {
 		return fmt.Errorf("%w: cron_expr is not a schedule that ever starts", domain.ErrValidation)
 	}
@@ -231,11 +237,33 @@ func (s *MaintenanceService) SetMonitors(ctx context.Context, maintenanceID int6
 	return nil
 }
 
-// NotifyScheduled invokes the optional announcement notifier after create or
-// reschedule, once monitor links are committed. Delivery failures are logged
+// NotifyRescheduled announces an edited window only when its schedule changed or
+// it was switched on. Any other edit is of no interest to subscribers.
+func (s *MaintenanceService) NotifyRescheduled(ctx context.Context, before, after *domain.MaintenanceWindow, monitorIDs []int64) {
+	if before == nil || after == nil || (before.Active && sameSchedule(before, after)) {
+		return
+	}
+	s.NotifyScheduled(ctx, after, monitorIDs)
+}
+
+// sameSchedule compares what the strategy of a window uses. Dates are compared
+// in whole seconds, the precision that is stored.
+func sameSchedule(a, b *domain.MaintenanceWindow) bool {
+	if (a.Strategy == "cron") != (b.Strategy == "cron") {
+		return false
+	}
+	if a.Strategy == "cron" {
+		return strings.TrimSpace(a.CronExpr) == strings.TrimSpace(b.CronExpr) && a.Duration == b.Duration &&
+			locationForTimezone(a.Timezone).String() == locationForTimezone(b.Timezone).String()
+	}
+	return a.StartDate.Unix() == b.StartDate.Unix() && a.EndDate.Unix() == b.EndDate.Unix()
+}
+
+// NotifyScheduled invokes the optional announcement notifier for an active
+// window, once monitor links are committed. Delivery failures are logged
 // and never fail the CRUD path (handoff §3.6 / §3.7).
 func (s *MaintenanceService) NotifyScheduled(ctx context.Context, window *domain.MaintenanceWindow, monitorIDs []int64) {
-	if s.announce == nil || window == nil {
+	if s.announce == nil || window == nil || !window.Active {
 		return
 	}
 	// Zero-monitor windows suppress and email nothing.

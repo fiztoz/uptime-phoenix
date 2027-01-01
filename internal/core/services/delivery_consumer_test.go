@@ -637,6 +637,60 @@ func TestDeliveryConsumer_SendSuccess(t *testing.T) {
 	}
 }
 
+// An outage can go on while the hub is changed from queued to direct sending. The direct
+// sender announces every open alert that nobody has sent yet, and only those.
+func TestDeliveryConsumer_OutageGoesOnWithoutTheQueue(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		err    error
+		change func(*domain.QueuedDelivery)
+		direct int
+	}{
+		{"queue sent the alert", nil, func(*domain.QueuedDelivery) {}, 0},
+		{"queue could not send it", errors.New("connection refused"), func(*domain.QueuedDelivery) {}, 1},
+		{"queue sent an escalation step", nil, func(d *domain.QueuedDelivery) { d.EscalationStep = 1 }, 1},
+		{"queue sent an alert of an older outage", nil, func(d *domain.QueuedDelivery) { d.SourceAlertID = "alert-0" }, 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx := t.Context()
+			outbox, notifs, alerts := newFakeDeliveryOutboxRepo(), newFakeNotifRepo(), newFakeAlertRepo()
+			channel := &domain.Notification{UserID: 1, Type: "mock", Active: true}
+			if err := notifs.Create(ctx, channel); err != nil {
+				t.Fatal(err)
+			}
+			monitorID := int64(1)
+			if err := alerts.Create(ctx, &domain.Alert{SourceAlertID: "alert-1", MonitorID: monitorID, OpenMonitorID: &monitorID, Status: domain.AlertStatusFiring, FiredAt: time.Now().UTC()}); err != nil {
+				t.Fatal(err)
+			}
+			consumer := NewDeliveryOutboxConsumer(outbox, notifs, DefaultDeliveryConsumerConfig())
+			consumer.RegisterSender(&mockSender{err: tc.err})
+			consumer.SetAlertRepository(alerts)
+			until := time.Now().UTC().Add(time.Minute)
+			delivery := domain.QueuedDelivery{
+				DeliveryIntent: domain.DeliveryIntent{DeliveryID: "d-1", SourceAlertID: "alert-1", ProbeID: domain.LocalProbeID, NotificationID: channel.ID, EventKind: domain.DeliveryEventStatusChange},
+				MonitorID:      monitorID, AssignmentGeneration: 1, CheckStatus: domain.StatusDown,
+				Status: domain.DeliveryStatusLeased, Attempt: 1, LeaseToken: "token-1", LeaseUntil: &until,
+			}
+			tc.change(&delivery)
+			outbox.intents["d-1"] = &delivery
+			if err := consumer.ProcessOne(ctx, delivery); err != nil {
+				t.Fatal(err)
+			}
+
+			direct := &fakeNotifier{}
+			dispatcher := NewNotificationDispatcher(direct, &fakeMaintenance{})
+			dispatcher.SetAlertLifecycle(NewAlertService(alerts))
+			down := domain.StatusDown
+			for range 3 {
+				dispatcher.OnHeartbeat(ctx, &domain.Monitor{ID: monitorID, Active: true}, &domain.Heartbeat{MonitorID: monitorID, Status: down}, &down)
+			}
+			if direct.count() != tc.direct {
+				t.Fatalf("sent directly %d times; want %d", direct.count(), tc.direct)
+			}
+		})
+	}
+}
+
 func TestDeliveryConsumer_SendTransientError_Backoff(t *testing.T) {
 	ctx := context.Background()
 	outbox := newFakeDeliveryOutboxRepo()

@@ -3,6 +3,7 @@ package scheduler
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log/slog"
 	"sync"
@@ -17,7 +18,8 @@ import (
 // can share the monitor load. Each worker claims a batch of monitors,
 // runs checks only for its claimed set, and periodically refreshes leases.
 //
-// On shutdown it releases its leases so other workers can pick them up.
+// On shutdown it waits for its running checks and releases its leases so other
+// workers can pick them up.
 type ShardedScheduler struct {
 	monitorRepo    ports.MonitorRepository
 	leaseReader    ports.WorkerMonitorReader
@@ -34,6 +36,9 @@ type ShardedScheduler struct {
 	leaseTTL  time.Duration
 	pollEvery time.Duration
 
+	// fullPolls counts the polls since this worker has batchSize monitors or more.
+	fullPolls int
+
 	stopCh     chan struct{}
 	lastCheck  sync.Map // monitorID int64 -> time.Time
 	cadence    checkCadence
@@ -48,7 +53,7 @@ type ShardedScheduler struct {
 // ShardedSchedulerConfig holds configuration for the sharded scheduler.
 type ShardedSchedulerConfig struct {
 	WorkerID  string        // unique identifier for this worker (e.g. hostname+pid)
-	BatchSize int           // max monitors to claim per poll cycle (default 200)
+	BatchSize int           // monitors per worker, exceeded only if no other worker has room (default 200)
 	LeaseTTL  time.Duration // how long a lease lasts before expiry (default 5m)
 	PollEvery time.Duration // how often to claim/refresh leases (default 30s)
 }
@@ -144,7 +149,8 @@ func (s *ShardedScheduler) declareReadiness(ctx context.Context) {
 	}
 }
 
-// Run starts the sharded scheduler loop. Blocks until ctx is canceled.
+// Run starts the sharded scheduler loop. Blocks until ctx is canceled, the running checks
+// ended and the leases are released.
 func (s *ShardedScheduler) Run(ctx context.Context) error {
 	if s.leaseReader == nil || s.workerID == "" {
 		return fmt.Errorf("sharded scheduler requires a worker ID and lease reader")
@@ -152,9 +158,13 @@ func (s *ShardedScheduler) Run(ctx context.Context) error {
 	s.logger.Info("sharded scheduler starting", "worker_id", s.workerID)
 	defer s.logger.Info("sharded scheduler stopped", "worker_id", s.workerID)
 
-	// Release leases on shutdown.
+	// Release leases on shutdown, after the running checks: a result that is stored later
+	// has no lease anymore and is refused.
 	defer func() {
-		releaseCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		if !s.slots.wait(checkStopTimeout) {
+			s.logger.Warn("sharded scheduler: checks did not end in time")
+		}
+		releaseCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 		defer cancel()
 		if n, err := s.monitorRepo.ReleaseLeases(releaseCtx, s.workerID); err != nil {
 			s.logger.Error("failed to release leases on shutdown", "error", err, "count", n)
@@ -165,7 +175,7 @@ func (s *ShardedScheduler) Run(ctx context.Context) error {
 
 	// Attest before the initial claim, then claim.
 	s.declareReadiness(ctx)
-	s.claim(ctx)
+	s.claim(ctx, 0)
 
 	ticker := time.NewTicker(1 * time.Second)
 	leaseTicker := time.NewTicker(s.pollEvery)
@@ -187,12 +197,35 @@ func (s *ShardedScheduler) Run(ctx context.Context) error {
 	}
 }
 
-// claim fetches a new batch of monitors from the DB.
-func (s *ShardedScheduler) claim(ctx context.Context) {
-	monitors, err := s.monitorRepo.ClaimBatch(ctx, s.workerID, s.batchSize, s.leaseTTL)
+// fullPollsBeforeExtra is how many polls a worker with batchSize monitors leaves free
+// monitors to the other workers.
+const fullPollsBeforeExtra = 3
+
+// claim fetches a new batch of monitors from the DB. held is how many this worker has.
+//
+// ClaimBatch counts those too, so with batchSize as the limit a full worker gets nothing.
+// Monitors that stay free, for example because another worker died, would never be checked
+// if all workers are full. So a full worker takes more, but only now and then: a worker
+// with room asks at every poll and usually gets them first.
+func (s *ShardedScheduler) claim(ctx context.Context, held int) {
+	limit := s.batchSize
+	if held < s.batchSize {
+		s.fullPolls = 0
+	} else if s.fullPolls++; s.fullPolls >= fullPollsBeforeExtra {
+		limit = held + s.batchSize
+	}
+	monitors, err := s.monitorRepo.ClaimBatch(ctx, s.workerID, limit, s.leaseTTL)
 	if err != nil {
 		s.logger.Error("sharded scheduler: failed to claim batch", "error", err)
 		return
+	}
+	if limit > s.batchSize {
+		if len(monitors) > held {
+			s.logger.Warn("sharded scheduler: took monitors beyond the batch size because no other worker did",
+				"worker_id", s.workerID, "count", len(monitors), "batch_size", s.batchSize)
+		} else {
+			s.fullPolls = 0 // Nothing was free.
+		}
 	}
 	s.logger.Info("claimed monitors", "count", len(monitors), "worker_id", s.workerID)
 }
@@ -207,14 +240,15 @@ func (s *ShardedScheduler) refreshAndClaim(ctx context.Context) {
 	// left untouched so the ClaimBatch below reacquires it as a NEW lease
 	// instance (epoch bump) — a refresh must never revive a lease in place, or
 	// work queued under the pre-expiry instance would keep its authority.
-	if n, err := s.monitorRepo.RefreshLease(ctx, s.workerID, s.leaseTTL); err != nil {
+	n, err := s.monitorRepo.RefreshLease(ctx, s.workerID, s.leaseTTL)
+	if err != nil {
 		s.logger.Error("sharded scheduler: failed to refresh lease", "error", err)
 	} else if n > 0 {
 		s.logger.Debug("refreshed leases", "count", n)
 	}
 
-	// Claim more monitors if we have capacity.
-	s.claim(ctx)
+	// Claim more monitors.
+	s.claim(ctx, int(n))
 }
 
 // tick is called every second and runs checks for claimed monitors that are due.
@@ -275,13 +309,7 @@ func (s *ShardedScheduler) tick(ctx context.Context) {
 }
 
 func (s *ShardedScheduler) startCheck(ctx context.Context, check scheduledCheck) {
-	go func() {
-		if !s.slots.acquire(ctx) {
-			return
-		}
-		defer s.slots.release()
-		s.runCheck(ctx, check)
-	}()
+	s.slots.start(ctx, func() { s.runCheck(ctx, check) })
 }
 
 // shouldRun checks whether the monitor's interval, retry interval or
@@ -370,6 +398,9 @@ func (s *ShardedScheduler) runCheck(ctx context.Context, check scheduledCheck) {
 
 	// Perform the check using the captured execution settings.
 	result, err := checker.Check(checkCtx, check.CheckConfig)
+	if errors.Is(checkCtx.Err(), context.Canceled) {
+		return // The scheduler stopped. That says nothing about the monitor.
+	}
 	if err != nil {
 		result = ports.CheckResult{
 			Status:  domain.StatusDown,
