@@ -72,6 +72,17 @@ at the bottom.
 - Subscribers get a maintenance mail only for a new or changed schedule or when a window is
   switched on, and it states the dates with their time zone.
 - Mail to subscribers continues after the browser is closed.
+- Monitors in maintenance are shown as Maintenance instead of Paused, and the filter finds them.
+- A wrong code or password in the two-factor settings shows its error. Before, it signed you
+  out.
+- Reloading the page while the server restarts no longer signs you out.
+- The messages after Pause and Resume are no longer swapped.
+- The status of a folder is right after a pause and after a lost connection.
+- Deleting a folder no longer shows its monitors as Pending. With Redis, editing a monitor no
+  longer does that either.
+- The custom CSS of a status page works and can be removed again.
+- A status page that cannot be loaded says so instead of "not found".
+- "Show tags" on a status page shows the name, value and color of the tags.
 
 ### Changed
 
@@ -85,6 +96,8 @@ at the bottom.
 - A paused monitor no longer counts for the status of its folder.
 - In `PUT` requests for monitors, status pages and incidents, an empty description, footer, CSS
   or content clears the text. Leave the field out to keep it.
+- An open status page loads new data every minute while it is visible, and every five minutes
+  when it has an access code. If that fails, it keeps the last data and shows its time.
 
 ## [0.7.9] — 2026-12-31
 
