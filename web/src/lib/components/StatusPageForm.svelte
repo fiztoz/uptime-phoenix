@@ -122,14 +122,14 @@
 			const input: CreateStatusPageInput = {
 				title: formData.title.trim(),
 				slug: formData.slug.trim(),
-				description: formData.description.trim() || undefined,
-				// Always send icon/favicon so clear-to-empty works on update.
+				// Always send texts, also empty ones, so that an update can clear them.
+				description: formData.description.trim(),
 				icon: formData.icon.trim(),
 				favicon: formData.favicon.trim(),
 				theme: formData.theme as any,
 				published: formData.published,
-				footer_text: formData.footer_text.trim() || undefined,
-				custom_css: formData.custom_css.trim() || undefined,
+				footer_text: formData.footer_text.trim(),
+				custom_css: formData.custom_css.trim(),
 				dashboard_style: formData.dashboard_style,
 				show_tags: formData.show_tags,
 				auto_resolve_incidents: formData.auto_resolve_incidents,

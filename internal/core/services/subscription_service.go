@@ -40,6 +40,8 @@ type SubscriptionService struct {
 	mailer        ports.TransactionalEmailSender
 	passwords     ports.PasswordHasher
 	publicURL     string // absolute http(s) origin; empty disables subscriptions
+	schedules     ports.CronNextStarter
+	queue         *subscriberMailQueue
 }
 
 // NewSubscriptionService wires subscription use cases. publicURL must be an
@@ -61,8 +63,23 @@ func NewSubscriptionService(
 		mailer:        mailer,
 		passwords:     passwords,
 		publicURL:     strings.TrimRight(strings.TrimSpace(publicURL), "/"),
+		queue:         newSubscriberMailQueue(),
 	}
 }
+
+// SetSchedules lets maintenance mail name the next start of a recurring window.
+func (s *SubscriptionService) SetSchedules(schedules ports.CronNextStarter) {
+	s.schedules = schedules
+}
+
+// Close takes no new announcements and waits for the mail that is being sent.
+// When ctx ends first, the rest is given up and an error is returned.
+func (s *SubscriptionService) Close(ctx context.Context) error {
+	return s.queue.close(ctx)
+}
+
+// waitForMail blocks until every announcement accepted so far is sent.
+func (s *SubscriptionService) waitForMail() { s.queue.running.Wait() }
 
 // SubscriptionsAvailable reports whether a page can accept new subscribers.
 // Exposed on the public status payload as subscriptions_available only.
@@ -281,7 +298,8 @@ func (s *SubscriptionService) NotifyIncidentCreated(ctx context.Context, inc *do
 	if inc == nil || !inc.Active {
 		return nil
 	}
-	return s.fanOutIncident(ctx, inc, true)
+	s.fanOutIncident(ctx, *inc, true)
+	return nil
 }
 
 // NotifyIncidentResolved emails confirmed subscribers when an incident becomes inactive.
@@ -289,7 +307,8 @@ func (s *SubscriptionService) NotifyIncidentResolved(ctx context.Context, inc *d
 	if inc == nil {
 		return nil
 	}
-	return s.fanOutIncident(ctx, inc, false)
+	s.fanOutIncident(ctx, *inc, false)
+	return nil
 }
 
 // NotifyIncidentUpdated emails confirmed subscribers when an incident timeline update is posted.
@@ -301,7 +320,8 @@ func (s *SubscriptionService) NotifyIncidentUpdated(
 	if inc == nil || update == nil {
 		return nil
 	}
-	return s.fanOutIncidentUpdate(ctx, inc, update)
+	s.fanOutIncidentUpdate(ctx, *inc, *update)
+	return nil
 }
 
 // NotifyMaintenanceScheduled emails confirmed subscribers on status pages that
@@ -315,11 +335,13 @@ func (s *SubscriptionService) NotifyMaintenanceScheduled(
 	if window == nil || len(monitorIDs) == 0 {
 		return nil
 	}
-	pageIDs, err := s.subscribers.ListStatusPageIDsForMonitors(ctx, monitorIDs)
+	pageIDs, err := s.subscribers.ListStatusPageIDsForMonitors(context.WithoutCancel(ctx), monitorIDs)
 	if err != nil {
 		slog.Error("subscription: list pages for maintenance failed", "error", err)
 		return nil
 	}
+	announced := *window
+	textDates, htmlDates := s.maintenanceDates(&announced)
 	// Deduplicate (repo should already return DISTINCT, but be safe).
 	seen := make(map[int64]struct{}, len(pageIDs))
 	for _, pageID := range pageIDs {
@@ -327,41 +349,83 @@ func (s *SubscriptionService) NotifyMaintenanceScheduled(
 			continue
 		}
 		seen[pageID] = struct{}{}
-		sp, err := s.pages.GetByID(ctx, pageID)
-		if err != nil {
-			continue
-		}
-		if err := s.fanOutToPage(ctx, sp, func(pageTitle string) (string, string, string) {
-			title := html.EscapeString(window.Title)
+		s.announce(ctx, pageID, func(pageTitle string) (string, string, string) {
+			title := html.EscapeString(announced.Title)
 			page := html.EscapeString(pageTitle)
-			subject := fmt.Sprintf("[%s] Maintenance scheduled: %s", pageTitle, window.Title)
+			subject := fmt.Sprintf("[%s] Maintenance scheduled: %s", pageTitle, announced.Title)
 			text := fmt.Sprintf(
-				"Scheduled maintenance on %s\n\nTitle: %s\nDescription: %s\nStrategy: %s\n\n",
-				pageTitle, window.Title, window.Description, window.Strategy,
+				"Scheduled maintenance on %s\n\nTitle: %s\nDescription: %s\n%s\n",
+				pageTitle, announced.Title, announced.Description, textDates,
 			)
 			htmlBody := fmt.Sprintf(
-				"<p>Scheduled maintenance on <strong>%s</strong></p><p><strong>%s</strong></p><p>%s</p><p>Strategy: %s</p>",
-				page, title, html.EscapeString(window.Description), html.EscapeString(window.Strategy),
+				"<p>Scheduled maintenance on <strong>%s</strong></p><p><strong>%s</strong></p><p>%s</p><p>%s</p>",
+				page, title, html.EscapeString(announced.Description), htmlDates,
 			)
 			return subject, text, htmlBody
-		}); err != nil {
-			slog.Error("subscription: maintenance fan-out failed", "status_page_id", pageID, "error", err)
-		}
+		}, "kind", "maintenance", "maintenance_id", announced.ID)
 	}
 	return nil
 }
 
-func (s *SubscriptionService) fanOutIncident(ctx context.Context, inc *domain.Incident, created bool) error {
-	sp, err := s.pages.GetByID(ctx, inc.StatusPageID)
-	if err != nil {
-		slog.Error("subscription: load page for incident mail failed", "status_page_id", inc.StatusPageID, "error", err)
-		return nil
+// maintenanceDates writes when a window takes place, in its own time zone, as
+// lines of text and as HTML.
+func (s *SubscriptionService) maintenanceDates(window *domain.MaintenanceWindow) (text, htmlText string) {
+	loc := locationForTimezone(window.Timezone)
+	date := func(at time.Time) string {
+		at = at.In(loc)
+		if loc == time.UTC {
+			return at.Format("Mon, 2 Jan 2006 15:04") + " (UTC)"
+		}
+		return at.Format("Mon, 2 Jan 2006 15:04") + " (" + loc.String() + ", UTC" + at.Format("-07:00") + ")"
 	}
+	var lines []string
+	if window.Strategy == "cron" {
+		if s.schedules != nil {
+			if next, ok := s.schedules.NextStart(window.CronExpr, time.Now().UTC(), loc); ok {
+				lines = append(lines, "Next start: "+date(next))
+			}
+		}
+		lines = append(lines,
+			fmt.Sprintf("Repeats: %s (cron, %s)", window.CronExpr, loc),
+			fmt.Sprintf("Duration: %d minutes", window.Duration))
+	} else {
+		lines = append(lines, "Start: "+date(window.StartDate), "End: "+date(window.EndDate))
+	}
+	for i, line := range lines {
+		text += line + "\n"
+		if i > 0 {
+			htmlText += "<br>"
+		}
+		htmlText += html.EscapeString(line)
+	}
+	return text, htmlText
+}
+
+// announce sends one mail to every confirmed subscriber of a page in the
+// background. It returns at once and outlives the request behind ctx. Failures
+// are logged with attrs: the change that caused the mail is already saved.
+func (s *SubscriptionService) announce(ctx context.Context, pageID int64, build bodyBuilder, attrs ...any) {
+	log := slog.With(append([]any{"status_page_id", pageID}, attrs...)...)
+	accepted := s.queue.add(ctx, pageID, func(ctx context.Context) {
+		sp, err := s.pages.GetByID(ctx, pageID)
+		if err == nil {
+			err = s.fanOutToPage(ctx, sp, build)
+		}
+		if err != nil {
+			log.Error("subscription: announcement was not sent", "error", err)
+		}
+	})
+	if !accepted {
+		log.Error("subscription: announcement was not sent", "error", errSubscriberMailClosed)
+	}
+}
+
+func (s *SubscriptionService) fanOutIncident(ctx context.Context, inc domain.Incident, created bool) {
 	kind := "resolved"
 	if created {
 		kind = "created"
 	}
-	if err := s.fanOutToPage(ctx, sp, func(pageTitle string) (string, string, string) {
+	s.announce(ctx, inc.StatusPageID, func(pageTitle string) (string, string, string) {
 		title := html.EscapeString(inc.Title)
 		content := html.EscapeString(inc.Content)
 		page := html.EscapeString(pageTitle)
@@ -382,20 +446,11 @@ func (s *SubscriptionService) fanOutIncident(ctx context.Context, inc *domain.In
 			)
 		}
 		return subject, text, htmlBody
-	}); err != nil {
-		slog.Error("subscription: incident fan-out failed",
-			"kind", kind, "status_page_id", inc.StatusPageID, "incident_id", inc.ID, "error", err)
-	}
-	return nil
+	}, "kind", kind, "incident_id", inc.ID)
 }
 
-func (s *SubscriptionService) fanOutIncidentUpdate(ctx context.Context, inc *domain.Incident, update *domain.IncidentUpdate) error {
-	sp, err := s.pages.GetByID(ctx, inc.StatusPageID)
-	if err != nil {
-		slog.Error("subscription: load page for incident update mail failed", "status_page_id", inc.StatusPageID, "error", err)
-		return nil
-	}
-	if err := s.fanOutToPage(ctx, sp, func(pageTitle string) (string, string, string) {
+func (s *SubscriptionService) fanOutIncidentUpdate(ctx context.Context, inc domain.Incident, update domain.IncidentUpdate) {
+	s.announce(ctx, inc.StatusPageID, func(pageTitle string) (string, string, string) {
 		title := html.EscapeString(inc.Title)
 		content := html.EscapeString(update.Content)
 		page := html.EscapeString(pageTitle)
@@ -414,11 +469,7 @@ func (s *SubscriptionService) fanOutIncidentUpdate(ctx context.Context, inc *dom
 			page, title, html.EscapeString(status), content,
 		)
 		return subject, text, htmlBody
-	}); err != nil {
-		slog.Error("subscription: incident update fan-out failed",
-			"status_page_id", inc.StatusPageID, "incident_id", inc.ID, "incident_update_id", update.ID, "error", err)
-	}
-	return nil
+	}, "kind", "update", "incident_id", inc.ID, "incident_update_id", update.ID)
 }
 
 type bodyBuilder func(pageTitle string) (subject, text, htmlBody string)
@@ -439,7 +490,10 @@ func (s *SubscriptionService) fanOutToPage(ctx context.Context, sp *domain.Statu
 		return err
 	}
 	subject, text, htmlBody := build(sp.Title)
-	for _, sub := range subs {
+	for i, sub := range subs {
+		if err := ctx.Err(); err != nil {
+			return fmt.Errorf("subscription fan-out: stopped after %d of %d subscribers: %w", i, len(subs), err)
+		}
 		unsubToken, err := s.tokens.IssueUnsubscribe(sub.ID)
 		if err != nil {
 			slog.Error("subscription: issue unsubscribe token failed", "error", err)

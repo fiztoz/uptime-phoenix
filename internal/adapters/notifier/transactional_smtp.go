@@ -11,6 +11,9 @@ import (
 	"github.com/fiztoz/uptime-phoenix/internal/core/ports"
 )
 
+// transactionalSMTPTimeout bounds one email, from the connection to the answer.
+const transactionalSMTPTimeout = 30 * time.Second
+
 // TransactionalSMTP delivers ad-hoc email using an SMTP notification config.
 // It is intentionally separate from the registered SMTPSender alert adapter
 // so alert formatting can evolve without affecting subscription mail.
@@ -89,10 +92,21 @@ func (TransactionalSMTP) Send(ctx context.Context, smtpConfig map[string]any, ms
 		d.StartTLSPolicy = mail.NoStartTLS
 	}
 
-	if err := d.DialAndSend(m); err != nil {
-		return fmt.Errorf("transactional smtp: sending email: %w", err)
+	// The dialer ignores ctx and waits without limit for a server that accepts
+	// the connection but never greets.
+	ctx, cancel := context.WithTimeout(ctx, transactionalSMTPTimeout)
+	defer cancel()
+	sent := make(chan error, 1)
+	go func() { sent <- d.DialAndSend(m) }()
+	select {
+	case err := <-sent:
+		if err != nil {
+			return fmt.Errorf("transactional smtp: sending email: %w", err)
+		}
+		return nil
+	case <-ctx.Done():
+		return fmt.Errorf("transactional smtp: sending email: %w", ctx.Err())
 	}
-	return nil
 }
 
 var _ ports.TransactionalEmailSender = (*TransactionalSMTP)(nil)

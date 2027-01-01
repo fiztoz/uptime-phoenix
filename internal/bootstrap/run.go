@@ -261,6 +261,7 @@ func Run(cfg Config) error {
 	maintenanceSvc := services.NewMaintenanceService(repos.maintenance, repos.maintMonitor, cronEval)
 	// Maintenance create/reschedule fan-out to status-page email subscribers.
 	maintenanceSvc.SetAnnouncementNotifier(subscriptionSvc)
+	subscriptionSvc.SetSchedules(cronEval)
 	conditionSvc := services.NewMonitorConditionService(repos.monitorCondition, notificationSvc, maintenanceSvc, bus)
 	heartbeatSvc.SetConditionEvaluator(conditionSvc)
 	heartbeatSvc.SetMaintenance(maintenanceSvc)
@@ -1059,6 +1060,13 @@ func Run(cfg Config) error {
 		if err := e.Shutdown(shutdownCtx); err != nil {
 			log.Error("server shutdown error", "error", err)
 		}
+	}
+
+	// Mail to subscribers goes on after the request that caused it.
+	mailCtx, cancelMail := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancelMail()
+	if err := subscriptionSvc.Close(mailCtx); err != nil {
+		log.Warn("status page mail did not finish in time", "error", err)
 	}
 
 	bus.Close()

@@ -947,8 +947,15 @@ func (s *AccessService) SetPermissions(ctx context.Context, userID int64, monito
 	if s.perms == nil {
 		return fmt.Errorf("access service: set permissions: no permission repository wired")
 	}
-	if _, err := s.user(ctx, userID); err != nil {
-		return err
+	// Only existence counts: an inactive account can be prepared before it is
+	// switched on.
+	if s.users == nil || userID <= 0 {
+		return fmt.Errorf("access service: %w: no such user", domain.ErrNotFound)
+	}
+	if u, err := s.users.GetByID(ctx, userID); err != nil {
+		return fmt.Errorf("access service: load user %d: %w", userID, err)
+	} else if u == nil {
+		return fmt.Errorf("access service: %w: no such user", domain.ErrNotFound)
 	}
 
 	monitorIDs = dedupe(monitorIDs)
