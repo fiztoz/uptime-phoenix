@@ -74,16 +74,17 @@ func (PingChecker) Check(ctx context.Context, config map[string]any) (ports.Chec
 	pinger.Timeout = time.Duration(timeoutSec * float64(time.Second))
 	pinger.SetPrivileged(false)
 
-	// A lost packet keeps the pinger waiting until the time is up. The replies
-	// that did arrive still decide the result, so that is not a failure by itself.
-	if err = pinger.RunWithContext(checkCtx); err != nil && !errors.Is(checkCtx.Err(), context.DeadlineExceeded) {
+	// A lost packet keeps the pinger waiting until the time is up. That is not a
+	// failure when another reply did arrive.
+	err = pinger.RunWithContext(checkCtx)
+	stats := pinger.Statistics()
+	if err != nil && (!errors.Is(err, context.DeadlineExceeded) || stats.PacketsRecv == 0) {
 		return ports.CheckResult{
 			Status:  domain.StatusDown,
 			Message: fmt.Sprintf("ping failed: %v. On Linux try: sysctl -w net.ipv4.ping_group_range=\"0 2147483647\"", err),
 		}, nil
 	}
 
-	stats := pinger.Statistics()
 	latencyMs := stats.AvgRtt.Milliseconds()
 
 	var msg string
