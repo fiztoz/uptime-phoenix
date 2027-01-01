@@ -619,10 +619,11 @@ function createWsStore() {
 
   async function hydrateMonitorsFromRest(): Promise<void> {
     if (snapshotIsFromWs()) return;
-    const { monitorsApi } = await import("#lib/api/monitors.js");
     for (let attempt = 0; attempt < 3; attempt++) {
       if (snapshotIsFromWs()) return;
       try {
+        // Loading the module can fail like any other request.
+        const { monitorsApi } = await import("#lib/api/monitors.js");
         const list = await monitorsApi.list();
         if (snapshotIsFromWs()) return;
         const rows = Array.isArray(list) ? list : [];
