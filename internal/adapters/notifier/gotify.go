@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"math"
 	"net/http"
 	"net/url"
 	"time"
@@ -30,13 +31,31 @@ func (GotifySender) Validate(config map[string]any) error {
 	return nil
 }
 
+// gotifyProblemPriority is the channel's own priority for alerts about a
+// problem, or fallback when it has none that Gotify's 0-10 scale allows.
+func gotifyProblemPriority(config map[string]any, fallback int) int {
+	var value float64
+	switch p := config["priority"].(type) {
+	case float64:
+		value = p
+	case int:
+		value = float64(p)
+	default:
+		return fallback
+	}
+	if value < 0 || value > 10 || value != math.Trunc(value) {
+		return fallback
+	}
+	return int(value)
+}
+
 func (GotifySender) Send(ctx context.Context, config map[string]any, alert domain.AlertContext) error {
 	server, _ := config["server_url"].(string)
 	token, _ := config["app_token"].(string)
 	priority := 5
 	var title, message string
 	if isAuxiliaryAlert(alert) {
-		priority = 8
+		priority = gotifyProblemPriority(config, 8)
 		if isCapacityCondition(alert) && alert.ConditionState == domain.ConditionStateOK || isProbeConnection(alert) && alert.Status == domain.StatusUp {
 			priority = 0
 		}
@@ -47,7 +66,7 @@ func (GotifySender) Send(ctx context.Context, config map[string]any, alert domai
 		case domain.StatusUp:
 			priority = 0
 		case domain.StatusDown:
-			priority = 10
+			priority = gotifyProblemPriority(config, 10)
 		case domain.StatusPending:
 			priority = 5
 		case domain.StatusMaintenance:
