@@ -150,6 +150,26 @@ func TestEvaluateObservationAppliesMaintenance(t *testing.T) {
 	}
 }
 
+func TestEvaluateRetryKeepsAConfirmedOutage(t *testing.T) {
+	const down, pending, up = domain.StatusDown, domain.StatusPending, domain.StatusUp
+	for _, tc := range []struct {
+		name     string
+		previous domain.RetryState
+		retries  int
+		want     domain.RetryState
+	}{
+		{"more retries during the outage", domain.RetryState{Status: down, DownCount: 1}, 5, domain.RetryState{Status: down, DownCount: 2}},
+		{"more retries before it is confirmed", domain.RetryState{Status: pending, DownCount: 2}, 5, domain.RetryState{Status: pending, DownCount: 3}},
+		{"fewer retries before it is confirmed", domain.RetryState{Status: pending, DownCount: 2}, 1, domain.RetryState{Status: down, DownCount: 3}},
+		{"new outage", domain.RetryState{Status: up}, 5, domain.RetryState{Status: pending, DownCount: 1}},
+	} {
+		got := EvaluateRetry(&tc.previous, down, tc.retries)
+		if got.State != tc.want || got.Important != (tc.previous.Status != tc.want.Status) {
+			t.Errorf("%s: %+v; want %+v", tc.name, got, tc.want)
+		}
+	}
+}
+
 func TestEvaluateRetryIndependentRegions(t *testing.T) {
 	// UP samples from the local assignment must never reset the remote failure count.
 	var local, remote *domain.RetryState

@@ -49,3 +49,30 @@ func TestHubOutageBeforeProbesWereSetUp(t *testing.T) {
 		}
 	}
 }
+
+// removeProbes turns it back into one that sends alerts during the check.
+func (h *hubAlerts) removeProbes() {
+	h.heartbeats.SetCheckSettings(nil)
+	h.heartbeats.SetMonitorNotificationRepo(nil)
+	h.queue, h.revision = false, 0
+}
+
+// Remote probes can also be removed while a monitor is down.
+func TestHubOutageBeforeProbesWereRemoved(t *testing.T) {
+	for _, tc := range []struct{ name, before, sent string }{
+		{"already alerted", "down", "DOWN"},
+		{"alert is still queued", "pause-queue down", "DOWN"},
+		{"no active channel yet", "off down on", "DOWN"},
+	} {
+		for _, engine := range []string{"sqlite", "mariadb"} {
+			t.Run(tc.name+"/"+engine, func(t *testing.T) {
+				h := newHubAlerts(t, engine, true)
+				h.play(t, tc.before)
+				h.removeProbes()
+				if sent := h.play(t, "down"); !slices.Equal(sent, strings.Fields(tc.sent)) {
+					t.Fatalf("sent %q; want %q", sent, tc.sent)
+				}
+			})
+		}
+	}
+}

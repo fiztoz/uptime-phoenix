@@ -53,7 +53,7 @@ func (r *fakeHeartbeatRepo) GetLatest(_ context.Context, monitorID int64) (*doma
 	if h, ok := r.latest[monitorID]; ok {
 		return h, nil
 	}
-	return nil, errors.New("not found")
+	return nil, ports.ErrNotFound
 }
 
 func (r *fakeHeartbeatRepo) ListByMonitor(_ context.Context, monitorID int64, from, to time.Time) ([]*domain.Heartbeat, error) {
