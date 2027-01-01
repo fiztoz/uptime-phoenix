@@ -74,3 +74,21 @@ func TestPingChecker_Check_Timeout(t *testing.T) {
 		t.Fatalf("message = %q; want timeout/failure diagnostic", result.Message)
 	}
 }
+
+// A lost packet keeps the pinger waiting until the time is up. One reply is enough.
+func TestPingChecker_Check_PartialLossIsUp(t *testing.T) {
+	// Three packets need two seconds, so the last ones count as lost.
+	ctx, cancel := context.WithTimeout(t.Context(), 500*time.Millisecond)
+	defer cancel()
+	result, err := (PingChecker{}).Check(ctx, map[string]any{"hostname": "127.0.0.1", "count": float64(3), "timeout": 10.0})
+	if err != nil {
+		t.Fatalf("Check: %v", err)
+	}
+	if result.Status != domain.StatusUp {
+		msg := strings.ToLower(result.Message)
+		if strings.Contains(msg, "permission denied") || strings.Contains(msg, "operation not permitted") || strings.Contains(msg, "socket:") {
+			t.Skipf("ICMP not permitted in this environment: %s", result.Message)
+		}
+		t.Fatalf("status = %s; want UP (message: %s)", result.Status, result.Message)
+	}
+}
