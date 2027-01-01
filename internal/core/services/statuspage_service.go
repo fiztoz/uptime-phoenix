@@ -56,6 +56,12 @@ type statusPageSubscriptionAvailability interface {
 	SubscriptionsAvailable(ctx context.Context, statusPageID int64) bool
 }
 
+// statusPageTagReader lists the tags of several monitors at once. TagService
+// satisfies it. Optional.
+type statusPageTagReader interface {
+	TagsForMonitors(ctx context.Context, monitorIDs []int64) (map[int64][]MonitorTagDetail, error)
+}
+
 // StatusPageService handles status page CRUD, incident management, custom
 // domain aliases, and monitor assignments.
 type StatusPageService struct {
@@ -73,6 +79,7 @@ type StatusPageService struct {
 	subAvail        statusPageSubscriptionAvailability
 	overall         AggregateStatusReader
 	regionalHealth  *MonitorHealthService
+	tags            statusPageTagReader
 }
 
 const (
@@ -98,6 +105,16 @@ type PublicMonitorStatus struct {
 	Chart           *PublicMonitorChart `json:"chart"`
 	CertExpiryDate  *string             `json:"cert_expiry_date,omitempty"`
 	CertDaysLeft    *int                `json:"cert_days_left,omitempty"`
+	// Tags is set only when the page shows tags and the monitor has some.
+	Tags []PublicMonitorTag `json:"tags,omitempty"`
+}
+
+// PublicMonitorTag is one tag of a monitor on a public status page: what a
+// visitor sees, without the tag's id.
+type PublicMonitorTag struct {
+	Name  string `json:"name"`
+	Value string `json:"value"`
+	Color string `json:"color"`
 }
 
 // PublicUptimeDay is one day of the public status page's uptime bar. The bar is
@@ -244,6 +261,10 @@ func (s *StatusPageService) SetAggregateStatus(r AggregateStatusReader) { s.over
 // Membership in a published status page is checked before this service reads it.
 func (s *StatusPageService) SetRegionalHealth(r *MonitorHealthService) { s.regionalHealth = r }
 
+// SetTagReader supplies the monitor tags for pages that show them. Optional:
+// without it such a page is served without tags.
+func (s *StatusPageService) SetTagReader(r statusPageTagReader) { s.tags = r }
+
 // Create creates a new public status page.
 func (s *StatusPageService) Create(ctx context.Context, sp *domain.StatusPage) error {
 	if sp.Slug == "" {
@@ -339,6 +360,9 @@ func (s *StatusPageService) getPublicStatus(
 		if ms := s.monitorPublicStatus(ctx, spm.MonitorID); ms != nil {
 			resp.Monitors = append(resp.Monitors, ms)
 		}
+	}
+	if sp.ShowTags {
+		s.attachPublicTags(ctx, resp.Monitors)
 	}
 
 	// Get incidents and their timeline updates.
@@ -439,6 +463,28 @@ func (s *StatusPageService) monitorPublicStatus(ctx context.Context, monitorID i
 	s.attachPublicCert(ctx, mon.ID, ms)
 
 	return ms
+}
+
+// attachPublicTags fills the tags of the monitors on a page that shows them. A
+// failed lookup costs the page its tags, never its statuses.
+func (s *StatusPageService) attachPublicTags(ctx context.Context, monitors []*PublicMonitorStatus) {
+	if s.tags == nil || len(monitors) == 0 {
+		return
+	}
+	ids := make([]int64, len(monitors))
+	for i, ms := range monitors {
+		ids[i] = ms.ID
+	}
+	byMonitor, err := s.tags.TagsForMonitors(ctx, ids)
+	if err != nil {
+		slog.Warn("status page service: list tags failed", "error", err)
+		return
+	}
+	for _, ms := range monitors {
+		for _, d := range byMonitor[ms.ID] {
+			ms.Tags = append(ms.Tags, PublicMonitorTag{Name: d.Name, Value: d.Value, Color: d.Color})
+		}
+	}
 }
 
 // attachPublicCert fills cert_expiry_date / cert_days_left only when TLS

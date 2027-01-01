@@ -257,6 +257,7 @@ func Run(cfg Config) error {
 
 	tagSvc := services.NewTagService(repos.tag, repos.monitorTag)
 	notificationSvc.SetTagReader(tagSvc)
+	statusPageSvc.SetTagReader(tagSvc)
 	cronEval := scheduler.NewCronEvaluator()
 	maintenanceSvc := services.NewMaintenanceService(repos.maintenance, repos.maintMonitor, cronEval)
 	// Maintenance create/reschedule fan-out to status-page email subscribers.

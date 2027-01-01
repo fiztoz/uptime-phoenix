@@ -65,7 +65,7 @@ type UpdateSPRequest struct {
 	Published            *bool    `json:"published"`
 	AccessCode           *string  `json:"access_code"`
 	FooterText           string   `json:"footer_text"`
-	CustomCSS            string   `json:"custom_css"`
+	CustomCSS            *string  `json:"custom_css"`
 	DashboardStyle       string   `json:"dashboard_style"`
 	ShowTags             *bool    `json:"show_tags"`
 	AutoResolveIncidents *bool    `json:"auto_resolve_incidents"`
@@ -452,8 +452,8 @@ func (h *StatusPageHandlers) Update(c echo.Context) error {
 	if req.FooterText != "" {
 		existing.FooterText = req.FooterText
 	}
-	if req.CustomCSS != "" {
-		existing.CustomCSS = req.CustomCSS
+	if req.CustomCSS != nil {
+		existing.CustomCSS = *req.CustomCSS
 	}
 	if req.DashboardStyle != "" {
 		existing.DashboardStyle = req.DashboardStyle

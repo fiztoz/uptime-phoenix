@@ -2575,6 +2575,7 @@ npx playwright test --config=tests/e2e.config.ts --headed
 | `02-monitor-crud.spec.ts` | Create/edit/delete monitors |
 | `14-oauth-consent.spec.ts` | MCP app consent page: fixed sign-in continuation, not-enabled state on the real server, and (with only the two consent endpoints stubbed) one exact decision, an administrator's chosen permissions, no resend after an unclear answer, expiry and another tab's account change |
 | `15-connected-apps.spec.ts` | Settings "Connected apps": hidden while the backend is disabled (real server), exact-cursor paging, unavailable registrations, one confirmed DELETE per disconnect, no automatic resend, and choosing each app without the page scrolling away |
+| `issue-status-display.spec.ts` | Maintenance status and filter, pause and resume messages, folder status after a pause and a folder delete, an unanswered session check, a refused two-factor code, and the public status page: refresh, errors, custom CSS and tags |
 | `16-probe-alert-channels.spec.ts` | A probe's own alert channels on its page: no list, save, hide target, refused stale save, clear, probe paused before or during a save, refusal for a pause that is already over, Local probe, non-admin |
 
 ### 8.4 Writing New E2E Tests

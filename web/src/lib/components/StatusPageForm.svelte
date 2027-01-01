@@ -129,7 +129,8 @@
 				theme: formData.theme as any,
 				published: formData.published,
 				footer_text: formData.footer_text.trim() || undefined,
-				custom_css: formData.custom_css.trim() || undefined,
+				// Always sent, so that removing the CSS works on update.
+				custom_css: formData.custom_css.trim(),
 				dashboard_style: formData.dashboard_style,
 				show_tags: formData.show_tags,
 				auto_resolve_incidents: formData.auto_resolve_incidents,

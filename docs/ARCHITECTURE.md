@@ -2175,6 +2175,9 @@ service then consumes that step in the database with one compare-and-update
   returns `ErrTOTPUnavailable` (HTTP 503) and issues nothing; a wrong, reused or
   superseded code returns `ErrTOTPInvalid` (HTTP 401). Neither the secret nor the
   code is logged.
+- A 401 that refuses a password, code or passkey carries `"code":
+  "credential_rejected"`. The session of the request is still good; a 401 without
+  that code ends it.
 - `SetupTOTP` and `DisableTOTP` replace the credential in one statement that bumps
   `totp_generation` and resets `totp_last_step`, so a request that read the old
   credential cannot consume a step for the new one.
@@ -2316,7 +2319,13 @@ export const handle: Handle = async ({ event, resolve }) => {
   remain available to capable clients through `X-Access-Code`.
 - Unknown uptime is serialized as `null`; the public UI never converts missing
   observations or repository failures into 100% uptime
-- Custom CSS + footer text
+- Custom CSS (added to the page as a text-only stylesheet; `.status-page` is its
+  outermost element) + footer text
+- An open page loads its data again every 60 seconds while its tab is visible. A
+  page with an access code does so every 5 minutes, because each request spends
+  one of the five access-code attempts per minute. A failed refresh keeps the
+  last data on screen
+- Monitor tags (name, value and color) when `show_tags` is on
 - Light/dark theme
 - Per-page dashboard style (`full`, `grid`, or compact `pills`)
 - Multi-language (paraglide-js)

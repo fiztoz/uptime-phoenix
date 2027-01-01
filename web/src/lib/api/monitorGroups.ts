@@ -52,7 +52,7 @@ export const GROUP_CONDITIONS: {
  * `status` is the derived status (domain.Status: 0=DOWN 1=UP 2=PENDING
  * 3=MAINTENANCE 4=UNKNOWN), null when the group has no derived status (ignore
  * condition, or no children). This is only trustworthy for the FIRST paint —
- * after that, recompute live from the WS heartbeat stream via
+ * after that, recompute live from the monitor rows via
  * `resolveGroupStatuses` below (see task contract, "Frontend contract").
  */
 export interface MonitorGroupView {
@@ -385,27 +385,22 @@ export function resolveGroupStatuses(
 }
 
 /**
- * Derives a RollupStatus for a monitor from live WS state: prefer the latest
- * heartbeat status (the WS wire layer already normalizes a paused monitor's
- * heartbeat to "maintenance" — see normalizeWireStatus in ws.svelte.ts, which
- * is exactly the "excluded from tally" treatment a paused monitor should get
- * in a group rollup). Falls back to the monitor's own `status` field when no
- * heartbeat has been seen yet (e.g. a brand new monitor).
+ * Derives a RollupStatus from the status of the monitor's live row, so a folder
+ * always agrees with the rows inside it. The row follows every heartbeat and is
+ * replaced after a pause or a reconnect; the last heartbeat on its own is
+ * neither. A paused monitor is left out of the tally like one in maintenance.
  */
 export function monitorToRollupStatus(
   monitorStatus:
     "up" | "down" | "pending" | "maintenance" | "unknown" | "paused",
-  heartbeatStatus?: "up" | "down" | "pending" | "maintenance" | "unknown",
 ): RollupStatus {
-  const s =
-    heartbeatStatus ??
-    (monitorStatus === "paused" ? "maintenance" : monitorStatus);
-  switch (s) {
+  switch (monitorStatus) {
     case "up":
       return ROLLUP_UP;
     case "down":
       return ROLLUP_DOWN;
     case "maintenance":
+    case "paused":
       return ROLLUP_MAINTENANCE;
     case "unknown":
       return ROLLUP_UNKNOWN;

@@ -117,8 +117,7 @@ export interface MonitorTagView {
  * HeartbeatView): monitor_id, status, time, ping, msg. This is a lighter subset of the
  * full REST Heartbeat record (no id/important) — normalized from the wire payload by
  * normalizeHeartbeat() below. `status` uses the same canonical Status union as the REST
- * API; note the WS wire layer sends "paused" (not "maintenance") for maintenance-window
- * heartbeats, which normalizeHeartbeat maps back to "maintenance" for consistency.
+ * API. A heartbeat never reports "paused": that is a monitor whose checks are off.
  */
 export interface Heartbeat {
   monitor_id: number;
@@ -158,10 +157,9 @@ function appendWsDebugEvent(type: string, monitorId?: number) {
 }
 
 /**
- * Map a lowercase wire status string to the canonical Status union. The WS wire
- * layer (internal/adapters/ws/wire.go statusToWire) sends "paused" — not
- * "maintenance" — for maintenance-window heartbeats; map it back here so the
- * live map matches the canonical domain Status used by the REST API.
+ * Map a lowercase wire status string to the canonical Status union. Hubs up to
+ * 0.7.9 send "paused" for a check in a maintenance window, which still happens
+ * while an update replaces them one by one.
  */
 function normalizeWireStatus(statusRaw: string): Status {
   switch (statusRaw) {
@@ -466,7 +464,9 @@ function createWsStore() {
           ? hb.overall_status
           : regionalVersions.has(hb.monitor_id)
             ? null
-            : hb.status === "up" || hb.status === "down"
+            : hb.status === "up" ||
+                hb.status === "down" ||
+                hb.status === "maintenance"
               ? hb.status
               : null;
         if (pillStatus) {
@@ -493,8 +493,9 @@ function createWsStore() {
         };
         if (noteProjection(monitor_id, projection_version) === "stale") break;
         appendWsDebugEvent("status.change", monitor_id);
+        // The last check of a monitor can still end after it was paused.
         monitors = monitors.map((m) =>
-          m.id === monitor_id
+          m.id === monitor_id && m.active !== false
             ? { ...m, status: newStatus as Monitor["status"] }
             : m,
         );
@@ -816,9 +817,20 @@ function createWsStore() {
     }
   }
 
-  /** Apply a local monitor patch (e.g. optimistic pause/resume before WS catches up). */
+  /**
+   * Apply a local monitor patch (e.g. optimistic pause/resume before WS catches
+   * up). A REST row carries no status: it keeps the one on screen.
+   */
   function patchMonitor(monitor: Monitor): void {
-    monitors = [...monitors.filter((x) => x.id !== monitor.id), monitor];
+    const shown = monitors.find((x) => x.id === monitor.id);
+    const patched =
+      monitor.status ||
+      monitor.active === false ||
+      !shown ||
+      shown.status === "paused"
+        ? withDefaultStatus(monitor)
+        : { ...monitor, status: shown.status };
+    monitors = [...monitors.filter((x) => x.id !== monitor.id), patched];
   }
 
   // Read of conditionSeq. Callers that later applyConditionSnapshot (which
