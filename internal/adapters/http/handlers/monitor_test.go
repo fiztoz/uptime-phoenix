@@ -879,3 +879,33 @@ func intToStr(i int64) string {
 	}
 	return string(buf[pos:])
 }
+
+func TestMonitorHandlers_Update_ClearsTheDescription(t *testing.T) {
+	h := newMonitorHarness(t)
+	rec := h.do(t, http.MethodPost, "/api/monitors", map[string]any{
+		"name": "Described", "description": "old text", "type": "http", "config": map[string]any{"url": "https://example.com"},
+	})
+	var created map[string]any
+	if err := json.Unmarshal(rec.Body.Bytes(), &created); err != nil || rec.Code != http.StatusCreated {
+		t.Fatalf("create returned %d (body: %s): %v", rec.Code, rec.Body.String(), err)
+	}
+	path := "/api/monitors/" + floatToIntStr(created["id"].(float64))
+	for _, step := range []struct {
+		body map[string]any
+		want string
+	}{
+		{map[string]any{"name": "Renamed"}, "old text"},
+		{map[string]any{"description": ""}, ""},
+	} {
+		if rec := h.do(t, http.MethodPut, path, step.body); rec.Code != http.StatusOK {
+			t.Fatalf("PUT %v returned %d (body: %s)", step.body, rec.Code, rec.Body.String())
+		}
+		var stored map[string]any
+		if err := json.Unmarshal(h.do(t, http.MethodGet, path, nil).Body.Bytes(), &stored); err != nil {
+			t.Fatal(err)
+		}
+		if stored["description"] != step.want {
+			t.Fatalf("after %v: description = %q, want %q", step.body, stored["description"], step.want)
+		}
+	}
+}
