@@ -178,6 +178,9 @@ func preflightLocked(err error) bool {
 // resolve through the exact-retry identity contract.
 var errPreflightRaced = errors.New("probe preflight create raced a concurrent writer")
 
+// preflightCreateRetries is how often a create starts again after such a race.
+const preflightCreateRetries = 9
+
 // ProbePreflightStore persists M8 asynchronous SSH host-preflight discovery
 // receipts on either hub engine. One implementation serves MariaDB and SQLite
 // with identical semantics: every mutation is transactional, samples the DB
@@ -255,7 +258,14 @@ func (s *ProbePreflightStore) CreatePreflight(ctx context.Context, request domai
 			out, created = &op, true
 			return nil
 		})
-		if errors.Is(err, errPreflightRaced) && attempt < 3 {
+		if errors.Is(err, errPreflightRaced) && attempt < preflightCreateRetries {
+			// SQLite refuses at once when another writer was faster, so give the
+			// others some time to finish.
+			select {
+			case <-ctx.Done():
+				return nil, false, ctx.Err()
+			case <-time.After(time.Duration(attempt+1) * 5 * time.Millisecond):
+			}
 			continue
 		}
 		if errors.Is(err, errPreflightRaced) {
