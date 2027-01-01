@@ -5,7 +5,6 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"io"
 	"net/http"
 	"net/url"
 	"strconv"
@@ -42,9 +41,12 @@ func (DiscordSender) Send(ctx context.Context, config map[string]any, alert doma
 	avatarURL, _ := config["avatar_url"].(string)
 
 	now := time.Now().UTC()
+	custom := alert.TemplateTitle != "" || alert.TemplateBody != "" || len(alert.TemplateConfig) > 0
+	if !custom {
+		alert = shortenAlert(alert, 3000)
+	}
 	title := alertTitle(alert)
 	desc := alertBody(alert)
-	custom := alert.TemplateTitle != "" || alert.TemplateBody != "" || len(alert.TemplateConfig) > 0
 	if custom {
 		var err error
 		if alert.TemplateTitle != "" {
@@ -70,7 +72,7 @@ func (DiscordSender) Send(ctx context.Context, config map[string]any, alert doma
 	if err != nil {
 		return fmt.Errorf("discord: %w", err)
 	}
-	fields, fieldsLength, err := renderDiscordFields(embedConfig.Fields, alert, now)
+	fields, err := renderDiscordFields(embedConfig.Fields, alert, now)
 	if err != nil {
 		return fmt.Errorf("discord: %w", err)
 	}
@@ -89,21 +91,8 @@ func (DiscordSender) Send(ctx context.Context, config map[string]any, alert doma
 		}
 	}
 
-	if utf8.RuneCountInString(title) > 256 {
-		return fmt.Errorf("discord: rendered template title exceeds 256 characters")
-	}
-	if utf8.RuneCountInString(desc) > 4096 {
-		return fmt.Errorf("discord: rendered template body exceeds 4096 characters")
-	}
-	if utf8.RuneCountInString(footer) > 2048 {
-		return fmt.Errorf("discord: rendered template footer exceeds 2048 characters")
-	}
 	if utf8.RuneCountInString(titleURL) > 2048 {
 		return fmt.Errorf("discord: rendered template title URL exceeds 2048 characters")
-	}
-	totalCharacters := utf8.RuneCountInString(title) + utf8.RuneCountInString(desc) + utf8.RuneCountInString(footer) + fieldsLength
-	if totalCharacters > 6000 {
-		return fmt.Errorf("discord: rendered embed exceeds 6000 total characters")
 	}
 
 	channelButtons, err := domain.ParseDiscordNotificationButtons(config)
@@ -117,6 +106,8 @@ func (DiscordSender) Send(ctx context.Context, config map[string]any, alert doma
 	if len(components) > 0 {
 		desc = stripAckLine(desc, alert.AckURL)
 	}
+	title, footer = shortenText(title, 256), shortenText(footer, 2048)
+	desc, fields = fitDiscordEmbed(desc, fields, 6000-textLength(title)-textLength(footer))
 
 	embed := map[string]any{
 		"title":       title,
@@ -167,8 +158,7 @@ func (DiscordSender) Send(ctx context.Context, config map[string]any, alert doma
 	defer func() { _ = resp.Body.Close() }()
 
 	if resp.StatusCode != http.StatusNoContent && resp.StatusCode != http.StatusOK {
-		b, _ := io.ReadAll(resp.Body)
-		return fmt.Errorf("discord: webhook error status %d: %s", resp.StatusCode, string(b))
+		return providerStatusError("discord: webhook error", resp)
 	}
 	return nil
 }
@@ -203,20 +193,19 @@ func discordEmbedColor(config domain.DiscordTemplateConfig, alert domain.AlertCo
 	return value, nil
 }
 
-func renderDiscordFields(fields []domain.DiscordEmbedFieldTemplate, alert domain.AlertContext, now time.Time) ([]map[string]any, int, error) {
+func renderDiscordFields(fields []domain.DiscordEmbedFieldTemplate, alert domain.AlertContext, now time.Time) ([]map[string]any, error) {
 	if len(fields) > 25 {
-		return nil, 0, fmt.Errorf("embed exceeds 25 fields")
+		return nil, fmt.Errorf("embed exceeds 25 fields")
 	}
 	rendered := make([]map[string]any, 0, len(fields))
-	totalCharacters := 0
 	for i, field := range fields {
 		name, err := domain.RenderNotificationTemplate(field.NameTemplate, alert, now)
 		if err != nil {
-			return nil, 0, fmt.Errorf("render field %d name: %w", i+1, err)
+			return nil, fmt.Errorf("render field %d name: %w", i+1, err)
 		}
 		value, err := domain.RenderNotificationTemplate(field.ValueTemplate, alert, now)
 		if err != nil {
-			return nil, 0, fmt.Errorf("render field %d value: %w", i+1, err)
+			return nil, fmt.Errorf("render field %d value: %w", i+1, err)
 		}
 		name = strings.TrimSpace(name)
 		value = strings.TrimSpace(value)
@@ -225,16 +214,28 @@ func renderDiscordFields(fields []domain.DiscordEmbedFieldTemplate, alert domain
 		if name == "" || value == "" {
 			continue
 		}
-		if utf8.RuneCountInString(name) > 256 {
-			return nil, 0, fmt.Errorf("rendered field %d name exceeds 256 characters", i+1)
-		}
-		if utf8.RuneCountInString(value) > 1024 {
-			return nil, 0, fmt.Errorf("rendered field %d value exceeds 1024 characters", i+1)
-		}
-		totalCharacters += utf8.RuneCountInString(name) + utf8.RuneCountInString(value)
+		name, value = shortenText(name, 256), shortenText(value, 1024)
 		rendered = append(rendered, map[string]any{"name": name, "value": value, "inline": field.Inline})
 	}
-	return rendered, totalCharacters, nil
+	return rendered, nil
+}
+
+// fitDiscordEmbed makes the description and the fields fit what an embed has
+// left for them. The description gives way first, down to a readable length,
+// then the last fields.
+func fitDiscordEmbed(desc string, fields []map[string]any, room int) (string, []map[string]any) {
+	const readable = 500
+	desc = shortenText(desc, 4096)
+	used := 0
+	for _, field := range fields {
+		used += textLength(field["name"].(string)) + textLength(field["value"].(string))
+	}
+	for len(fields) > 0 && used+min(textLength(desc), readable) > room {
+		last := fields[len(fields)-1]
+		used -= textLength(last["name"].(string)) + textLength(last["value"].(string))
+		fields = fields[:len(fields)-1]
+	}
+	return shortenText(desc, room-used), fields
 }
 
 func renderDiscordComponents(
@@ -268,9 +269,7 @@ func renderDiscordComponents(
 		if label == "" || rawURL == "" {
 			continue
 		}
-		if utf8.RuneCountInString(label) > domain.DiscordButtonLabelMax {
-			return nil, fmt.Errorf("rendered button %d label exceeds %d characters", i+1, domain.DiscordButtonLabelMax)
-		}
+		label = shortenText(label, domain.DiscordButtonLabelMax)
 		if utf8.RuneCountInString(rawURL) > domain.DiscordButtonURLMax {
 			return nil, fmt.Errorf("rendered button %d url exceeds %d characters", i+1, domain.DiscordButtonURLMax)
 		}

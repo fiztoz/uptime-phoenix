@@ -116,8 +116,34 @@ func (FeishuSender) Send(ctx context.Context, config map[string]any, alert domai
 	defer func() { _ = resp.Body.Close() }()
 
 	if resp.StatusCode != http.StatusOK {
-		b, _ := io.ReadAll(resp.Body)
-		return fmt.Errorf("feishu: api error status %d: %s", resp.StatusCode, string(b))
+		return providerStatusError("feishu: api error", resp)
 	}
-	return nil
+	return feishuAnswer(resp.Body)
+}
+
+// feishuAnswer reads the result from the body: Feishu answers 200 also when it
+// refuses a message.
+func feishuAnswer(body io.Reader) error {
+	raw, err := io.ReadAll(io.LimitReader(body, maxProviderAnswer))
+	if err != nil {
+		return fmt.Errorf("feishu: reading answer: %w", err)
+	}
+	var answer struct {
+		Code int    `json:"code"`
+		Msg  string `json:"msg"`
+	}
+	// An answer in another form leaves the code at 0 and says nothing about a refusal.
+	_ = json.Unmarshal(raw, &answer)
+	if answer.Code == 0 || answer.Code == http.StatusOK {
+		return nil
+	}
+	refusal := fmt.Errorf("feishu: api error code %d: %s", answer.Code, answer.Msg)
+	switch {
+	case answer.Code == 11232: // too many messages
+		return refusedWithStatus(http.StatusTooManyRequests, refusal)
+	case answer.Code == 9499, answer.Code >= 19000 && answer.Code < 20000: // content, address, keyword or signature
+		return refusedWithStatus(http.StatusBadRequest, refusal)
+	default:
+		return refusal
+	}
 }

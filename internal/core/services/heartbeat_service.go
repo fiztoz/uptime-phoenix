@@ -165,7 +165,7 @@ func (s *HeartbeatService) RecordCheck(ctx context.Context, monitor *domain.Moni
 		Status:               result.Status,
 		Time:                 now,
 		ReceivedAt:           now,
-		Msg:                  domain.RedactURLCredentialsInText(result.Message, monitor.Config),
+		Msg:                  domain.StorableText(domain.RedactURLCredentialsInText(result.Message, monitor.Config), maxCheckMessage),
 		Ping:                 latency,
 		Duration:             duration,
 		ConfigRevision:       result.ConfigRevision,
@@ -691,9 +691,13 @@ func waitLocalHeartbeatRetry(ctx context.Context, attempt int) error {
 	}
 }
 
+// maxCheckMessage is what an incident and a probe can store of a check's message. A longer
+// one would be refused together with the whole result, so an outage went unnoticed.
+const maxCheckMessage = 4096
+
 // storableResult cleans the texts of a check result that come from the checked system.
 func storableResult(result ports.CheckResult) ports.CheckResult {
-	result.Message = domain.StorableText(result.Message, 0)
+	result.Message = domain.StorableText(result.Message, maxCheckMessage)
 	result.Conditions = slices.Clone(result.Conditions)
 	for i := range result.Conditions {
 		result.Conditions[i].Message = domain.StorableText(result.Conditions[i].Message, maxConditionMessage)
