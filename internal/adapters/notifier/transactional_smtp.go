@@ -21,7 +21,7 @@ func NewTransactionalSMTP() *TransactionalSMTP {
 	return &TransactionalSMTP{}
 }
 
-// Send delivers msg to msg.To using smtpConfig (host/port/username/password/from/tls).
+// Send delivers msg to msg.To using smtpConfig (host/port/username/password/from/use_tls).
 // The config "to" field is ignored — the message recipient always wins.
 func (TransactionalSMTP) Send(ctx context.Context, smtpConfig map[string]any, msg ports.EmailMessage) error {
 	if err := ctx.Err(); err != nil {
@@ -54,10 +54,6 @@ func (TransactionalSMTP) Send(ctx context.Context, smtpConfig map[string]any, ms
 
 	username, _ := smtpConfig["username"].(string)
 	password, _ := smtpConfig["password"].(string)
-	useTLS := true
-	if tls, ok := smtpConfig["tls"].(bool); ok {
-		useTLS = tls
-	}
 
 	textBody := msg.TextBody
 	htmlBody := msg.HTMLBody
@@ -83,9 +79,12 @@ func (TransactionalSMTP) Send(ctx context.Context, smtpConfig map[string]any, ms
 
 	d := mail.NewDialer(host, port, username, password)
 	d.Timeout = 10 * time.Second
-	if useTLS {
+	switch smtpStartTLS(smtpConfig) {
+	case startTLSRequired:
 		d.StartTLSPolicy = mail.MandatoryStartTLS
-	} else {
+	case startTLSIfOffered:
+		d.StartTLSPolicy = mail.OpportunisticStartTLS
+	case startTLSNever:
 		d.StartTLSPolicy = mail.NoStartTLS
 	}
 

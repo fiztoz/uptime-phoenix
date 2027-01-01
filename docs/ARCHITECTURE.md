@@ -1323,12 +1323,13 @@ func (TelegramSender) Send(ctx context.Context, c map[string]any, a domain.Alert
     if a.Status == domain.StatusDown { emoji = "🔴" }
     if a.Status == domain.StatusMaintenance { emoji = "🔧" }
 
-    text := fmt.Sprintf("%s *%s* is *%s*\n%s", emoji, a.MonitorName, a.Status, a.Message)
+    // No parse_mode: Telegram refuses a message with a single _ or * in a name.
+    // The sender marks its bold parts with "entities" instead.
+    text := fmt.Sprintf("%s %s is %s\n%s", emoji, a.MonitorName, a.Status, a.Message)
 
     body, _ := json.Marshal(map[string]any{
-        "chat_id":    chatID,
-        "text":       text,
-        "parse_mode": "Markdown",
+        "chat_id": chatID,
+        "text":    text,
     })
 
     url := fmt.Sprintf("https://api.telegram.org/bot%s/sendMessage", botToken)
