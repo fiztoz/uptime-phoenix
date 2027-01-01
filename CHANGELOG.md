@@ -59,6 +59,19 @@ at the bottom.
 - Workers that share the monitors release them when they stop, so that others take over within
   one poll. Before, that took up to five minutes.
 - Monitors above `SHARD_BATCH_SIZE` are no longer left unchecked when no worker has room.
+- What is switched off stays off when it is created. A restored backup no longer reopens
+  resolved incidents or switches maintenance windows on, and a user who is created as inactive
+  cannot sign in. The same applies to proxies, pinned notices and "Powered by".
+- A new maintenance window respects "Active", and the form says that a window without monitors
+  covers none.
+- The description of a monitor and the description, footer and custom CSS of a status page can
+  be cleared.
+- Single sign-on no longer removes rights that have no group configured. Several groups for one
+  folder add up.
+- The permissions of an inactive user can be changed.
+- Subscribers get a maintenance mail only for a new or changed schedule or when a window is
+  switched on, and it states the dates with their time zone.
+- Mail to subscribers continues after the browser is closed.
 
 ### Changed
 
@@ -70,6 +83,8 @@ at the bottom.
   saved: names of up to 255 characters, no negative retries, a schedule that can start, and a
   proxy host without a scheme, port or path.
 - A paused monitor no longer counts for the status of its folder.
+- In `PUT` requests for monitors, status pages and incidents, an empty description, footer, CSS
+  or content clears the text. Leave the field out to keep it.
 
 ## [0.7.9] — 2026-12-31
 
