@@ -23,6 +23,20 @@ describe("backup import review", () => {
     expect(inspectBackupDocument({}).version).toBe(2);
     expect(inspectBackupDocument({ version: 0 }).total).toBe(0);
   });
+  test("counts alerting sections and lists what the backup leaves out", () => {
+    const left = { kind: "notification", name: "Ops", reason: "other owner" };
+    const review = inspectBackupDocument({
+      version: 2,
+      escalation_policies: [{}],
+      monitor_escalations: [{}],
+      probe_connection_alerts: [{}],
+      not_included: [left, null, { kind: "x" }],
+    });
+    expect(review.total).toBe(3);
+    expect(review.counts.escalation_policies).toBe(1);
+    expect(review.notIncluded).toEqual([left]);
+    expect(inspectBackupDocument({ not_included: {} }).notIncluded).toEqual([]);
+  });
   test("rejects unsupported versions and invalid collection shapes before confirmation", () => {
     for (const doc of [
       [],

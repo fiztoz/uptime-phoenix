@@ -115,6 +115,7 @@ export const notificationTypeConfig: Record<
         label: "Use TLS",
         type: "select",
         default: "true",
+        help: "No also allows a server that offers no encryption. Port 465 always uses it.",
         options: [
           { value: "true", label: "Yes" },
           { value: "false", label: "No" },

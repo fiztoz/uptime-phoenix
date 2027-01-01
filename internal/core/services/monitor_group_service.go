@@ -260,8 +260,8 @@ func (s *MonitorGroupService) ResolveStatuses(ctx context.Context, userID int64)
 		groupIDs[g.ID] = true
 	}
 	for _, m := range monitors {
-		if m.GroupID == nil || !groupIDs[*m.GroupID] {
-			continue
+		if m.GroupID == nil || !groupIDs[*m.GroupID] || !m.Active {
+			continue // The last result of a paused monitor says nothing about now.
 		}
 		monitorsByGroup[*m.GroupID] = append(monitorsByGroup[*m.GroupID], m)
 		monitorIDs = append(monitorIDs, m.ID)

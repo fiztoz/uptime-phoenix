@@ -4,8 +4,9 @@
 	import { auth } from '#lib/stores/auth.svelte.js';
 
 	onMount(async () => {
-		await auth.loadUser();
-		if (auth.isAuthenticated) {
+		const answered = await auth.loadUser();
+		// Without an answer the session is still there: the dashboard waits for it.
+		if (auth.isAuthenticated || !answered) {
 			goto('/dashboard', { replace: true });
 		} else {
 			goto('/login', { replace: true });

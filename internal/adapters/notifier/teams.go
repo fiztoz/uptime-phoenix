@@ -5,7 +5,6 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"io"
 	"net/http"
 	"time"
 
@@ -126,9 +125,9 @@ func (TeamsSender) Send(ctx context.Context, config map[string]any, alert domain
 	}
 	defer func() { _ = resp.Body.Close() }()
 
-	if resp.StatusCode != http.StatusOK {
-		b, _ := io.ReadAll(resp.Body)
-		return fmt.Errorf("teams: webhook error status %d: %s", resp.StatusCode, string(b))
+	// A Workflows webhook accepts a message with 202.
+	if resp.StatusCode < 200 || resp.StatusCode > 299 {
+		return providerStatusError("teams: webhook error", resp)
 	}
 	return nil
 }

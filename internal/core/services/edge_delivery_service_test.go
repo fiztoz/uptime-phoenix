@@ -22,6 +22,10 @@ type edgeDeliveryFake struct {
 func (f *edgeDeliveryFake) ClaimDeliveries(context.Context, string, time.Time, time.Duration, int) ([]domain.QueuedDelivery, error) {
 	return []domain.QueuedDelivery{f.item}, nil
 }
+func (f *edgeDeliveryFake) ClaimEdgeDelivery(context.Context, string, time.Time, time.Duration, []int64) (*domain.QueuedDelivery, error) {
+	item := f.item
+	return &item, nil
+}
 func (f *edgeDeliveryFake) GetDeliveryIntent(context.Context, string, string) (*domain.QueuedDelivery, error) {
 	copy := f.item
 	return &copy, nil

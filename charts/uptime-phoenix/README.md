@@ -57,6 +57,9 @@ helm upgrade uptime-phoenix ./charts/uptime-phoenix
 | `scaling.mode` | string | `single` | `single` \| `multi` \| `sharded` |
 | `hpa.enabled` | bool | `false` | Create the API HPA (CPU via metrics-server). Ignored when `mode=worker`. |
 | `hpa.wsConnections.enabled` | bool | `false` | Add `phoenix_ws_connections_active` (needs `custom.metrics.k8s.io` / prometheus-adapter) |
+| `config.env` | list | `[]` | More env vars for Phoenix. In `split` mode the worker gets them too, except those that only the web API uses (listed in `values.yaml`) |
+| `prometheus.podMonitor.enabled` | bool | `false` | Scrape `/metrics` of the pods with the API through the Prometheus Operator |
+| `prometheus.apiKey` | string | `""` | API key for that scrape: created by an administrator, with the `metrics` scope |
 | `redis.enabled` | bool | `false` | Connect Phoenix to an external Redis-compatible server |
 | `redis.existingSecret` | string | `""` | Secret containing a complete `redis://` or `rediss://` URL |
 | `redis.existingSecretKey` | string | `redis-url` | Key containing the URL in `redis.existingSecret` |
@@ -177,6 +180,16 @@ Backups and maintenance become local: `cronJobs.backup.enabled=true`,
 connect as root through the release Secret. (They resolve `mariadb-dump` vs
 `mysqldump` at runtime — `mariadb:11` ships only the new names, so the old
 hardcoded `mysqldump` produced an empty backup and a `Complete` Job.)
+
+The partition job keeps a partition for each of the next three months and drops
+months older than `cronJobs.partition.retentionMonths`. The schema brings
+partitions up to June 2027. Enable the job before July 2027: later checks go to
+the open last partition, and the first run then has to copy them, which blocks
+writes until it is done. Without the job nothing fails, but that partition grows
+until `HEARTBEAT_RETENTION_DAYS` limits it.
+
+The hub computes the rollups itself. `cronJobs.rollup` is optional and writes the
+same values for the last three whole minutes, hours and days.
 
 `mariadb.persistence.resourcePolicy=keep` (default) puts
 `helm.sh/resource-policy: keep` on the claim, so `helm uninstall` removes the

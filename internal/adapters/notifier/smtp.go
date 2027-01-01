@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"net"
+	netmail "net/mail"
 	"net/smtp"
 	"slices"
 	"strconv"
@@ -67,10 +68,6 @@ func (SMTPSender) Send(ctx context.Context, config map[string]any, alert domain.
 	if err != nil {
 		return err
 	}
-	useTLS := true
-	if tls, ok := config["tls"].(bool); ok {
-		useTLS = tls
-	}
 
 	var subject, body string
 	targetLine := ""
@@ -105,9 +102,7 @@ func (SMTPSender) Send(ctx context.Context, config map[string]any, alert domain.
 	// Header values must remain a single line even when a variable contains
 	// untrusted monitor/check text.
 	subject = strings.NewReplacer("\r", " ", "\n", " ").Replace(subject)
-	if len([]rune(subject)) > 998 {
-		return fmt.Errorf("smtp: rendered template title exceeds 998 characters")
-	}
+	subject = shortenText(subject, 998)
 
 	m := mail.NewMessage()
 	m.SetHeader("From", from)
@@ -134,15 +129,20 @@ func (SMTPSender) Send(ctx context.Context, config map[string]any, alert domain.
 	// and can recursively reconnect; durable delivery owns retries instead.
 	sendCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()
-	transport := smtpTransportConfig{host: host, port: port, username: username, password: password, useTLS: useTLS}
+	transport := smtpTransportConfig{host: host, port: port, username: username, password: password, startTLS: smtpStartTLS(config)}
+	var transportErr error // mail.Send keeps only its text
 	err = mail.Send(mail.SendFunc(func(from string, to []string, message io.WriterTo) error {
-		return transport.send(sendCtx, from, to, message)
+		transportErr = transport.send(sendCtx, from, to, message)
+		return transportErr
 	}), m)
 	if err != nil {
+		if transportErr != nil {
+			err = transportErr
+		}
 		if sendCtx.Err() != nil {
 			err = sendCtx.Err()
 		}
-		return fmt.Errorf("smtp: sending email: %w", err)
+		return fmt.Errorf("smtp: sending email: %w", refusedByMailServer(err))
 	}
 	return nil
 }
@@ -156,7 +156,7 @@ func smtpRecipients(value any) ([]string, error) {
 	var recipients []string
 	switch v := value.(type) {
 	case string:
-		recipients = []string{v}
+		recipients = splitRecipients(v)
 	case []string:
 		recipients = append([]string(nil), v...)
 	case []any:
@@ -182,10 +182,69 @@ func smtpRecipients(value any) ([]string, error) {
 	return recipients, nil
 }
 
+// splitRecipients reads the addresses the form asks for as a comma-separated
+// list. A name may hold a comma itself when it is quoted.
+func splitRecipients(list string) []string {
+	if parsed, err := netmail.ParseAddressList(list); err == nil {
+		recipients := make([]string, 0, len(parsed))
+		for _, address := range parsed {
+			if address.Name == "" {
+				recipients = append(recipients, address.Address)
+			} else {
+				recipients = append(recipients, address.String())
+			}
+		}
+		return recipients
+	}
+	var recipients []string
+	for _, address := range strings.FieldsFunc(list, func(r rune) bool { return r == ',' || r == ';' }) {
+		if address = strings.TrimSpace(address); address != "" {
+			recipients = append(recipients, address)
+		}
+	}
+	return recipients
+}
+
 type smtpTransportConfig struct {
 	host, username, password string
 	port                     int
-	useTLS                   bool
+	startTLS                 startTLSMode
+}
+
+// startTLSMode says what to do on a port other than 465, where the connection
+// starts unencrypted.
+type startTLSMode int
+
+const (
+	startTLSRequired startTLSMode = iota
+	startTLSIfOffered
+	startTLSNever
+)
+
+// smtpStartTLS reads the "Use TLS" choice. The form stores it as use_tls, in
+// words. "No" allows a server without encryption; a server that offers it still
+// gets it, so that a channel that works keeps working. tls is the older key
+// that API clients set.
+func smtpStartTLS(config map[string]any) startTLSMode {
+	if useTLS, ok := config["tls"].(bool); ok {
+		if useTLS {
+			return startTLSRequired
+		}
+		return startTLSNever
+	}
+	useTLS := true
+	switch v := config["use_tls"].(type) {
+	case bool:
+		useTLS = v
+	case string:
+		if parsed, err := strconv.ParseBool(strings.TrimSpace(v)); err == nil {
+			useTLS = parsed
+		}
+	}
+	if useTLS {
+		return startTLSRequired
+	}
+	return startTLSIfOffered
 }
 
 func (c smtpTransportConfig) send(ctx context.Context, from string, to []string, message io.WriterTo) error {
@@ -215,12 +274,15 @@ func (c smtpTransportConfig) send(ctx context.Context, from string, to []string,
 		return err
 	}
 	defer func() { _ = client.Close() }()
-	if c.port != 465 && c.useTLS {
-		if supported, _ := client.Extension("STARTTLS"); !supported {
+	if c.port != 465 && c.startTLS != startTLSNever {
+		supported, _ := client.Extension("STARTTLS")
+		if !supported && c.startTLS == startTLSRequired {
 			return errors.New("smtp: mandatory STARTTLS unavailable")
 		}
-		if err := client.StartTLS(tlsConfig); err != nil {
-			return err
+		if supported {
+			if err := client.StartTLS(tlsConfig); err != nil {
+				return err
+			}
 		}
 	}
 	if c.username != "" {

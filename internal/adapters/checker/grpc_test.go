@@ -235,3 +235,35 @@ func TestGRPCChecker_Check_TLS_WrongServerName_Down(t *testing.T) {
 		t.Fatalf("result = %+v; want DOWN for server-name mismatch", result)
 	}
 }
+
+type slowHealthServer struct {
+	grpc_health_v1.UnimplementedHealthServer
+	delay time.Duration
+}
+
+func (s slowHealthServer) Check(ctx context.Context, _ *grpc_health_v1.HealthCheckRequest) (*grpc_health_v1.HealthCheckResponse, error) {
+	select {
+	case <-time.After(s.delay):
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	}
+	return &grpc_health_v1.HealthCheckResponse{Status: grpc_health_v1.HealthCheckResponse_SERVING}, nil
+}
+
+func TestGRPCChecker_Check_UsesTheWholeTimeout(t *testing.T) {
+	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("listen: %v", err)
+	}
+	server := grpc.NewServer()
+	grpc_health_v1.RegisterHealthServer(server, slowHealthServer{delay: 2500 * time.Millisecond})
+	go func() { _ = server.Serve(listener) }()
+	t.Cleanup(server.Stop)
+	result, err := (GRPCChecker{}).Check(context.Background(), map[string]any{"url": listener.Addr().String(), "timeout": 4.0})
+	if err != nil {
+		t.Fatalf("Check: %v", err)
+	}
+	if result.Status != domain.StatusUp {
+		t.Fatalf("result = %+v; want UP for an answer within the timeout", result)
+	}
+}

@@ -229,3 +229,23 @@ func TestUpdateStatusPage_ZeroSLATargetClearsPublicDisplay(t *testing.T) {
 		t.Fatalf("SLA target = %v; want cleared", *repo.page.SLATarget)
 	}
 }
+
+func TestUpdateStatusPage_EmptyTextsAreClearedAndOmittedOnesKept(t *testing.T) {
+	repo := &handlerStatusPageRepo{page: &domain.StatusPage{
+		ID: 1, Slug: "public", Title: "Public", Description: "about", FooterText: "footer", CustomCSS: "body{}",
+	}}
+	update := func(body string) *domain.StatusPage {
+		t.Helper()
+		if rec := updateStatusPageJSON(t, repo, body, handlerPasswordHasher{}); rec.Code != http.StatusOK {
+			t.Fatalf("status = %d; want 200 (body: %s)", rec.Code, rec.Body.String())
+		}
+		return repo.page
+	}
+	if page := update(`{"published":true}`); page.Description != "about" || page.FooterText != "footer" || page.CustomCSS != "body{}" {
+		t.Fatalf("omitted texts changed: %+v", page)
+	}
+	if page := update(`{"title":"","description":"","footer_text":"","custom_css":""}`); page.Title != "Public" ||
+		page.Description != "" || page.FooterText != "" || page.CustomCSS != "" {
+		t.Fatalf("empty texts were not cleared: %+v", page)
+	}
+}

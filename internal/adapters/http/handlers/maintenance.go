@@ -278,6 +278,7 @@ func (h *MaintenanceHandlers) Create(c echo.Context) error {
 		CronExpr    string    `json:"cron_expr"`
 		Duration    int       `json:"duration"`
 		Timezone    string    `json:"timezone"`
+		Active      *bool     `json:"active"` // omitted means active
 		MonitorIDs  []int64   `json:"monitor_ids"`
 	}
 	if err := c.Bind(&req); err != nil {
@@ -301,7 +302,7 @@ func (h *MaintenanceHandlers) Create(c echo.Context) error {
 		CronExpr:    req.CronExpr,
 		Duration:    req.Duration,
 		Timezone:    req.Timezone,
-		Active:      true,
+		Active:      req.Active == nil || *req.Active,
 	}
 	if err := h.svc.Create(c.Request().Context(), mw); err != nil {
 		return mapMaintenanceError(c, err)
@@ -406,7 +407,7 @@ func (h *MaintenanceHandlers) Update(c echo.Context) error {
 		CronExpr    string    `json:"cron_expr"`
 		Duration    int       `json:"duration"`
 		Timezone    string    `json:"timezone"`
-		Active      bool      `json:"active"`
+		Active      *bool     `json:"active"` // omitted keeps the stored value
 		MonitorIDs  []int64   `json:"monitor_ids"`
 	}
 	if err := c.Bind(&req); err != nil {
@@ -426,6 +427,10 @@ func (h *MaintenanceHandlers) Update(c echo.Context) error {
 		linkedMonitorIDs = visibility.preserveHidden(currentMonitorIDs, monitorIDs)
 	}
 
+	active := existing.Active
+	if req.Active != nil {
+		active = *req.Active
+	}
 	mw := &domain.MaintenanceWindow{
 		ID:          id,
 		UserID:      existing.UserID,
@@ -437,7 +442,7 @@ func (h *MaintenanceHandlers) Update(c echo.Context) error {
 		CronExpr:    req.CronExpr,
 		Duration:    req.Duration,
 		Timezone:    req.Timezone,
-		Active:      req.Active,
+		Active:      active,
 	}
 	if err := h.svc.Update(c.Request().Context(), mw); err != nil {
 		return mapMaintenanceError(c, err)
@@ -448,7 +453,7 @@ func (h *MaintenanceHandlers) Update(c echo.Context) error {
 		return mapMaintenanceError(c, err)
 	}
 	// Reschedule announcement (best-effort) after links are committed.
-	h.svc.NotifyScheduled(c.Request().Context(), mw, linkedMonitorIDs)
+	h.svc.NotifyRescheduled(c.Request().Context(), existing, mw, linkedMonitorIDs)
 	return c.JSON(http.StatusOK, toMaintenanceView(mw, monitorIDs))
 }
 

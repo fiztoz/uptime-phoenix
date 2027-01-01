@@ -61,6 +61,18 @@ func (r *ProbeAlertChannelStore) Get(ctx context.Context, probeID string) (domai
 // A same-value retry at the current revision is a no-op. An empty list returns
 // the probe to each monitor's channels.
 func (r *ProbeAlertChannelStore) Replace(ctx context.Context, probeID string, expectedRevision int64, desired []domain.ProbeAlertChannel) (domain.ProbeAlertChannels, error) {
+	return r.save(ctx, probeID, expectedRevision, desired, true)
+}
+
+// Restore saves the first list of a probe and returns ErrConflict when it
+// already has one. A probe restored from a backup is disabled until it is
+// enrolled again, so unlike Replace this also accepts a disabled probe; the
+// list takes effect with the configuration it gets on enrollment.
+func (r *ProbeAlertChannelStore) Restore(ctx context.Context, probeID string, channels []domain.ProbeAlertChannel) (domain.ProbeAlertChannels, error) {
+	return r.save(ctx, probeID, 0, channels, false)
+}
+
+func (r *ProbeAlertChannelStore) save(ctx context.Context, probeID string, expectedRevision int64, desired []domain.ProbeAlertChannel, enabledOnly bool) (domain.ProbeAlertChannels, error) {
 	var out domain.ProbeAlertChannels
 	if r == nil || r.db == nil || !domain.ValidHubID(probeID) || domain.ValidateProbeAlertChannels(domain.ProbeAlertChannels{Revision: expectedRevision, Channels: desired}) != nil {
 		return out, domain.ErrValidation
@@ -72,7 +84,7 @@ func (r *ProbeAlertChannelStore) Replace(ctx context.Context, probeID string, ex
 	err := runConfigAuthorityTx(ctx, r.db, func(ctx context.Context, tx bun.Tx) error {
 		// Registration first, the same order as configuration publication. The
 		// row lock also serializes the first write.
-		if err := requireRemoteWatchdogRegistration(ctx, tx, probeID, true); err != nil {
+		if err := requireRemoteWatchdogRegistration(ctx, tx, probeID, enabledOnly); err != nil {
 			return err
 		}
 		current, err := readProbeAlertChannels(ctx, tx, probeID)

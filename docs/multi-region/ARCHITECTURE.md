@@ -290,6 +290,13 @@ database clock is never exactly the same. Probe connection alerts and the option
 alerts (`PROBES_AGGREGATE_PAGING_ENABLED`) work differently. They are sent one at a time over
 all channels, and their claims use the database clock.
 
+A probe works through its own queue in the same way, with 16 channels at the same time at most.
+One dispatcher sends its regional and its probe connection alerts.
+
+A probe runs up to 32 checks at the same time. The monitor that is due the longest goes first, so
+every monitor gets its turn when many checks wait for their timeout. New settings make all
+monitors due, and one that is overdue keeps its place.
+
 A sent, failed or dropped alert stays in the hub's queue for seven days. A job deletes older
 ones every hour, in batches of 1,000. While an outage goes on, each channel keeps its newest
 alert with each of these outcomes, for the outage and for a recovery, because they tell whether

@@ -101,8 +101,9 @@ func commitLifecycleAndDeliveriesTx(ctx context.Context, tx bun.Tx, obs domain.R
 			return err
 		}
 		if err == nil {
-			// The queue never sets this mark. An alert without it may also come from a hub
-			// that sent its alerts during the check and had no active channel.
+			// The queue sets this mark only after it has sent the alert. An alert without it
+			// may also come from a hub that sent its alerts during the check and had no
+			// active channel.
 			existingOpen, neverTold = true, open.InitialNotifiedAt == nil
 			requested := commit.Incident.Status
 			inc := new(probeIncidentModel)

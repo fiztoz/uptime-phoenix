@@ -5,7 +5,6 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"io"
 	"net/http"
 	"strings"
 	"text/template"
@@ -121,8 +120,7 @@ func (WebhookSender) Send(ctx context.Context, config map[string]any, alert doma
 	defer func() { _ = resp.Body.Close() }()
 
 	if resp.StatusCode >= 400 {
-		b, _ := io.ReadAll(resp.Body)
-		return fmt.Errorf("webhook: error status %d: %s", resp.StatusCode, string(b))
+		return providerStatusError("webhook: error", resp)
 	}
 	return nil
 }
