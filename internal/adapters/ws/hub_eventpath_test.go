@@ -388,3 +388,29 @@ func TestHub_OverallStatusBeatsTheNewestCheck(t *testing.T) {
 		t.Fatalf("statuses %v; want the rule for the first and the check for the second", got)
 	}
 }
+
+// Deleting a folder publishes an update for every monitor that was in it. Over
+// the Redis bus the domain monitor arrives with its Go field names, and the hub
+// has to find its latest status there too instead of reporting it as pending.
+func TestHub_MonitorUpdateKeepsTheLatestStatus(t *testing.T) {
+	for name, shape := range map[string]func(*testing.T, ports.Event) ports.Event{
+		"in process": func(_ *testing.T, ev ports.Event) ports.Event { return ev },
+		"redis":      redisRoundTrip,
+	} {
+		t.Run(name, func(t *testing.T) {
+			h := newEventPathHarness(t, 1)
+			client := NewClient("update-client", h.adminID)
+			h.hub.AddClient(client)
+			monitor := &domain.Monitor{ID: h.monitorIDs[0], UserID: 1, Name: "m", Type: "http", Active: true}
+			h.hub.broadcastMonitorUpdate(shape(t, ports.Event{Type: EventMonitorUpdate, Payload: monitor}))
+			select {
+			case data := <-client.Outbound():
+				if indexOf(string(data), `"status":"up"`) < 0 {
+					t.Fatalf("monitor.update = %s; want the latest status, up", data)
+				}
+			case <-time.After(2 * time.Second):
+				t.Fatal("no monitor.update reached the client")
+			}
+		})
+	}
+}

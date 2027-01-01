@@ -229,3 +229,19 @@ func TestUpdateStatusPage_ZeroSLATargetClearsPublicDisplay(t *testing.T) {
 		t.Fatalf("SLA target = %v; want cleared", *repo.page.SLATarget)
 	}
 }
+
+func TestUpdateStatusPage_CustomCSSCanBeRemoved(t *testing.T) {
+	repo := &handlerStatusPageRepo{page: &domain.StatusPage{ID: 1, Slug: "main", Title: "Main", CustomCSS: "h1 { color: red }"}}
+	if rec := updateStatusPageJSON(t, repo, `{"title":"Renamed"}`, handlerPasswordHasher{}); rec.Code != http.StatusOK {
+		t.Fatalf("PUT without custom_css = %d; body=%s", rec.Code, rec.Body.String())
+	}
+	if repo.page.CustomCSS != "h1 { color: red }" {
+		t.Fatalf("custom CSS = %q; an update that leaves it out must keep it", repo.page.CustomCSS)
+	}
+	if rec := updateStatusPageJSON(t, repo, `{"custom_css":""}`, handlerPasswordHasher{}); rec.Code != http.StatusOK {
+		t.Fatalf("PUT with empty custom_css = %d; body=%s", rec.Code, rec.Body.String())
+	}
+	if repo.page.CustomCSS != "" {
+		t.Fatalf("custom CSS = %q; want it removed", repo.page.CustomCSS)
+	}
+}
