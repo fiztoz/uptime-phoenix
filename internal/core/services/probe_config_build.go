@@ -65,6 +65,10 @@ func configBuildError(ctx context.Context, operation string, cause error) error 
 	}
 	// SQL/extension decoder errors can include confidential values. Only a fixed
 	// operation and sentinel cross this internal preparation boundary.
+	var item *domain.ConfigItemError
+	if errors.As(cause, &item) && errors.Is(item.Err, domain.ErrValidation) {
+		return fmt.Errorf("%s: %w", operation, &domain.ConfigItemError{Kind: item.Kind, ID: item.ID, Err: domain.ErrValidation})
+	}
 	for _, sentinel := range []error{domain.ErrValidation, ports.ErrNotFound, ports.ErrConflict, context.Canceled, context.DeadlineExceeded} {
 		if errors.Is(cause, sentinel) {
 			return fmt.Errorf("%s: %w", operation, sentinel)
@@ -93,6 +97,7 @@ func ResolveRemoteProbeConfig(source *domain.LocalProbeConfigSource) (domain.Loc
 
 func resolveProbeConfig(source *domain.LocalProbeConfigSource) (domain.LocalProbeConfigDefinition, error) {
 	var out domain.LocalProbeConfigDefinition
+	remote := source.Probe.Kind == domain.ProbeKindRemote
 	out.Probe = domain.ProbeDisplay{Name: source.Probe.Name, Location: source.Probe.Location}
 	out.Watchdog = domain.DefaultProbeWatchdogSettings()
 	if source.Watchdog != nil {
@@ -115,7 +120,9 @@ func resolveProbeConfig(source *domain.LocalProbeConfigSource) (domain.LocalProb
 			return out, domain.ErrValidation
 		}
 		monitors[m.ID] = true
-		assignment.EffectiveOwner = m.EffectiveOwner(source.Groups)
+		assignment.Monitor = usableConfigMonitor(m, remote)
+		assignment.Tags = usableConfigTags(assignment.Tags, remote)
+		assignment.EffectiveOwner = cutConfigText(m.EffectiveOwner(source.Groups), domain.MaxConfigTextBytes)
 		assignment.MaintenanceIDs = []int64{}
 		assignment.EscalationPolicyID = nil
 		policyID, err := configPolicyForMonitor(source, m)
@@ -142,6 +149,7 @@ func resolveProbeConfig(source *domain.LocalProbeConfigSource) (domain.LocalProb
 		if policy == nil || policy.ID != id {
 			return out, domain.ErrValidation
 		}
+		policy = usableConfigPolicy(policy, remote)
 		// Disabled/empty policies still suppress inheritance and retain references.
 		out.Policies = append(out.Policies, policy)
 		for _, step := range policy.Steps {
@@ -155,6 +163,7 @@ func resolveProbeConfig(source *domain.LocalProbeConfigSource) (domain.LocalProb
 		if channel == nil || channel.ID != id {
 			return out, domain.ErrValidation
 		}
+		channel = usableConfigChannel(channel, source.Templates, remote)
 		out.Notifications = append(out.Notifications, channel)
 		if channel.TemplateID != nil {
 			templates[*channel.TemplateID] = true
@@ -172,7 +181,7 @@ func resolveProbeConfig(source *domain.LocalProbeConfigSource) (domain.LocalProb
 		if proxy == nil || proxy.ID != id {
 			return out, domain.ErrValidation
 		}
-		out.Proxies = append(out.Proxies, proxy)
+		out.Proxies = append(out.Proxies, usableConfigProxy(proxy))
 	}
 	if err := resolveConfigMaintenance(source.Maintenance, monitors, &out); err != nil {
 		return out, err

@@ -6,6 +6,9 @@ import (
 	"time"
 
 	"github.com/golang-jwt/jwt/v5"
+
+	"github.com/fiztoz/uptime-phoenix/internal/core/domain"
+	"github.com/fiztoz/uptime-phoenix/internal/core/ports"
 )
 
 func TestNormalizeSessionExpireHours(t *testing.T) {
@@ -176,5 +179,69 @@ func TestVerifyToken_RejectsTokenSignedWithPublishedDefault(t *testing.T) {
 		if uid, err := server.VerifyToken(context.Background(), forged); err == nil {
 			t.Fatalf("token signed with %q accepted as user %d", published, uid)
 		}
+	}
+}
+
+type credentialUserRepo struct {
+	ports.UserRepository
+	user domain.User
+}
+
+func (r *credentialUserRepo) GetByID(context.Context, int64) (*domain.User, error) {
+	user := r.user
+	return &user, nil
+}
+
+func TestTokensFollowTheUsersPassword(t *testing.T) {
+	t.Parallel()
+	repo := &credentialUserRepo{user: domain.User{ID: 1, PasswordHash: "first hash", UpdatedAt: time.Now().UTC()}}
+	a := NewJWTAuthenticator("test-signing-key", 24, repo)
+	session, err := a.IssueSession(t.Context(), 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ticket, err := a.IssuePending2FATicket(t.Context(), 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for name, token := range map[string]string{"session": session, "ticket": ticket} {
+		// Unrelated account changes keep the token.
+		if err := a.VerifyTokenCredential(token, &domain.User{ID: 1, PasswordHash: "first hash", UpdatedAt: time.Now().Add(time.Hour)}); err != nil {
+			t.Errorf("%s under the same password: %v", name, err)
+		}
+		if err := a.VerifyTokenCredential(token, &domain.User{ID: 1, PasswordHash: "second hash"}); err == nil {
+			t.Errorf("%s accepted after the password changed", name)
+		}
+		if err := a.VerifyTokenCredential(token, nil); err == nil {
+			t.Errorf("%s accepted without a principal", name)
+		}
+		claims, err := a.parseClaims(token)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if value, _ := claims[credentialClaim].(string); value == "" || value == "first hash" {
+			t.Errorf("%s credential claim = %q", name, value)
+		}
+	}
+	other := NewJWTAuthenticator("another-signing-key", 24, repo)
+	if a.credentialFingerprint(&repo.user) == other.credentialFingerprint(&repo.user) {
+		t.Error("the fingerprint does not depend on the signing key")
+	}
+}
+
+// Sessions opened before tokens named a password end with the next account
+// change instead of outliving it.
+func TestTokensWithoutCredentialEndWhenTheAccountChanges(t *testing.T) {
+	t.Parallel()
+	a := NewJWTAuthenticator("test-signing-key", 24, nil)
+	token, err := a.IssueSession(t.Context(), 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := a.VerifyTokenCredential(token, &domain.User{ID: 1, UpdatedAt: time.Now().Add(-time.Minute)}); err != nil {
+		t.Errorf("token issued after the last account change: %v", err)
+	}
+	if err := a.VerifyTokenCredential(token, &domain.User{ID: 1, UpdatedAt: time.Now().Add(time.Minute)}); err == nil {
+		t.Error("token accepted although the account changed later")
 	}
 }

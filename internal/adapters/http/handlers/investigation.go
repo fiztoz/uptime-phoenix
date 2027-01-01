@@ -39,20 +39,24 @@ func CompareMonitors(svc *services.InvestigationService) echo.HandlerFunc {
 func monitorWindow(c echo.Context, allowCursor bool) (int64, int64, string, string, error) {
 	userID, ok := userIDFromContext(c)
 	if !ok {
-		return 0, 0, "", "", unauthenticated(c)
+		_ = unauthenticated(c)
+		return 0, 0, "", "", errAccessDenied
 	}
 	id, err := strconv.ParseInt(c.Param("id"), 10, 64)
 	if err != nil || id < 1 {
-		return 0, 0, "", "", badRequest(c, "invalid_argument")
+		_ = badRequest(c, "invalid_argument")
+		return 0, 0, "", "", errAccessDenied
 	}
 	q, err := url.ParseQuery(c.Request().URL.RawQuery)
 	if err != nil {
-		return 0, 0, "", "", badRequest(c, "invalid_argument")
+		_ = badRequest(c, "invalid_argument")
+		return 0, 0, "", "", errAccessDenied
 	}
 	for name, values := range q {
 		isCursor := allowCursor && (name == "before_time" || name == "before_id")
 		if (name != "from" && name != "to" && !isCursor) || len(values) != 1 || values[0] == "" {
-			return 0, 0, "", "", badRequest(c, "invalid_argument")
+			_ = badRequest(c, "invalid_argument")
+			return 0, 0, "", "", errAccessDenied
 		}
 	}
 	return userID, id, q.Get("from"), q.Get("to"), nil
@@ -65,11 +69,13 @@ func investigationCursor(c echo.Context) (string, int64, error) {
 		return "", 0, nil
 	}
 	if before == "" || idText == "" || len(q["before_time"]) != 1 || len(q["before_id"]) != 1 {
-		return "", 0, badRequest(c, "invalid_argument")
+		_ = badRequest(c, "invalid_argument")
+		return "", 0, errAccessDenied
 	}
 	id, err := strconv.ParseInt(idText, 10, 64)
 	if err != nil || id < 1 {
-		return "", 0, badRequest(c, "invalid_argument")
+		_ = badRequest(c, "invalid_argument")
+		return "", 0, errAccessDenied
 	}
 	return before, id, nil
 }

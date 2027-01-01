@@ -235,14 +235,16 @@ func (h *AlertHandlers) buildFilter(c echo.Context, userID int64) (ports.AlertFi
 	if s := c.QueryParam("limit"); s != "" {
 		n, err := strconv.Atoi(s)
 		if err != nil || n < 0 || n > 500 {
-			return filter, c.JSON(http.StatusBadRequest, errorBody("invalid limit"))
+			_ = c.JSON(http.StatusBadRequest, errorBody("invalid limit"))
+			return filter, errAccessDenied
 		}
 		filter.Limit = n
 	}
 	if s := c.QueryParam("offset"); s != "" {
 		n, err := strconv.Atoi(s)
 		if err != nil || n < 0 {
-			return filter, c.JSON(http.StatusBadRequest, errorBody("invalid offset"))
+			_ = c.JSON(http.StatusBadRequest, errorBody("invalid offset"))
+			return filter, errAccessDenied
 		}
 		filter.Offset = n
 	}
@@ -259,14 +261,16 @@ func (h *AlertHandlers) buildFilter(c echo.Context, userID int64) (ports.AlertFi
 			case "":
 				continue
 			default:
-				return filter, c.JSON(http.StatusBadRequest, errorBody("invalid status filter"))
+				_ = c.JSON(http.StatusBadRequest, errorBody("invalid status filter"))
+				return filter, errAccessDenied
 			}
 		}
 	}
 	if s := c.QueryParam("monitor_id"); s != "" {
 		id, err := strconv.ParseInt(s, 10, 64)
 		if err != nil || id <= 0 {
-			return filter, c.JSON(http.StatusBadRequest, errorBody("invalid monitor_id"))
+			_ = c.JSON(http.StatusBadRequest, errorBody("invalid monitor_id"))
+			return filter, errAccessDenied
 		}
 		if err := requireMonitorViewAccess(c, h.access, id); err != nil {
 			return filter, err
@@ -276,11 +280,13 @@ func (h *AlertHandlers) buildFilter(c echo.Context, userID int64) (ports.AlertFi
 
 	// Scope the list to monitors the caller may view.
 	if h.access == nil {
-		return filter, c.JSON(http.StatusForbidden, errorBody("access control unavailable"))
+		_ = c.JSON(http.StatusForbidden, errorBody("access control unavailable"))
+		return filter, errAccessDenied
 	}
 	all, ids, err := h.access.VisibleMonitorIDs(c.Request().Context(), userID)
 	if err != nil {
-		return filter, mapAlertError(c, err)
+		_ = mapAlertError(c, err)
+		return filter, errAccessDenied
 	}
 	if !all {
 		filter.RestrictToMonitorIDs = true

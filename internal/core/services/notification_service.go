@@ -125,7 +125,7 @@ func (s *NotificationService) validateProviderConfig(n *domain.Notification) err
 	if err := sender.Validate(n.Config); err != nil {
 		return fmt.Errorf("%w: invalid %s config: %v", domain.ErrValidation, n.Type, err)
 	}
-	return nil
+	return domain.ValidateConfigSettings(n.Config)
 }
 
 // Create creates a new notification configuration.

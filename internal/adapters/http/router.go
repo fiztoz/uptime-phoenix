@@ -559,22 +559,24 @@ func NewRouter(
 	}
 
 	// Public status page endpoints (no auth required).
+	credentialLimit := middleware.DefaultCredentialRateLimitConfig()
+	credentialLimit.RedisURL = opts.RateLimit.RedisURL
+	// Every route that checks a page's access code draws on one budget.
+	accessCodeLimit := middleware.CredentialRateLimit(credentialLimit)
 	if statusPageHandlers != nil {
 		e.GET("/api/status/pages/:slug", statusPageHandlers.GetBySlug)
 		e.GET("/api/status/:slug", statusPageHandlers.GetPublicStatus)
 		e.GET("/api/status/resolve", statusPageHandlers.ResolveDomain)
-		credentialLimit := middleware.DefaultCredentialRateLimitConfig()
-		credentialLimit.RedisURL = opts.RateLimit.RedisURL
 		e.POST(
 			"/api/status/:slug/verify-access",
 			statusPageHandlers.VerifyAccess,
-			middleware.CredentialRateLimit(credentialLimit),
+			accessCodeLimit,
 		)
 		// Double-opt-in email subscribe / confirm / unsubscribe (rate-limited).
 		e.POST(
 			"/api/status/:slug/subscribers",
 			statusPageHandlers.Subscribe,
-			middleware.CredentialRateLimit(credentialLimit),
+			accessCodeLimit,
 		)
 		e.POST(
 			"/api/status/subscriptions/confirm",
@@ -589,8 +591,10 @@ func NewRouter(
 	}
 	// Public status-page feeds (F3.6). Fail closed on access-protected pages.
 	if feedHandlers != nil {
-		e.GET("/api/status/:slug/feed.xml", feedHandlers.Atom)
-		e.GET("/api/status/:slug/calendar.ics", feedHandlers.Calendar)
+		// Feed readers poll with a feed token, which no budget applies to.
+		limitAccessCode := middleware.WhenHeaderSet(handlers.AccessCodeHeader, accessCodeLimit)
+		e.GET("/api/status/:slug/feed.xml", feedHandlers.Atom, limitAccessCode)
+		e.GET("/api/status/:slug/calendar.ics", feedHandlers.Calendar, limitAccessCode)
 	}
 
 	// Tag routes (protected). Reading tags is open to any authenticated user — the

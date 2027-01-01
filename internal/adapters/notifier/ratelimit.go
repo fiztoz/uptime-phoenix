@@ -2,7 +2,9 @@ package notifier
 
 import (
 	"context"
+	"errors"
 	"net/http"
+	"net/url"
 	"strconv"
 	"time"
 )
@@ -34,10 +36,12 @@ func extractRateLimit(resp *http.Response) time.Duration {
 
 // retryWithBackoff executes fn. On 429 it parses delay, sleeps, and retries exactly once.
 // Respects context cancellation. Closes body on rate-limit response before retry.
+// Errors never carry the request address: for most channels it is the credential,
+// and callers log what they get back.
 func retryWithBackoff(ctx context.Context, fn func(context.Context) (*http.Response, error)) (*http.Response, error) {
 	resp, err := fn(ctx)
 	if err != nil {
-		return nil, err
+		return nil, withoutRequestURL(err)
 	}
 	if resp.StatusCode != 429 {
 		return resp, nil
@@ -56,5 +60,17 @@ func retryWithBackoff(ctx context.Context, fn func(context.Context) (*http.Respo
 		time.Sleep(1 * time.Second)
 	}
 	// retry once
-	return fn(ctx)
+	resp, err = fn(ctx)
+	return resp, withoutRequestURL(err)
+}
+
+// withoutRequestURL drops the address net/http and net/url put in front of a
+// request error. The cause stays wrapped, so errors.Is and errors.As still see
+// timeouts, cancellation and refused destinations.
+func withoutRequestURL(err error) error {
+	var urlErr *url.Error
+	for errors.As(err, &urlErr) && urlErr.Err != nil {
+		err = urlErr.Err
+	}
+	return err
 }

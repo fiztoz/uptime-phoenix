@@ -158,11 +158,13 @@ func (h *MaintenanceHandlers) requireManageMaintenance(c echo.Context) (int64, e
 // propagated verbatim by the caller.
 func (h *MaintenanceHandlers) visibleMonitorIDs(c echo.Context, userID int64, requested []int64) ([]int64, monitorVisibility, error) {
 	if h.access == nil {
-		return nil, monitorVisibility{}, c.JSON(http.StatusForbidden, errorBody("access control unavailable"))
+		_ = c.JSON(http.StatusForbidden, errorBody("access control unavailable"))
+		return nil, monitorVisibility{}, errAccessDenied
 	}
 	visibility, err := h.monitorVisibility(c.Request().Context(), userID)
 	if err != nil {
-		return nil, monitorVisibility{}, mapMaintenanceError(c, err)
+		_ = mapMaintenanceError(c, err)
+		return nil, monitorVisibility{}, errAccessDenied
 	}
 	if len(requested) == 0 {
 		return nil, visibility, nil
@@ -174,7 +176,8 @@ func (h *MaintenanceHandlers) visibleMonitorIDs(c echo.Context, userID int64, re
 		if _, ok := visibility.set[id]; !visibility.all && !ok {
 			// Same message whether the monitor is missing or simply not visible to
 			// this caller — never reveal that a monitor they cannot see exists.
-			return nil, monitorVisibility{}, c.JSON(http.StatusNotFound, errorBody("monitor not found"))
+			_ = c.JSON(http.StatusNotFound, errorBody("monitor not found"))
+			return nil, monitorVisibility{}, errAccessDenied
 		}
 		if _, dup := seen[id]; dup {
 			continue

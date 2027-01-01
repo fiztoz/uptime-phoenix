@@ -101,3 +101,81 @@ func TestLocalConfigEncoderRejectsInvalidAndOversizedInput(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+// A maintenance window that could never be active must not keep a region from
+// applying the rest of its settings.
+func TestLocalConfigEncoderLeavesOutUnusableWindows(t *testing.T) {
+	at := time.Date(2026, 9, 18, 12, 0, 0, 0, time.UTC)
+	for name, window := range map[string]domain.MaintenanceWindow{
+		"unreadable schedule": {Strategy: "cron", CronExpr: "every night", Duration: 60, Timezone: "UTC"},
+		"impossible schedule": {Strategy: "cron", CronExpr: "0 0 31 2 *", Duration: 60, Timezone: "UTC"},
+		"no duration":         {Strategy: "cron", CronExpr: "0 2 * * *", Timezone: "UTC"},
+		"negative duration":   {Strategy: "cron", CronExpr: "0 2 * * *", Duration: -1, Timezone: "UTC"},
+		"ends before start":   {Strategy: "single", StartDate: at, EndDate: at.Add(-time.Hour), Timezone: "UTC"},
+		"unknown strategy":    {Strategy: "weekly", Timezone: "UTC"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			d := localDefinitionFixture()
+			window.ID, window.Active = 60, true
+			d.Maintenance = append(d.Maintenance, domain.ProbeConfigMaintenance{Window: &window, MonitorIDs: []int64{1}})
+			d.Assignments[1].MaintenanceIDs = []int64{50, 60}
+			document, err := (LocalConfigEncoder{}).EncodeLocal(d)
+			if err != nil {
+				t.Fatal(err)
+			}
+			s, err := DecodeLocalConfigSnapshot(document)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(s.MaintenanceWindows) != 1 || s.MaintenanceWindows[0].ID != 50 || len(s.Assignments[0].MaintenanceIDs) != 1 || s.Assignments[0].MaintenanceIDs[0] != 50 {
+				t.Fatalf("windows = %+v, assigned = %v", s.MaintenanceWindows, s.Assignments[0].MaintenanceIDs)
+			}
+			if len(d.Assignments[1].MaintenanceIDs) != 2 {
+				t.Fatal("encoding changed caller-owned data")
+			}
+		})
+	}
+}
+
+func TestLocalConfigEncoderReplacesUnusableTimezone(t *testing.T) {
+	for _, zone := range []string{"", "Local", "Mars/Olympus"} {
+		d := localDefinitionFixture()
+		d.Maintenance[0].Window.Timezone = zone
+		document, err := (LocalConfigEncoder{}).EncodeLocal(d)
+		if err != nil {
+			t.Fatal(err)
+		}
+		s, err := DecodeLocalConfigSnapshot(document)
+		if err != nil || len(s.MaintenanceWindows) != 1 || s.MaintenanceWindows[0].Timezone != "UTC" {
+			t.Fatalf("timezone %q: %+v %v", zone, s.MaintenanceWindows, err)
+		}
+	}
+}
+
+func TestLocalConfigDialectAcceptsWhatTheHubStores(t *testing.T) {
+	d := localDefinitionFixture()
+	d.Assignments[1].Monitor.Name, d.Notifications[0].Name = strings.Repeat("ก", 255), strings.Repeat("ก", 255)
+	d.Policies[0].Steps = []domain.EscalationStep{{StepOrder: 1}, {StepOrder: 2, WaitMinutes: 5, NotificationIDs: []int64{102}}}
+	document, err := (LocalConfigEncoder{}).EncodeLocal(d)
+	if err != nil {
+		t.Fatal(err)
+	}
+	s, err := DecodeLocalConfigSnapshot(document)
+	if err != nil || len(s.EscalationPolicies[0].Steps) != 2 || s.EscalationPolicies[0].Steps[0].NotificationIDs == nil {
+		t.Fatalf("local dialect: %v", err)
+	}
+	d.Assignments[1].Monitor.Name += "ก"
+	if _, err := (LocalConfigEncoder{}).EncodeLocal(d); !errors.Is(err, domain.ErrValidation) {
+		t.Fatalf("name over the limit: %v", err)
+	}
+}
+
+func TestLocalConfigErrorsNameTheSetting(t *testing.T) {
+	d := localDefinitionFixture()
+	d.Assignments[1].Monitor.Config = map[string]any{"body": strings.Repeat("s", MaxConfigObjectBytes)}
+	_, err := (LocalConfigEncoder{}).EncodeLocal(d)
+	var item *domain.ConfigItemError
+	if !errors.As(err, &item) || item.Kind != "monitor" || item.ID != 1 {
+		t.Fatalf("error = %v, want monitor 1 named", err)
+	}
+}

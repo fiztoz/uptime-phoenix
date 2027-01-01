@@ -7,6 +7,7 @@ import (
 	"math"
 	"slices"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/fiztoz/uptime-phoenix/internal/adapters/checker"
@@ -58,7 +59,10 @@ func encodeProbeConfigDefinition(d domain.LocalProbeConfigDefinition, remote boo
 	for _, assignment := range d.Assignments {
 		a, err := encodeLocalAssignment(assignment)
 		if err != nil {
-			return nil, err
+			if assignment.Monitor == nil {
+				return nil, err
+			}
+			return nil, &domain.ConfigItemError{Kind: "monitor", ID: assignment.Monitor.ID, Err: err}
 		}
 		if remote && assignment.Monitor.Type == "docker" {
 			if assignment.ResourceBinding == nil || !domain.ValidProbeResourceBinding(*assignment.ResourceBinding) {
@@ -97,7 +101,7 @@ func encodeProbeConfigDefinition(d domain.LocalProbeConfigDefinition, remote boo
 		}
 		config, err := encodeConfigObject(n.Config, MaxConfigObjectBytes)
 		if err != nil {
-			return nil, err
+			return nil, &domain.ConfigItemError{Kind: "notification channel", ID: n.ID, Err: err}
 		}
 		s.NotificationChannels = append(s.NotificationChannels, ConfigChannel{ID: n.ID, Version: s.Revision, Type: n.Type, Name: n.Name, Active: n.Active, Config: config, TemplateID: n.TemplateID, IncludeAckURL: n.IncludeAckURL && !remote})
 	}
@@ -107,7 +111,7 @@ func encodeProbeConfigDefinition(d domain.LocalProbeConfigDefinition, remote boo
 		}
 		config, err := encodeConfigObject(template.Config, MaxTemplateConfigBytes)
 		if err != nil {
-			return nil, err
+			return nil, &domain.ConfigItemError{Kind: "notification template", ID: template.ID, Err: err}
 		}
 		s.NotificationTemplates = append(s.NotificationTemplates, ConfigTemplate{ID: template.ID, Version: s.Revision, Provider: template.Provider, Name: template.Name, TitleTemplate: template.TitleTemplate, BodyTemplate: template.BodyTemplate, Config: config})
 	}
@@ -117,15 +121,22 @@ func encodeProbeConfigDefinition(d domain.LocalProbeConfigDefinition, remote boo
 		}
 		s.ProxyBindings = append(s.ProxyBindings, ConfigProxy{BindingKey: localProxyKey(proxy.ID), Version: s.Revision, Protocol: proxy.Protocol, Host: proxy.Host, Port: int32(proxy.Port), Auth: proxy.Auth, Username: proxy.Username, Password: proxy.Password, Active: proxy.Active})
 	}
+	unusable := map[int64]bool{}
 	for _, entry := range d.Maintenance {
 		w := entry.Window
-		if w == nil || !configInt32(w.Duration) {
+		if w == nil {
 			return nil, domain.ErrValidation
 		}
-		window := ConfigMaintenance{ID: w.ID, Active: w.Active, Strategy: w.Strategy, CronExpr: w.CronExpr, Duration: int32(w.Duration), Timezone: w.Timezone, MonitorIDs: sortedConfigList(entry.MonitorIDs)}
+		window := ConfigMaintenance{ID: w.ID, Active: w.Active, Strategy: w.Strategy, CronExpr: w.CronExpr, Duration: int32(min(max(w.Duration, 0), math.MaxInt32)), Timezone: usableMaintenanceTimezone(w.Timezone), MonitorIDs: sortedConfigList(entry.MonitorIDs)}
 		if w.Strategy == "single" {
 			start, end := configTime(w.StartDate), configTime(w.EndDate)
 			window.StartDate, window.EndDate = &start, &end
+		}
+		// A window the hub never finds active must not stop the region from
+		// applying the rest of its settings.
+		if !usableMaintenanceWindow(window, d.EffectiveAt) {
+			unusable[window.ID] = true
+			continue
 		}
 		s.MaintenanceWindows = append(s.MaintenanceWindows, window)
 	}
@@ -143,6 +154,11 @@ func encodeProbeConfigDefinition(d domain.LocalProbeConfigDefinition, remote boo
 		slices.SortFunc(p.Steps, func(a, b ConfigEscalationStep) int { return compareConfigID(int64(a.Step), int64(b.Step)) })
 		s.EscalationPolicies = append(s.EscalationPolicies, p)
 	}
+	if len(unusable) != 0 {
+		for i := range s.Assignments {
+			s.Assignments[i].MaintenanceIDs = slices.DeleteFunc(s.Assignments[i].MaintenanceIDs, func(id int64) bool { return unusable[id] })
+		}
+	}
 	sortLocalSnapshot(&s)
 	document, err := json.Marshal(s)
 	if err != nil || len(document) > MaxConfigSnapshotBytes {
@@ -159,6 +175,28 @@ func encodeProbeConfigDefinition(d domain.LocalProbeConfigDefinition, remote boo
 		return nil, fmt.Errorf("invalid complete local configuration: %w", domain.ErrValidation)
 	}
 	return document, nil
+}
+
+// usableMaintenanceTimezone falls back to UTC like the maintenance service does
+// for a zone it cannot load. "Local" would mean a different time on every host.
+func usableMaintenanceTimezone(name string) string {
+	if _, err := time.LoadLocation(name); err != nil || strings.TrimSpace(name) == "" || name == "Local" || len(name) > 256 {
+		return "UTC"
+	}
+	return name
+}
+
+// usableMaintenanceWindow applies the decoder's bounds and the schedule check
+// every region repeats before it accepts a configuration.
+func usableMaintenanceWindow(w ConfigMaintenance, effectiveAt time.Time) bool {
+	data, err := json.Marshal(w)
+	if err != nil {
+		return false
+	}
+	if _, err := decodeConfigMaintenance(data); err != nil {
+		return false
+	}
+	return validLocalConfigSchedule(w, effectiveAt)
 }
 
 func encodeLocalAssignment(a domain.ProbeConfigAssignment) (ConfigAssignment, error) {

@@ -16,6 +16,10 @@ import (
 	"github.com/fiztoz/uptime-phoenix/internal/core/services"
 )
 
+// AccessCodeHeader carries a protected status page's access code on feed
+// requests.
+const AccessCodeHeader = "X-Access-Code"
+
 // FeedHandlers serves public status-page Atom and iCal feeds.
 //
 // Access control matches other protected public status endpoints but fails
@@ -85,7 +89,7 @@ func feedAccessFromRequest(c echo.Context) services.FeedAccess {
 		feedToken = strings.TrimSpace(c.Request().Header.Get("X-Feed-Token"))
 	}
 	return services.FeedAccess{
-		AccessCode: strings.TrimSpace(c.Request().Header.Get("X-Access-Code")),
+		AccessCode: strings.TrimSpace(c.Request().Header.Get(AccessCodeHeader)),
 		FeedToken:  feedToken,
 	}
 }

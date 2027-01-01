@@ -3,12 +3,16 @@ package auth
 
 import (
 	"context"
+	"crypto/hmac"
+	"crypto/sha256"
+	"encoding/base64"
 	"fmt"
 	"time"
 
 	"github.com/golang-jwt/jwt/v5"
 	"golang.org/x/crypto/bcrypt"
 
+	"github.com/fiztoz/uptime-phoenix/internal/core/domain"
 	"github.com/fiztoz/uptime-phoenix/internal/core/ports"
 )
 
@@ -21,6 +25,15 @@ const ticketPurpose = "2fa_challenge"
 // limit the window in which a stolen ticket can be redeemed, long enough
 // to let a user fumble for their authenticator app.
 const ticketTTL = 5 * time.Minute
+
+// credentialClaim names the claim that ties a token to the password its user had
+// when it was issued. Changing the password ends every token that carries the
+// previous value.
+const credentialClaim = "cred"
+
+// credentialClaimDomain separates this use of the signing key from the
+// signature itself.
+const credentialClaimDomain = "phoenix-session-credential\x00"
 
 // Session JWT lifetime bounds. expireHours <= 0 used to mint a token whose
 // exp was at or before iat (JWT_EXPIRE_HOURS=0) or in the past (negative).
@@ -76,7 +89,7 @@ func (a *JWTAuthenticator) Login(ctx context.Context, username, password string)
 		return "", fmt.Errorf("login: invalid credentials")
 	}
 
-	return a.signToken(user.ID, "session", time.Duration(a.expireHours)*time.Hour)
+	return a.signToken(user.ID, "session", time.Duration(a.expireHours)*time.Hour, a.credentialFingerprint(user))
 }
 
 // VerifyToken validates a JWT session token and returns the user ID.
@@ -114,14 +127,14 @@ func (a *JWTAuthenticator) VerifySessionToken(_ context.Context, tokenStr string
 // password step. It carries only the user ID and a purpose claim, never
 // any privileges on its own.
 func (a *JWTAuthenticator) IssuePending2FATicket(ctx context.Context, userID int64) (string, error) {
-	return a.signToken(userID, ticketPurpose, ticketTTL)
+	return a.issueFor(ctx, userID, ticketPurpose, ticketTTL)
 }
 
 // IssueSession mints a regular session JWT for an already-authenticated
 // user. The token is signed with the same key and shares the session
 // expiry configured at construction time.
 func (a *JWTAuthenticator) IssueSession(ctx context.Context, userID int64) (string, error) {
-	return a.signToken(userID, "session", time.Duration(a.expireHours)*time.Hour)
+	return a.issueFor(ctx, userID, "session", time.Duration(a.expireHours)*time.Hour)
 }
 
 // VerifyPending2FATicket validates a 2FA challenge ticket and returns the
@@ -138,16 +151,74 @@ func (a *JWTAuthenticator) VerifyPending2FATicket(ctx context.Context, tokenStr 
 	return a.userIDFromClaims(claims)
 }
 
-// signToken mints an HS256 JWT containing the user ID, the token purpose,
-// and the issued-at / expires-at claims required by RFC 7519 §4.1.
-func (a *JWTAuthenticator) signToken(userID int64, purpose string, ttl time.Duration) (string, error) {
+// VerifyTokenCredential reports whether tokenStr was issued for the password
+// user has now. It expects a token whose signature, purpose and expiry have
+// already been checked, and user to be its current principal.
+//
+// Tokens issued before this claim existed cannot name a password. They stay
+// valid until the account is next changed.
+func (a *JWTAuthenticator) VerifyTokenCredential(tokenStr string, user *domain.User) error {
+	claims, err := a.parseClaims(tokenStr)
+	if err != nil {
+		return err
+	}
+	if user == nil {
+		return fmt.Errorf("verify token: missing principal")
+	}
+	if value, present := claims[credentialClaim]; present {
+		got, _ := value.(string)
+		if !hmac.Equal([]byte(got), []byte(a.credentialFingerprint(user))) {
+			return fmt.Errorf("verify token: credentials changed after the token was issued")
+		}
+		return nil
+	}
+	issuedAt, err := claims.GetIssuedAt()
+	if err != nil || issuedAt == nil {
+		return fmt.Errorf("verify token: iat claim missing or invalid")
+	}
+	if issuedAt.Unix() < user.UpdatedAt.Unix() {
+		return fmt.Errorf("verify token: account changed after the token was issued")
+	}
+	return nil
+}
+
+// credentialFingerprint is a keyed digest, so a token reveals nothing about the
+// stored hash.
+func (a *JWTAuthenticator) credentialFingerprint(user *domain.User) string {
+	mac := hmac.New(sha256.New, a.signingKey)
+	mac.Write([]byte(credentialClaimDomain))
+	mac.Write([]byte(user.PasswordHash))
+	return base64.RawURLEncoding.EncodeToString(mac.Sum(nil)[:16])
+}
+
+// issueFor signs a token tied to the user's current password. An authenticator
+// without a user repository can only sign, so its tokens omit the claim.
+func (a *JWTAuthenticator) issueFor(ctx context.Context, userID int64, purpose string, ttl time.Duration) (string, error) {
+	if a.userRepo == nil {
+		return a.signToken(userID, purpose, ttl, "")
+	}
+	user, err := a.userRepo.GetByID(ctx, userID)
+	if err != nil {
+		return "", fmt.Errorf("issue token: %w", err)
+	}
+	return a.signToken(userID, purpose, ttl, a.credentialFingerprint(user))
+}
+
+// signToken mints an HS256 JWT containing the user ID, the token purpose, the
+// credential fingerprint when there is one, and the issued-at / expires-at
+// claims required by RFC 7519 §4.1.
+func (a *JWTAuthenticator) signToken(userID int64, purpose string, ttl time.Duration, credential string) (string, error) {
 	now := time.Now()
-	token := jwt.NewWithClaims(jwt.SigningMethodHS256, jwt.MapClaims{
+	claims := jwt.MapClaims{
 		"sub":     userID,
 		"purpose": purpose,
 		"iat":     now.Unix(),
 		"exp":     now.Add(ttl).Unix(),
-	})
+	}
+	if credential != "" {
+		claims[credentialClaim] = credential
+	}
+	token := jwt.NewWithClaims(jwt.SigningMethodHS256, claims)
 	signed, err := token.SignedString(a.signingKey)
 	if err != nil {
 		return "", fmt.Errorf("sign token: %w", err)
@@ -200,4 +271,7 @@ func (a *JWTAuthenticator) VerifyPassword(hashed, password string) error {
 }
 
 // Ensure JWTAuthenticator implements Authenticator.
-var _ ports.Authenticator = (*JWTAuthenticator)(nil)
+var (
+	_ ports.Authenticator           = (*JWTAuthenticator)(nil)
+	_ ports.TokenCredentialVerifier = (*JWTAuthenticator)(nil)
+)

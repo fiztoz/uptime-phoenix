@@ -437,11 +437,17 @@ func Run(cfg Config) error {
 		refreshSvc.SetPreparationRounds(roundReconciler)
 		refreshSvc.StartEventSubscription(ctx, bus)
 		activeCfg, err := refreshSvc.Refresh(ctx)
-		if err != nil {
+		switch {
+		case err == nil:
+			log.Info("probe configuration activated", "revision", activeCfg.Revision)
+		case errors.Is(err, domain.ErrValidation) && ctx.Err() == nil:
+			// Keep serving: the setting to correct is changed through this API, and
+			// the worker started above retries every few seconds.
+			log.Error("saved settings could not be applied; the hub's own checks wait until they are", "error", err)
+		default:
 			log.Error("failed to activate initial probe configuration", "error", err)
 			return fmt.Errorf("probe config refresh: %w", err)
 		}
-		log.Info("probe configuration activated", "revision", activeCfg.Revision)
 
 		appliedSettings := repo.NewProbeActivationStore(db, encoder, protector)
 		heartbeatSvc.SetCheckSettings(appliedSettings)

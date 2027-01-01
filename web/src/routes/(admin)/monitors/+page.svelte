@@ -388,13 +388,28 @@
 	);
 
 	function openCreate() {
+		editRequest++;
 		editingMonitor = null;
 		showForm = true;
 	}
 
-	function openEdit(m: any) {
-		editingMonitor = m;
-		showForm = true;
+	let editRequest = 0;
+
+	/**
+	 * Live rows carry only what the list shows. The form saves every setting it
+	 * holds, so it opens on the complete monitor or not at all.
+	 */
+	async function openEdit(id: number) {
+		const request = ++editRequest;
+		try {
+			const complete = await monitorsApi.get(id);
+			if (request !== editRequest || showForm) return;
+			editingMonitor = complete;
+			showForm = true;
+		} catch (e: any) {
+			if (request !== editRequest) return;
+			toast.error(e?.message || m.monitor_detail_page_load_failed());
+		}
 	}
 
 	async function handleDelete(id: number, name: string) {
@@ -716,7 +731,7 @@
 								<Activity class="h-3.5 w-3.5" /> {m.monitors_page_view()}
 							</a>
 							{#if userCanEditMonitor(auth.user, row.monitor)}
-								<button onclick={() => openEdit(row.monitor)} class="rounded border px-2 py-1 text-xs hover:bg-accent flex items-center gap-1">
+								<button onclick={() => openEdit(row.monitor.id)} class="rounded border px-2 py-1 text-xs hover:bg-accent flex items-center gap-1">
 									<Edit2 class="h-3.5 w-3.5" /> {m.btn_edit()}
 								</button>
 								<button onclick={() => handleDelete(row.monitor.id, row.monitor.name)} class="rounded border border-destructive/30 px-2 py-1 text-xs text-destructive hover:bg-destructive/10 flex items-center gap-1">
@@ -836,7 +851,7 @@
 											<Activity class="h-4 w-4" />
 										</a>
 										{#if userCanEditMonitor(auth.user, row.monitor)}
-											<button type="button" onclick={() => openEdit(row.monitor)} class="rounded p-1.5 text-muted-foreground hover:bg-accent hover:text-foreground" title={m.btn_edit()} aria-label={m.btn_edit()}>
+											<button type="button" onclick={() => openEdit(row.monitor.id)} class="rounded p-1.5 text-muted-foreground hover:bg-accent hover:text-foreground" title={m.btn_edit()} aria-label={m.btn_edit()}>
 												<Edit2 class="h-4 w-4" />
 											</button>
 											<button type="button" onclick={() => handleDelete(row.monitor.id, row.monitor.name)} class="rounded p-1.5 text-muted-foreground hover:bg-accent hover:text-danger" title={m.btn_delete()} aria-label={m.btn_delete()}>

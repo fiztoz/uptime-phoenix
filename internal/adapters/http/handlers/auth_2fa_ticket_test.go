@@ -7,14 +7,13 @@ import (
 	"testing"
 
 	"github.com/fiztoz/uptime-phoenix/internal/adapters/auth"
-	"github.com/fiztoz/uptime-phoenix/internal/adapters/repository/memory"
 )
 
 // GitHub #122: a garbage or forged 2FA ticket is a client error (401), not a
 // 500 that masks real server faults in monitoring.
 func TestVerify2FARejectsBadTicketsAsUnauthorized(t *testing.T) {
 	h := newHarness(t)
-	otherKey := auth.NewJWTAuthenticator(strings.Repeat("some-other-signing-key-", 2), 1, memory.NewUserRepo())
+	otherKey := auth.NewJWTAuthenticator(strings.Repeat("some-other-signing-key-", 2), 1, nil)
 	forged, err := otherKey.IssuePending2FATicket(context.Background(), 1)
 	if err != nil {
 		t.Fatalf("mint forged ticket: %v", err)

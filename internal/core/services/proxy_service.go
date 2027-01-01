@@ -41,6 +41,9 @@ func (s *ProxyService) validate(p *domain.Proxy) error {
 	if p.Host == "" {
 		return fmt.Errorf("proxy service: %w: host is required", domain.ErrValidation)
 	}
+	if !domain.ValidProxyHost(p.Host) {
+		return fmt.Errorf("proxy service: %w: host must be a name or address without a scheme, port or path", domain.ErrValidation)
+	}
 	if p.Port < 1 || p.Port > 65535 {
 		return fmt.Errorf("proxy service: %w: port must be between 1 and 65535", domain.ErrValidation)
 	}

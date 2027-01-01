@@ -3,11 +3,6 @@ package probe
 import (
 	"context"
 	"encoding/json"
-	"fmt"
-	"net"
-	"net/netip"
-	"net/url"
-	"strconv"
 	"strings"
 	"time"
 
@@ -36,7 +31,7 @@ func NewLocalConfigValidator(checker func(string) (ports.Checker, bool), sender 
 }
 
 // ValidateLocal rechecks the complete graph before inspecting extension objects.
-// Errors expose only fixed section names and numeric indexes, never validator
+// Errors expose only fixed kinds and numeric IDs, never validator
 // diagnostics, endpoints, names, credentials, template text or binding keys.
 func (v *LocalConfigValidator) ValidateLocal(ctx context.Context, document []byte, target domain.ProbeConfigTarget) error {
 	if err := ctx.Err(); err != nil {
@@ -53,25 +48,25 @@ func (v *LocalConfigValidator) ValidateLocal(ctx context.Context, document []byt
 }
 
 func (v *LocalConfigValidator) validateSnapshot(ctx context.Context, s ConfigSnapshot) error {
-	for i, a := range s.Assignments {
+	for _, a := range s.Assignments {
 		if err := ctx.Err(); err != nil {
 			return err
 		}
 		if err := v.validateAssignment(a); err != nil {
-			return localConfigInvalid(ctx, "assignments", i)
+			return localConfigInvalid(ctx, "monitor", a.MonitorID)
 		}
 	}
-	for i, c := range s.NotificationChannels {
+	for _, c := range s.NotificationChannels {
 		if err := ctx.Err(); err != nil {
 			return err
 		}
 		sender, ok := v.sender(c.Type)
 		config, err := configExtensionObject(c.Config)
 		if !ok || sender == nil || sender.Type() != c.Type || err != nil || sender.Validate(config) != nil {
-			return localConfigInvalid(ctx, "notification_channels", i)
+			return localConfigInvalid(ctx, "notification channel", c.ID)
 		}
 	}
-	for i, t := range s.NotificationTemplates {
+	for _, t := range s.NotificationTemplates {
 		if err := ctx.Err(); err != nil {
 			return err
 		}
@@ -79,23 +74,23 @@ func (v *LocalConfigValidator) validateSnapshot(ctx context.Context, s ConfigSna
 		if err != nil || services.ValidateNotificationTemplate(&domain.NotificationTemplate{
 			ID: t.ID, Name: t.Name, Provider: t.Provider, TitleTemplate: t.TitleTemplate, BodyTemplate: t.BodyTemplate, Config: config,
 		}) != nil {
-			return localConfigInvalid(ctx, "notification_templates", i)
+			return localConfigInvalid(ctx, "notification template", t.ID)
 		}
 	}
-	for i, w := range s.MaintenanceWindows {
+	for _, w := range s.MaintenanceWindows {
 		if err := ctx.Err(); err != nil {
 			return err
 		}
 		if !validLocalConfigSchedule(w, time.Time(s.EffectiveAt)) {
-			return localConfigInvalid(ctx, "maintenance_windows", i)
+			return localConfigInvalid(ctx, "maintenance window", w.ID)
 		}
 	}
 	for i, p := range s.ProxyBindings {
 		if err := ctx.Err(); err != nil {
 			return err
 		}
-		if !validLocalConfigProxy(p) {
-			return localConfigInvalid(ctx, "proxy_bindings", i)
+		if !domain.ValidProxyHost(p.Host) {
+			return localConfigInvalid(ctx, "proxy binding", int64(i)+1)
 		}
 	}
 	return ctx.Err()
@@ -211,24 +206,9 @@ func validLocalConfigSchedule(w ConfigMaintenance, effectiveAt time.Time) bool {
 	return !schedule.Next(effectiveAt.In(loc)).IsZero()
 }
 
-func validLocalConfigProxy(p ConfigProxy) bool {
-	// A host is not a URL, path or host:port. net.JoinHostPort also supports
-	// unbracketed IPv6 literals, matching the HTTP checker's proxy construction.
-	if strings.Contains(p.Host, ":") {
-		if _, err := netip.ParseAddr(p.Host); err != nil {
-			return false
-		}
-	}
-	u := url.URL{Scheme: p.Protocol, Host: net.JoinHostPort(p.Host, strconv.Itoa(int(p.Port)))}
-	parsed, err := url.Parse(u.String())
-	return err == nil && parsed.Hostname() == p.Host && parsed.Port() == strconv.Itoa(int(p.Port)) &&
-		parsed.User == nil && parsed.Path == "" && parsed.RawQuery == "" && parsed.Fragment == "" &&
-		!strings.ContainsAny(p.Host, " \t\r\n/@?#[]")
-}
-
-func localConfigInvalid(ctx context.Context, section string, index int) error {
+func localConfigInvalid(ctx context.Context, kind string, id int64) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	return fmt.Errorf("local configuration %s[%d]: %w", section, index, domain.ErrValidation)
+	return &domain.ConfigItemError{Kind: kind, ID: id, Err: domain.ErrValidation}
 }
