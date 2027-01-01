@@ -985,9 +985,11 @@
 
   async function togglePause() {
     if (!monitor) return;
+    // isPaused follows the patch below, so remember which action this is.
+    const resuming = isPaused;
     actionLoading = true;
     try {
-      const updated = isPaused
+      const updated = resuming
         ? await monitorsApi.resume(monitorId)
         : await monitorsApi.pause(monitorId);
       const patched = monitorFromApi(
@@ -1001,7 +1003,7 @@
       fetchedMonitor = patched;
       realtime.patchMonitor(patched);
       toast.success(
-        isPaused
+        resuming
           ? m.monitor_detail_page_resumed_toast()
           : m.monitor_detail_page_paused_toast(),
       );

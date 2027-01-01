@@ -98,6 +98,26 @@
 	}
 </script>
 
+{#snippet tags(monitor: PublicMonitor)}
+	{#if monitor.tags?.length}
+		<div
+			class={layout.showType ? 'mt-1.5 flex flex-wrap gap-1' : 'flex min-w-0 flex-wrap gap-1'}
+			data-testid="public-tags"
+		>
+			{#each monitor.tags as tag, i (i)}
+				<span
+					class="max-w-full truncate rounded-full border px-2 py-0.5 text-xs font-medium"
+					style:background-color="color-mix(in oklab, {tag.color} 15%, transparent)"
+					style:border-color="color-mix(in oklab, {tag.color} 35%, transparent)"
+					style:color={tag.color}
+				>
+					{tag.name}{tag.value ? `: ${tag.value}` : ''}
+				</span>
+			{/each}
+		</div>
+	{/if}
+{/snippet}
+
 <section class={layout.section} aria-labelledby="services-heading">
 	<div class="flex items-center justify-between">
 		<div>
@@ -143,7 +163,9 @@
 									{/if}
 								</div>
 							{/if}
+							{#if layout.showType}{@render tags(monitor)}{/if}
 						</div>
+						{#if !layout.showType}{@render tags(monitor)}{/if}
 						<div class={layout.status}>
 							<StatusPill status={monitor.status} />
 						</div>

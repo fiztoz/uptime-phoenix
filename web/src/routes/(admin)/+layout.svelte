@@ -4,10 +4,11 @@
 	import { themeStore } from '#lib/stores/theme.svelte.js';
 	import { page } from '$app/state';
 	import { afterNavigate, goto } from '$app/navigation';
-	import { onMount } from 'svelte';
+	import { onDestroy, onMount } from 'svelte';
 	import type { Component, Snippet } from 'svelte';
 	import { updateFaviconBadge } from '#lib/utils/favicon-badge.js';
 	import { healthApi } from '#lib/api/health.js';
+	import { untilAnswered } from '#lib/session-check.js';
 	import { extensionsApi, type Extension } from '#lib/api/extensions.js';
 	import BrandMark from '#lib/components/BrandMark.svelte';
 	import Wordmark from '#lib/components/Wordmark.svelte';
@@ -40,6 +41,10 @@
 	let sidebarCollapsed = $state(false);
 	let mobileOpen = $state(false);
 	let authChecked = $state(false);
+	/** The hub does not answer the session check, for example while it restarts. */
+	let serverUnreachable = $state(false);
+	let left = false;
+	onDestroy(() => (left = true));
 	let mainEl = $state<HTMLElement | null>(null);
 
 	afterNavigate(({ from, to }) => {
@@ -66,7 +71,13 @@
 		if (localStorage.getItem('phoenix_jwt')) {
 			realtime.connect();
 		}
-		await auth.loadUser();
+		const answered = await untilAnswered(auth.loadUser, {
+			cancelled: () => left,
+			onWait: () => (serverUnreachable = true),
+		});
+		if (!answered) return;
+		// The live connection waits longer after every failed try. Don't wait with it.
+		if (serverUnreachable) realtime.connect();
 		authChecked = true;
 		if (!auth.isAuthenticated) {
 			goto('/login', { replace: true });
@@ -235,9 +246,9 @@
 
 {#if !authChecked}
 	<div class="flex h-dvh items-center justify-center bg-background">
-		<div class="flex items-center gap-3 text-sm text-muted-foreground">
+		<div class="flex items-center gap-3 px-4 text-sm text-muted-foreground" role="status">
 			<BrandMark size={32} />
-			<span class="animate-pulse-dot">{m.loading()}</span>
+			<span class="animate-pulse-dot">{serverUnreachable ? m.layout_server_unreachable() : m.loading()}</span>
 		</div>
 	</div>
 {:else}

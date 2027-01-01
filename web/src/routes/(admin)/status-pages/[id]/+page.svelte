@@ -67,21 +67,14 @@
 	// ListByStatusPage), so this preserves the intended display order.
 	const monitorById = $derived(new Map(allMonitors.map((m) => [m.id, m])));
 	const assignedRows = $derived.by(() => {
-		void realtime.heartbeatSeq;
-		const hbMap = realtime.heartbeats;
-		// WS monitors carry resolved status from the hub (latest heartbeat).
-		// Use as a fallback between the heartbeat map and the REST data,
-		// because the REST MonitorView has no status field.
+		// The live rows carry the resolved status; the REST MonitorView has none.
 		const wsStatusMap = new Map(
 			realtime.monitors.map((m) => [m.id, m.status]),
 		);
 		return assignedLinks.map((link) => {
 			const base = monitorById.get(link.monitor_id) ?? null;
 			if (!base) return { ...link, monitor: null };
-			// Prefer live heartbeat status, then WS monitor status, then REST.
-			const live = hbMap.get(link.monitor_id);
-			const status =
-				live?.status ?? wsStatusMap.get(link.monitor_id) ?? base.status;
+			const status = wsStatusMap.get(link.monitor_id) ?? base.status;
 			return { ...link, monitor: { ...base, status } };
 		});
 	});

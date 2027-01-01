@@ -721,7 +721,6 @@
           ...updated,
           interval: updated.interval ?? values.interval,
           timeout: updated.timeout ?? values.timeout,
-          status: monitor?.status ?? "pending",
         };
         realtime.patchMonitor(patch);
         await syncEscalationAssignment(persistedMonitorId);
