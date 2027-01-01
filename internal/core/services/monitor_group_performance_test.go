@@ -49,7 +49,7 @@ func TestGroupStatusBatchMatchesSequential(t *testing.T) {
 		t.Fatal(err)
 	}
 	for i := 0; i < 65; i++ {
-		m := &domain.Monitor{UserID: 1, GroupID: &sub.ID}
+		m := &domain.Monitor{UserID: 1, Active: true, GroupID: &sub.ID}
 		if err := monitors.Create(ctx, m); err != nil {
 			t.Fatal(err)
 		}
