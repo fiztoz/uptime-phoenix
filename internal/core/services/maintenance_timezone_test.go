@@ -206,11 +206,11 @@ func TestNotifyScheduled_SkipsZeroMonitors(t *testing.T) {
 		called++
 		return nil
 	}))
-	svc.NotifyScheduled(context.Background(), &domain.MaintenanceWindow{ID: 1}, nil)
+	svc.NotifyScheduled(context.Background(), &domain.MaintenanceWindow{ID: 1, Active: true}, nil)
 	if called != 0 {
 		t.Fatalf("zero monitors still announced: %d", called)
 	}
-	svc.NotifyScheduled(context.Background(), &domain.MaintenanceWindow{ID: 1}, []int64{1, 2})
+	svc.NotifyScheduled(context.Background(), &domain.MaintenanceWindow{ID: 1, Active: true}, []int64{1, 2})
 	if called != 1 {
 		t.Fatalf("announce count = %d, want 1", called)
 	}

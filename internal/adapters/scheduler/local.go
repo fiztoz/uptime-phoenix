@@ -3,6 +3,7 @@ package scheduler
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log/slog"
 	"sync"
@@ -91,10 +92,15 @@ func (s *LocalScheduler) SetActivationRepo(repo ports.ProbeConfigActivationRepos
 	s.activation = repo
 }
 
-// Run starts the scheduler loop. Blocks until ctx is canceled.
+// Run starts the scheduler loop. Blocks until ctx is canceled and the running checks ended.
 func (s *LocalScheduler) Run(ctx context.Context) error {
 	s.logger.Info("scheduler starting")
 	defer s.logger.Info("scheduler stopped")
+	defer func() {
+		if !s.slots.wait(checkStopTimeout) {
+			s.logger.Warn("scheduler: checks did not end in time")
+		}
+	}()
 
 	ticker := time.NewTicker(1 * time.Second)
 	defer ticker.Stop()
@@ -159,13 +165,7 @@ func (s *LocalScheduler) tick(ctx context.Context) {
 }
 
 func (s *LocalScheduler) startCheck(ctx context.Context, check scheduledCheck) {
-	go func() {
-		if !s.slots.acquire(ctx) {
-			return
-		}
-		defer s.slots.release()
-		s.runCheck(ctx, check)
-	}()
+	s.slots.start(ctx, func() { s.runCheck(ctx, check) })
 }
 
 // checkConfigForMonitor builds the config map passed to checkers, merging
@@ -277,6 +277,9 @@ func (s *LocalScheduler) runCheck(ctx context.Context, check scheduledCheck) {
 
 	// Perform the check using the captured execution settings.
 	result, err := checker.Check(checkCtx, check.CheckConfig)
+	if errors.Is(checkCtx.Err(), context.Canceled) {
+		return // The scheduler stopped. That says nothing about the monitor.
+	}
 	if err != nil {
 		s.logger.Error("scheduler: check failed",
 			"monitor_id", m.ID,

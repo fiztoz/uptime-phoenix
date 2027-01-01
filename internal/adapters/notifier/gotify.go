@@ -5,7 +5,6 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"io"
 	"net/http"
 	"net/url"
 	"time"
@@ -89,8 +88,7 @@ func (GotifySender) Send(ctx context.Context, config map[string]any, alert domai
 	defer func() { _ = resp.Body.Close() }()
 
 	if resp.StatusCode != http.StatusOK {
-		b, _ := io.ReadAll(resp.Body)
-		return fmt.Errorf("gotify: api error status %d: %s", resp.StatusCode, string(b))
+		return providerStatusError("gotify: api error", resp)
 	}
 	return nil
 }

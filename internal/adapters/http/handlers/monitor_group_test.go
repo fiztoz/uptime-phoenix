@@ -617,3 +617,23 @@ func TestMonitorGroupHandlers_Update_CollapsePreservesParent(t *testing.T) {
 		t.Errorf("condition = %v; want worst_of_children", after["condition"])
 	}
 }
+
+func TestMonitorGroupHandlers_Create_Weight(t *testing.T) {
+	h := newMonitorGroupHarness(t)
+	for _, tc := range []struct {
+		body map[string]any
+		want float64
+	}{
+		{map[string]any{"name": "default"}, 2000},
+		{map[string]any{"name": "first", "weight": 0}, 0},
+	} {
+		rec := h.do(t, http.MethodPost, "/api/monitor-groups", tc.body)
+		var view map[string]any
+		if err := json.Unmarshal(rec.Body.Bytes(), &view); err != nil || rec.Code != http.StatusCreated {
+			t.Fatalf("create returned %d (body: %s): %v", rec.Code, rec.Body.String(), err)
+		}
+		if view["weight"] != tc.want {
+			t.Errorf("%v: weight = %v, want %v", tc.body, view["weight"], tc.want)
+		}
+	}
+}

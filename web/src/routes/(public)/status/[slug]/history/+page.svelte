@@ -10,6 +10,11 @@
     statusPagesApi,
     type PublicStatusResponse,
   } from "#lib/api/statuspages.js";
+  import {
+    addCustomCss,
+    publicPageProblem,
+    type PublicPageProblem,
+  } from "#lib/public-status-page.js";
   import { computeOverall } from "#lib/status-page-health.js";
   import { customStatusPageIcon } from "#lib/status-page-icon.js";
   import { publicTheme } from "#lib/stores/publicTheme.svelte.js";
@@ -28,6 +33,7 @@
   let data = $state<PublicStatusResponse | null>(null);
   let customIcon = $derived(customStatusPageIcon(data?.status_page?.icon));
   let loading = $state(true);
+  let problem = $state<PublicPageProblem>("unavailable");
   let accessCode = $state("");
   let accessError = $state("");
   let showAccessForm = $state(false);
@@ -49,6 +55,9 @@
   onDestroy(() => {
     publicTheme.teardown();
   });
+
+  const customCss = $derived(data?.status_page?.custom_css);
+  $effect(() => addCustomCss(customCss));
 
   function toggleTheme() {
     if (userTheme === "dark") userTheme = "light";
@@ -77,9 +86,10 @@
       const response = await statusPagesApi.getPublic(currentSlug);
       data = response;
       showAccessForm = Boolean(response.status_page.has_access);
-    } catch {
+    } catch (error: unknown) {
       data = null;
       showAccessForm = false;
+      problem = publicPageProblem(error);
     } finally {
       loading = false;
     }
@@ -123,16 +133,20 @@
   {#if data?.status_page?.favicon}
     <link rel="icon" href={data.status_page.favicon} />
   {/if}
-  {#if data?.status_page?.custom_css}
-    <!-- prettier-ignore -->
-    <style>
-{data.status_page.custom_css}
-    </style>
-  {/if}
 </svelte:head>
 
+{#snippet retryAction()}
+	<button
+		type="button"
+		onclick={() => void fetchStatus()}
+		class="rounded-lg border border-border px-4 py-2 text-sm font-medium transition-colors hover:bg-accent focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+	>
+		Try again
+	</button>
+{/snippet}
+
 <div
-	class="min-h-dvh bg-background text-foreground dark:bg-background dark:text-foreground"
+	class="status-page min-h-dvh bg-background text-foreground dark:bg-background dark:text-foreground"
 	data-theme={data?.status_page?.theme || 'auto'}
 >
 	<div class="mx-auto max-w-7xl px-4 py-10 sm:px-6 sm:py-12">
@@ -173,8 +187,15 @@
 				<Skeleton class="h-16 rounded-xl" />
 				<Skeleton class="h-80 rounded-xl" />
 			</div>
-		{:else if !data}
+		{:else if !data && problem === 'not-found'}
 			<EmptyState icon={AlertTriangle} title="Status page not found or unpublished." />
+		{:else if !data}
+			<EmptyState
+				icon={AlertTriangle}
+				title="The uptime history could not be loaded."
+				description="The server did not answer. This says nothing about the services on the page."
+				action={retryAction}
+			/>
 		{:else if showAccessForm}
 			<form
 				class="mx-auto max-w-sm rounded-xl border border-border bg-card p-4 text-center sm:p-8"

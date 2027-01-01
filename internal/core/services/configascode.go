@@ -46,6 +46,15 @@ type ConfigService struct {
 	// aggregatePaging mirrors PROBES_AGGREGATE_PAGING_ENABLED. While false, a
 	// document that moves a set into aggregate or both is refused (#119).
 	aggregatePaging bool
+	// cronEval is optional. With it, a maintenance schedule that never starts is
+	// a validation error.
+	cronEval ports.CronEvaluator
+}
+
+// SetCronEvaluator lets validation refuse a maintenance schedule that never
+// starts.
+func (s *ConfigService) SetCronEvaluator(eval ports.CronEvaluator) {
+	s.cronEval = eval
 }
 
 // SetAggregatePagingEnabled lets documents declare aggregate and both. Only
@@ -83,7 +92,7 @@ func NewConfigService(
 
 // Validate checks the document without writing.
 func (s *ConfigService) Validate(_ context.Context, doc *ConfigDocument) []string {
-	return validateConfigDocument(doc)
+	return validateConfigDocument(doc, s.cronEval)
 }
 
 // SetProbeRegistry attaches the probe registration store so `probes`
@@ -106,7 +115,7 @@ func (s *ConfigService) SetFleetActivationGate(gate FleetActivationGate) {
 
 // Plan computes the diff without writing.
 func (s *ConfigService) Plan(ctx context.Context, userID int64, doc *ConfigDocument, opts ConfigApplyOptions) (*ConfigPlan, error) {
-	errs := validateConfigDocument(doc)
+	errs := validateConfigDocument(doc, s.cronEval)
 	plan := &ConfigPlan{Valid: len(errs) == 0, Errors: errs, Changes: []ConfigChange{}}
 	if !plan.Valid {
 		return plan, nil
@@ -415,13 +424,15 @@ func (s *ConfigService) Export(ctx context.Context, userID int64) (*ConfigDocume
 			}
 			return nil, err
 		}
-		pub := sp.Published
+		pub, poweredBy := sp.Published, sp.ShowPoweredBy
 		csp := ConfigStatusPage{
 			Key: k.KeyName, Slug: sp.Slug, Title: sp.Title, Description: sp.Description,
 			Icon: sp.Icon, Theme: sp.Theme, Published: &pub, CustomDomain: sp.CustomDomain,
 			FooterText: sp.FooterText, CustomCSS: sp.CustomCSS, DashboardStyle: sp.DashboardStyle,
 			ShowTags: sp.ShowTags, AutoResolveIncidents: sp.AutoResolveIncidents, SLATarget: sp.SLATarget,
+			ShowPoweredBy: &poweredBy,
 		}
+		csp.Favicon = sp.Favicon
 		if sp.PasswordHash != "" {
 			csp.AccessCode = ConfigSecretRedacted
 		}
@@ -483,7 +494,7 @@ func (s *ConfigService) Export(ctx context.Context, userID int64) (*ConfigDocume
 
 // --- validation ------------------------------------------------------------
 
-func validateConfigDocument(doc *ConfigDocument) []string {
+func validateConfigDocument(doc *ConfigDocument, cronEval ports.CronEvaluator) []string {
 	var errs []string
 	if doc == nil {
 		return []string{"document is required"}
@@ -512,23 +523,33 @@ func validateConfigDocument(doc *ConfigDocument) []string {
 		}
 		seen[kind][key] = struct{}{}
 	}
+	// check adds the limits that the forms apply on save.
+	check := func(item string, problems ...error) {
+		for _, err := range problems {
+			if err != nil {
+				errs = append(errs, item+": "+validationMessage(err))
+			}
+		}
+	}
 	for _, t := range doc.Spec.Tags {
 		checkKey("tag", t.Key)
-		if strings.TrimSpace(t.Name) == "" {
-			errs = append(errs, "tag "+t.Key+": name is required")
-		}
+		check("tag "+t.Key, domain.ValidateConfigName(t.Name))
 	}
 	for _, p := range doc.Spec.Proxies {
 		checkKey("proxy", p.Key)
 		if p.Host == "" || p.Port <= 0 {
 			errs = append(errs, "proxy "+p.Key+": host and port are required")
+			continue
 		}
+		check("proxy "+p.Key, validateProxySettings(&domain.Proxy{Protocol: p.Protocol, Host: p.Host, Port: p.Port}))
 	}
 	for _, n := range doc.Spec.Notifications {
 		checkKey("notification", n.Key)
 		if n.Name == "" || n.Type == "" {
 			errs = append(errs, "notification "+n.Key+": name and type are required")
+			continue
 		}
+		check("notification "+n.Key, domain.ValidateConfigName(n.Name), domain.ValidateConfigSettings(n.Config))
 	}
 	for _, p := range doc.Spec.Probes {
 		// Probe identity is keyed natively: a lowercase slug, never reserved
@@ -556,25 +577,40 @@ func validateConfigDocument(doc *ConfigDocument) []string {
 		checkKey("monitor_group", g.Key)
 		if g.Name == "" {
 			errs = append(errs, "monitor_group "+g.Key+": name is required")
+			continue
 		}
+		check("monitor_group "+g.Key, domain.ValidateConfigName(g.Name))
 	}
 	for _, m := range doc.Spec.Monitors {
 		checkKey("monitor", m.Key)
 		if m.Name == "" || m.Type == "" {
 			errs = append(errs, "monitor "+m.Key+": name and type are required")
+			continue
 		}
+		check("monitor "+m.Key, monitorSettingErrors(&domain.Monitor{
+			Name: m.Name, Description: m.Description, Owner: m.Owner,
+			Interval: m.Interval, Timeout: m.Timeout, RetryInterval: m.RetryInterval,
+			MaxRetries: m.MaxRetries, ResendInterval: m.ResendInterval,
+			Config: m.Config, AcceptedStatusCodes: m.AcceptedStatusCodes,
+		})...)
 	}
 	for _, sp := range doc.Spec.StatusPages {
 		checkKey("status_page", sp.Key)
 		if sp.Slug == "" || sp.Title == "" {
 			errs = append(errs, "status_page "+sp.Key+": slug and title are required")
+			continue
 		}
+		check("status_page "+sp.Key, validateBrandAsset("favicon", sp.Favicon),
+			normalizeStatusPageSLATarget(&domain.StatusPage{SLATarget: sp.SLATarget}))
 	}
 	for _, mw := range doc.Spec.MaintenanceWindows {
 		checkKey("maintenance_window", mw.Key)
 		if mw.Title == "" || mw.Strategy == "" {
 			errs = append(errs, "maintenance_window "+mw.Key+": title and strategy are required")
+			continue
 		}
+		_, err := configMaintenanceWindow(mw, cronEval)
+		check("maintenance_window "+mw.Key, err)
 	}
 	// Ref integrity (within document).
 	has := func(kind, key string) bool {
@@ -667,6 +703,17 @@ func validateConfigDocument(doc *ConfigDocument) []string {
 
 // --- plan ------------------------------------------------------------------
 
+// liveConfigResource loads the resource a document key stands for. A key whose
+// resource was deleted outside config-as-code counts as not found, so the plan
+// creates the resource again and its key then points to the new one.
+func liveConfigResource[T any](ctx context.Context, keys ports.ConfigKeyRepository, resourceType, key string, get func(context.Context, int64) (*T, error)) (*T, error) {
+	stored, err := keys.GetByKey(ctx, resourceType, key)
+	if err != nil {
+		return nil, err
+	}
+	return get(ctx, stored.ResourceID)
+}
+
 func (s *ConfigService) buildPlan(ctx context.Context, userID int64, doc *ConfigDocument, opts ConfigApplyOptions, plan *ConfigPlan) error {
 	add := func(kind, key string, action ConfigChangeAction) {
 		plan.Changes = append(plan.Changes, ConfigChange{Kind: kind, Key: key, Action: action})
@@ -699,15 +746,11 @@ func (s *ConfigService) buildPlan(ctx context.Context, userID int64, doc *Config
 	docTagKeys := map[string]struct{}{}
 	for _, t := range doc.Spec.Tags {
 		docTagKeys[t.Key] = struct{}{}
-		existing, err := s.keys.GetByKey(ctx, domain.ConfigResourceTag, t.Key)
+		cur, err := liveConfigResource(ctx, s.keys, domain.ConfigResourceTag, t.Key, s.tags.GetByID)
 		if isNotFound(err) {
 			add("tag", t.Key, ConfigActionCreate)
 			continue
 		}
-		if err != nil {
-			return err
-		}
-		cur, err := s.tags.GetByID(ctx, existing.ResourceID)
 		if err != nil {
 			return err
 		}
@@ -737,15 +780,11 @@ func (s *ConfigService) buildPlan(ctx context.Context, userID int64, doc *Config
 	docNotifKeys := map[string]struct{}{}
 	for _, n := range doc.Spec.Notifications {
 		docNotifKeys[n.Key] = struct{}{}
-		existing, err := s.keys.GetByKey(ctx, domain.ConfigResourceNotification, n.Key)
+		cur, err := liveConfigResource(ctx, s.keys, domain.ConfigResourceNotification, n.Key, s.notifications.GetByID)
 		if isNotFound(err) {
 			add("notification", n.Key, ConfigActionCreate)
 			continue
 		}
-		if err != nil {
-			return err
-		}
-		cur, err := s.notifications.GetByID(ctx, existing.ResourceID)
 		if err != nil {
 			return err
 		}
@@ -774,15 +813,11 @@ func (s *ConfigService) buildPlan(ctx context.Context, userID int64, doc *Config
 	docProxyKeys := map[string]struct{}{}
 	for _, p := range doc.Spec.Proxies {
 		docProxyKeys[p.Key] = struct{}{}
-		existing, err := s.keys.GetByKey(ctx, domain.ConfigResourceProxy, p.Key)
+		cur, err := liveConfigResource(ctx, s.keys, domain.ConfigResourceProxy, p.Key, s.proxies.GetByID)
 		if isNotFound(err) {
 			add("proxy", p.Key, ConfigActionCreate)
 			continue
 		}
-		if err != nil {
-			return err
-		}
-		cur, err := s.proxies.GetByID(ctx, existing.ResourceID)
 		if err != nil {
 			return err
 		}
@@ -838,15 +873,11 @@ func (s *ConfigService) buildPlan(ctx context.Context, userID int64, doc *Config
 	docGroupKeys := map[string]struct{}{}
 	for _, g := range doc.Spec.MonitorGroups {
 		docGroupKeys[g.Key] = struct{}{}
-		existing, err := s.keys.GetByKey(ctx, domain.ConfigResourceMonitorGroup, g.Key)
+		cur, err := liveConfigResource(ctx, s.keys, domain.ConfigResourceMonitorGroup, g.Key, s.groups.GetByID)
 		if isNotFound(err) {
 			add("monitor_group", g.Key, ConfigActionCreate)
 			continue
 		}
-		if err != nil {
-			return err
-		}
-		cur, err := s.groups.GetByID(ctx, existing.ResourceID)
 		if err != nil {
 			return err
 		}
@@ -874,15 +905,11 @@ func (s *ConfigService) buildPlan(ctx context.Context, userID int64, doc *Config
 	docMonKeys := map[string]struct{}{}
 	for _, m := range doc.Spec.Monitors {
 		docMonKeys[m.Key] = struct{}{}
-		existing, err := s.keys.GetByKey(ctx, domain.ConfigResourceMonitor, m.Key)
+		cur, err := liveConfigResource(ctx, s.keys, domain.ConfigResourceMonitor, m.Key, s.monitors.GetByID)
 		if isNotFound(err) {
 			add("monitor", m.Key, ConfigActionCreate)
 			continue
 		}
-		if err != nil {
-			return err
-		}
-		cur, err := s.monitors.GetByID(ctx, existing.ResourceID)
 		if err != nil {
 			return err
 		}
@@ -923,7 +950,7 @@ func (s *ConfigService) buildPlan(ctx context.Context, userID int64, doc *Config
 				plan.Valid = false
 			}
 		}
-		ck, err := s.keys.GetByKey(ctx, domain.ConfigResourceMonitor, m.Key)
+		monitor, err := liveConfigResource(ctx, s.keys, domain.ConfigResourceMonitor, m.Key, s.monitors.GetByID)
 		if isNotFound(err) {
 			s.planNewSetDelivery(plan, m)
 			add("probe_assignment", m.Key, ConfigActionCreate)
@@ -932,7 +959,7 @@ func (s *ConfigService) buildPlan(ctx context.Context, userID int64, doc *Config
 		if err != nil {
 			return err
 		}
-		current, err := s.probeAssignments.GetByMonitorID(ctx, ck.ResourceID)
+		current, err := s.probeAssignments.GetByMonitorID(ctx, monitor.ID)
 		if isNotFound(err) {
 			s.planNewSetDelivery(plan, m)
 			add("probe_assignment", m.Key, ConfigActionCreate)
@@ -966,7 +993,7 @@ func (s *ConfigService) buildPlan(ctx context.Context, userID int64, doc *Config
 	docSPKeys := map[string]struct{}{}
 	for _, sp := range doc.Spec.StatusPages {
 		docSPKeys[sp.Key] = struct{}{}
-		existing, err := s.keys.GetByKey(ctx, domain.ConfigResourceStatusPage, sp.Key)
+		cur, err := liveConfigResource(ctx, s.keys, domain.ConfigResourceStatusPage, sp.Key, s.statusPages.GetByID)
 		if isNotFound(err) {
 			add("status_page", sp.Key, ConfigActionCreate)
 			continue
@@ -974,11 +1001,7 @@ func (s *ConfigService) buildPlan(ctx context.Context, userID int64, doc *Config
 		if err != nil {
 			return err
 		}
-		cur, err := s.statusPages.GetByID(ctx, existing.ResourceID)
-		if err != nil {
-			return err
-		}
-		if statusPageEqual(cur, sp) {
+		if s.statusPageEqual(cur, sp) {
 			add("status_page", sp.Key, ConfigActionUnchanged)
 		} else {
 			add("status_page", sp.Key, ConfigActionUpdate)
@@ -1000,15 +1023,11 @@ func (s *ConfigService) buildPlan(ctx context.Context, userID int64, doc *Config
 	docMWKeys := map[string]struct{}{}
 	for _, mw := range doc.Spec.MaintenanceWindows {
 		docMWKeys[mw.Key] = struct{}{}
-		existing, err := s.keys.GetByKey(ctx, domain.ConfigResourceMaintenanceWindow, mw.Key)
+		cur, err := liveConfigResource(ctx, s.keys, domain.ConfigResourceMaintenanceWindow, mw.Key, s.maintenance.GetByID)
 		if isNotFound(err) {
 			add("maintenance_window", mw.Key, ConfigActionCreate)
 			continue
 		}
-		if err != nil {
-			return err
-		}
-		cur, err := s.maintenance.GetByID(ctx, existing.ResourceID)
 		if err != nil {
 			return err
 		}
@@ -1487,13 +1506,20 @@ func (s *ConfigService) applyStatusPage(ctx context.Context, sp ConfigStatusPage
 	if sp.Published != nil {
 		published = *sp.Published
 	}
+	// Store the values that statusPageEqual compares with.
+	sp.Theme, sp.DashboardStyle = configPageTheme(sp), domain.NormalizeDashboardStyle(sp.DashboardStyle)
+	if sp.SLATarget != nil && *sp.SLATarget == 0 {
+		sp.SLATarget = nil
+	}
 	if action == ConfigActionCreate {
 		page := &domain.StatusPage{
 			Slug: sp.Slug, Title: sp.Title, Description: sp.Description, Icon: sp.Icon,
 			Theme: sp.Theme, Published: published, CustomDomain: sp.CustomDomain,
 			FooterText: sp.FooterText, CustomCSS: sp.CustomCSS, DashboardStyle: sp.DashboardStyle,
 			ShowTags: sp.ShowTags, AutoResolveIncidents: sp.AutoResolveIncidents, SLATarget: sp.SLATarget,
+			ShowPoweredBy: sp.ShowPoweredBy == nil || *sp.ShowPoweredBy,
 		}
+		page.Favicon = sp.Favicon
 		if sp.AccessCode != "" && sp.AccessCode != ConfigSecretRedacted && s.password != nil {
 			hash, err := s.password.Hash(sp.AccessCode)
 			if err != nil {
@@ -1527,7 +1553,13 @@ func (s *ConfigService) applyStatusPage(ctx context.Context, sp ConfigStatusPage
 	cur.ShowTags = sp.ShowTags
 	cur.AutoResolveIncidents = sp.AutoResolveIncidents
 	cur.SLATarget = sp.SLATarget
-	if sp.AccessCode != "" && sp.AccessCode != ConfigSecretRedacted && s.password != nil {
+	if sp.ShowPoweredBy != nil {
+		cur.ShowPoweredBy = *sp.ShowPoweredBy
+	}
+	if sp.Favicon != "" {
+		cur.Favicon = sp.Favicon
+	}
+	if s.changesAccessCode(cur, sp) {
 		hash, err := s.password.Hash(sp.AccessCode)
 		if err != nil {
 			return err
@@ -1537,36 +1569,36 @@ func (s *ConfigService) applyStatusPage(ctx context.Context, sp ConfigStatusPage
 	return s.statusPages.Update(ctx, cur)
 }
 
+// configMaintenanceWindow builds the window a document declares and refuses one
+// that could never apply.
+func configMaintenanceWindow(mw ConfigMaintenance, cronEval ports.CronEvaluator) (*domain.MaintenanceWindow, error) {
+	win := &domain.MaintenanceWindow{
+		Title: mw.Title, Description: mw.Description, Active: mw.Active == nil || *mw.Active,
+		Strategy: mw.Strategy, CronExpr: mw.CronExpr, Duration: mw.Duration, Timezone: mw.Timezone,
+	}
+	for _, date := range []struct {
+		field, value string
+		target       *time.Time
+	}{{"start_date", mw.StartDate, &win.StartDate}, {"end_date", mw.EndDate, &win.EndDate}} {
+		if date.value == "" {
+			continue
+		}
+		parsed, err := time.Parse(time.RFC3339, date.value)
+		if err != nil {
+			return nil, fmt.Errorf("%w: %s must be a date and time such as 2027-01-31T22:00:00Z", domain.ErrValidation, date.field)
+		}
+		*date.target = parsed
+	}
+	return win, ValidateMaintenanceWindow(win, cronEval)
+}
+
 func (s *ConfigService) applyMaintenance(ctx context.Context, userID int64, mw ConfigMaintenance, action ConfigChangeAction) error {
-	active := true
-	if mw.Active != nil {
-		active = *mw.Active
+	win, err := configMaintenanceWindow(mw, s.cronEval)
+	if err != nil {
+		return fmt.Errorf("maintenance %s: %w", mw.Key, err)
 	}
-	tz := mw.Timezone
-	if tz == "" {
-		tz = "UTC"
-	}
-	start, end := time.Time{}, time.Time{}
-	if mw.StartDate != "" {
-		t, err := time.Parse(time.RFC3339, mw.StartDate)
-		if err != nil {
-			return fmt.Errorf("maintenance %s start_date: %w", mw.Key, err)
-		}
-		start = t.UTC()
-	}
-	if mw.EndDate != "" {
-		t, err := time.Parse(time.RFC3339, mw.EndDate)
-		if err != nil {
-			return fmt.Errorf("maintenance %s end_date: %w", mw.Key, err)
-		}
-		end = t.UTC()
-	}
+	win.UserID = userID
 	if action == ConfigActionCreate {
-		win := &domain.MaintenanceWindow{
-			UserID: userID, Title: mw.Title, Description: mw.Description, Active: active,
-			Strategy: mw.Strategy, StartDate: start, EndDate: end, CronExpr: mw.CronExpr,
-			Duration: mw.Duration, Timezone: tz,
-		}
 		if err := s.maintenance.Create(ctx, win); err != nil {
 			return fmt.Errorf("create maintenance %s: %w", mw.Key, err)
 		}
@@ -1580,15 +1612,15 @@ func (s *ConfigService) applyMaintenance(ctx context.Context, userID int64, mw C
 	if err != nil {
 		return err
 	}
-	cur.Title = mw.Title
-	cur.Description = mw.Description
-	cur.Active = active
-	cur.Strategy = mw.Strategy
-	cur.StartDate = start
-	cur.EndDate = end
-	cur.CronExpr = mw.CronExpr
-	cur.Duration = mw.Duration
-	cur.Timezone = tz
+	cur.Title = win.Title
+	cur.Description = win.Description
+	cur.Active = win.Active
+	cur.Strategy = win.Strategy
+	cur.StartDate = win.StartDate
+	cur.EndDate = win.EndDate
+	cur.CronExpr = win.CronExpr
+	cur.Duration = win.Duration
+	cur.Timezone = win.Timezone
 	return s.maintenance.Update(ctx, cur)
 }
 
@@ -2191,28 +2223,55 @@ func pushComparableConfig(cur *domain.Monitor, want ConfigMonitor) map[string]an
 	return withoutConfigKey(cur.Config, "push_token")
 }
 
-func statusPageEqual(cur *domain.StatusPage, want ConfigStatusPage) bool {
+// configPageTheme returns the theme a page gets; an omitted one is the column
+// default.
+func configPageTheme(sp ConfigStatusPage) string {
+	if sp.Theme == "" {
+		return "light"
+	}
+	return sp.Theme
+}
+
+// changesAccessCode reports whether the document sets a code other than the
+// stored one. The code itself is only stored as a hash.
+func (s *ConfigService) changesAccessCode(cur *domain.StatusPage, want ConfigStatusPage) bool {
+	if want.AccessCode == "" || want.AccessCode == ConfigSecretRedacted || s.password == nil {
+		return false
+	}
+	return cur.PasswordHash == "" || s.password.Verify(cur.PasswordHash, want.AccessCode) != nil
+}
+
+// statusPageEqual compares a page with its declaration. A document that leaves
+// out show_powered_by or favicon keeps what the page has.
+func (s *ConfigService) statusPageEqual(cur *domain.StatusPage, want ConfigStatusPage) bool {
 	published := true
 	if want.Published != nil {
 		published = *want.Published
 	}
 	if cur.Slug != want.Slug || cur.Title != want.Title || cur.Description != want.Description ||
-		cur.Icon != want.Icon || cur.Theme != want.Theme || cur.Published != published ||
+		cur.Icon != want.Icon || cur.Theme != configPageTheme(want) || cur.Published != published ||
 		cur.CustomDomain != want.CustomDomain || cur.FooterText != want.FooterText ||
-		cur.CustomCSS != want.CustomCSS || cur.DashboardStyle != want.DashboardStyle ||
+		cur.CustomCSS != want.CustomCSS || cur.DashboardStyle != domain.NormalizeDashboardStyle(want.DashboardStyle) ||
 		cur.ShowTags != want.ShowTags || cur.AutoResolveIncidents != want.AutoResolveIncidents {
 		return false
 	}
-	if want.AccessCode != "" && want.AccessCode != ConfigSecretRedacted {
-		return false // explicit new code ⇒ update
-	}
-	if (cur.SLATarget == nil) != (want.SLATarget == nil) {
+	if want.ShowPoweredBy != nil && cur.ShowPoweredBy != *want.ShowPoweredBy {
 		return false
 	}
-	if cur.SLATarget != nil && want.SLATarget != nil && *cur.SLATarget != *want.SLATarget {
+	if want.Favicon != "" && cur.Favicon != want.Favicon {
 		return false
 	}
-	return true
+	if s.changesAccessCode(cur, want) {
+		return false
+	}
+	// A target of 0 means none, as in the page form.
+	target := func(t *float64) float64 {
+		if t == nil {
+			return 0
+		}
+		return *t
+	}
+	return target(cur.SLATarget) == target(want.SLATarget)
 }
 
 func maintenanceEqual(cur *domain.MaintenanceWindow, want ConfigMaintenance) bool {

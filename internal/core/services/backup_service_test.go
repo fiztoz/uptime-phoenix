@@ -1078,11 +1078,10 @@ func TestBackupService_Import_MonitorGroups_ArbitraryDepth(t *testing.T) {
 	}
 }
 
-// TestBackupService_Import_MonitorGroups_DanglingParentSkipped ensures a
-// group whose ParentID never resolves within the document (and any monitor
-// that references it) is skipped rather than silently dropping the parent
-// link or crashing the import.
-func TestBackupService_Import_MonitorGroups_DanglingParentSkipped(t *testing.T) {
+// TestBackupService_Import_MonitorGroups_DanglingParentReported ensures a
+// group whose ParentID never resolves within the document is imported at the
+// top level with its monitors, and that the lost parent link is reported.
+func TestBackupService_Import_MonitorGroups_DanglingParentReported(t *testing.T) {
 	ctx := context.Background()
 	h := newBackupHarness()
 
@@ -1099,14 +1098,14 @@ func TestBackupService_Import_MonitorGroups_DanglingParentSkipped(t *testing.T) 
 	if err != nil {
 		t.Fatalf("import: %v", err)
 	}
-	if summary.MonitorGroupsCreated != 0 {
-		t.Fatalf("monitor groups created = %d, want 0", summary.MonitorGroupsCreated)
+	if summary.MonitorGroupsCreated != 1 {
+		t.Fatalf("monitor groups created = %d, want 1", summary.MonitorGroupsCreated)
 	}
-	if summary.MonitorsCreated != 0 {
-		t.Fatalf("monitors created = %d, want 0 (group never imported)", summary.MonitorsCreated)
+	if summary.MonitorsCreated != 1 {
+		t.Fatalf("monitors created = %d, want 1", summary.MonitorsCreated)
 	}
-	if len(summary.Skipped) != 2 {
-		t.Fatalf("skipped = %+v, want 2 entries (group + monitor)", summary.Skipped)
+	if len(summary.Skipped) != 1 || summary.Skipped[0].Kind != "monitor_group_parent" {
+		t.Fatalf("skipped = %+v, want the lost parent link", summary.Skipped)
 	}
 }
 

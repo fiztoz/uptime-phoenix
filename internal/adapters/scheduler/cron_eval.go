@@ -60,13 +60,20 @@ func (CronEvaluator) IsWindowActive(cronExpr string, durationMinutes int, now ti
 }
 
 // StartsWithin reports whether the next scheduled start falls in (now,until].
-func (CronEvaluator) StartsWithin(expr string, now, until time.Time, loc *time.Location) bool {
+func (e CronEvaluator) StartsWithin(expr string, now, until time.Time, loc *time.Location) bool {
+	next, ok := e.NextStart(expr, now, loc)
+	return ok && !next.After(until)
+}
+
+// NextStart returns the first scheduled start after now in loc (nil means UTC),
+// or false when expr is not a schedule or never starts again.
+func (CronEvaluator) NextStart(expr string, now time.Time, loc *time.Location) (time.Time, bool) {
 	if loc == nil {
 		loc = time.UTC
 	}
 	sched, err := maintenanceCronParser.Parse(expr)
-	if err != nil || !until.After(now) {
-		return false
+	if err != nil {
+		return time.Time{}, false
 	}
 	now = now.In(loc)
 	next := sched.Next(now)
@@ -78,7 +85,7 @@ func (CronEvaluator) StartsWithin(expr string, now, until time.Time, loc *time.L
 			next = first.Add((now.Sub(first)/interval.Delay + 1) * interval.Delay)
 		}
 	}
-	return !next.IsZero() && !next.After(until)
+	return next, !next.IsZero()
 }
 
 // StartsEver reports whether expr is a schedule with a start after now. A zone

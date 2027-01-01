@@ -13,16 +13,28 @@ restrict its permissions, never commit it, and delete it according to the secret
 policy after the drill.
 
 It is not a full disaster-recovery backup. It is scoped to configuration owned by the
-authenticated administrator; it does not aggregate other users' configuration. It also
-does not contain users, API keys, passkey credentials, sessions, raw heartbeats, aggregate
-history, or every install-wide record. Use a MariaDB backup/storage snapshot or a copy of
-the SQLite database for full recovery.
+authenticated administrator; it does not aggregate other users' configuration. With more
+than one administrator, each of them exports their own file. Two kinds of items come along
+whoever created them, because the exported monitors need them: the folders that hold them,
+and the escalation policies assigned to them or to those folders. Notification channels and
+proxies of another administrator hold credentials and are never in the file. The export
+names them in `not_included`, together with status pages that show none of the exported
+monitors and the number of monitors that belong to other users; the import returns the same
+list.
+
+The file does not contain users, API keys, passkey credentials, sessions, raw heartbeats,
+aggregate history, email addresses of status page subscribers, the keys of config-as-code
+items, or every install-wide record. Use a MariaDB backup/storage snapshot or a copy of the
+SQLite database for full recovery.
 
 **Multi-region installs:** since backup document version 2 the export also carries
 remote probe identity metadata (never credentials) and each monitor's complete
 assignment set. Restored probe identities are created **disabled pending
 reenrollment** and an unrestorable assignment set is never silently rerouted to the
 local scheduler — see [backup/config acceptance](multi-region/M4_BACKUP_CONFIG.md).
+The alert channels and lost-connection settings of those probes are in the file too. They
+are restored on the probe with the same key, also while it is disabled. A probe that
+already has such settings keeps them, and a key that is not registered is reported.
 When restoring a hub database rather than the JSON backup, follow the restored-hub
 procedure in [lifecycle/recovery contracts](multi-region/M4_LIFECYCLE_RECOVERY.md),
 including re-running clear history for monitors cleared after the backup's timestamp
@@ -131,8 +143,13 @@ for field in (
     "status_pages",
     "incidents",
     "maintenance_windows",
+    "escalation_policies",
+    "probe_alert_channels",
+    "probe_connection_alerts",
 ):
     print(f"{field}: {len(document.get(field, []))}")
+for item in document.get("not_included", []):
+    print(f"NOT INCLUDED {item['kind']}: {item.get('name') or item.get('count')}: {item['reason']}")
 PY
 ```
 
@@ -161,6 +178,8 @@ import sys
 
 with open(sys.argv[1], encoding="utf-8") as source:
     summary = json.load(source)
+for item in summary.get("adjusted", []):
+    print(f"CHANGED {item.get('kind')}: {item.get('name') or item.get('id') or '-'}: {item.get('reason')}")
 skipped = summary.get("skipped", [])
 if skipped:
     for item in skipped:
@@ -175,8 +194,8 @@ PY
 
 Open the target UI and effect-check at least one item of every exported kind: monitor target
 and advanced fields, nested group placement, proxy credentials, monitor and folder
-notification attachments, tags, status-page monitor order and access, incidents, and
-maintenance assignments. A successful HTTP status alone does not prove the relationships
+notification attachments, escalation policies and their assignments, tags, status-page
+monitor order and access, incidents with their timelines, and maintenance assignments. A successful HTTP status alone does not prove the relationships
 were restored.
 
 Source IDs in the JSON are references, not stable destination IDs. Import creates fresh IDs
@@ -186,6 +205,12 @@ slugs may gain a suffix on collision. The status page's singular `custom_domain`
 deliberately cleared on import to avoid uniqueness collisions; separately exported CNAME
 aliases are recreated and may be reported as skipped. Compare content and relationships,
 never numeric IDs. Review every entry in `skipped` before calling the drill successful.
+
+One bad value does not stop a restore. Names that are too long, negative retry counts, an
+unknown time zone and a proxy host saved as a URL are changed to the closest value that
+works and listed in `adjusted`. An item without such a value, like a maintenance window that
+can never start, is left out and listed in `skipped`. A monitor whose folder or proxy is
+missing is still created, at the top level or without a proxy, and listed there as well.
 
 ## 2. Upgrade procedure
 
@@ -382,7 +407,8 @@ rehearsal showed exactly that.
 | Event bus | Set the same `REDIS_URL` on every API and worker. Without Redis, each process gets its own in-memory bus: heartbeats persist, but API WebSocket clients do not receive worker events. |
 | API scaling | API replicas are stateless with respect to monitor data. Put them behind one Service/Ingress and retain WebSocket upgrade/timeouts. The rolling-restart soak is **validated** — see §4.1: clients reconnect using the frontend's normal backoff and lose no heartbeats, because the worker never stops writing to the DB while an API pod restarts. |
 | Worker sharding | Give every worker a unique non-empty `WORKER_ID`. That selects the DB-leased scheduler. Set `SHARD_BATCH_SIZE`, `SHARD_LEASE_TTL`, and `SHARD_POLL_EVERY` consistently. Keep poll interval comfortably below lease TTL. |
-| Lease failure | Graceful shutdown releases the worker's leases. After a crash, another worker can claim them only after `SHARD_LEASE_TTL`; reduce TTL carefully because slow checks still need ownership stability. |
+| Share of a worker | A worker takes up to `SHARD_BATCH_SIZE` monitors. Monitors that stay free, because all workers are full or too few are running, are not left unchecked: a full worker takes more of them after three polls and logs a warning. It keeps them until it stops, so add workers or raise the value if you see this warning. |
+| Lease failure | Graceful shutdown waits up to 10 seconds for running checks and then releases the worker's leases, so the others take over at their next poll. After a crash, another worker can claim them only after `SHARD_LEASE_TTL`; reduce TTL carefully because slow checks still need ownership stability. |
 | Migration order | The API must migrate first. In the supplied split stack, `api-ready-gate` blocks workers; preserve that ordering in custom deployments. |
 
 The Helm chart enables worker IDs and lease settings with:
@@ -513,7 +539,7 @@ The following defaults are the `internal/bootstrap/config.go` struct-tag default
 | `OTEL_EXPORTER_OTLP_ENDPOINT` | empty | Enables optional OTLP HTTP export when set. |
 | `OTEL_SERVICE_NAME` | `phoenix` | OpenTelemetry service name. |
 | `WORKER_ID` | empty | Non-empty unique ID selects the sharded, DB-leased scheduler. Empty selects the local scheduler. |
-| `SHARD_BATCH_SIZE` | `200` | Maximum monitors claimed by one sharded worker. |
+| `SHARD_BATCH_SIZE` | `200` | Monitors of one sharded worker. It takes more only if no other worker has room. |
 | `SHARD_LEASE_TTL` | `300` | Lease lifetime in seconds. |
 | `SHARD_POLL_EVERY` | `30` | Claim/refresh interval in seconds. |
 | `HEARTBEAT_RETENTION_DAYS` | `180` | How long single checks are kept: raw heartbeats, the observations of every region and the statistics per minute. Statistics per hour and day, the health history and incidents stay. Set `0` to keep everything. |
@@ -529,9 +555,9 @@ The following defaults are the `internal/bootstrap/config.go` struct-tag default
 | `OIDC_JIT_ENABLED` | `true` | Create Uptime Phoenix users on first successful OIDC login. |
 | `OIDC_LINK_BY_EMAIL` | `false` | Link an unlinked existing user when the IdP asserts a **verified** email matching the username. |
 | `OIDC_ALLOWED_GROUPS` | empty | When non-empty, require membership in at least one listed IdP group. |
-| `OIDC_ADMIN_GROUPS` | empty | IdP groups that set `is_admin` on every login. |
-| `OIDC_CAP_*_GROUPS` | empty | IdP groups for capability flags (`NOTIFICATIONS`, `MAINTENANCE`, `CREATE_MONITORS`, `CREATE_TOP_LEVEL_MONITORS`, `CREATE_GROUPS`, `EDIT_GROUP_METADATA`, `VIEW_EXTENSIONS`, `VIEW_ALL_MONITORS`). `VIEW_ALL_MONITORS` is read-only visibility of every monitor/group; it does not grant write. |
-| `OIDC_GRANT_MAP` | empty | Scoped grants: `idp-group:group:<id>,idp-team:monitor:<id>` (optional `:shallow`). |
+| `OIDC_ADMIN_GROUPS` | empty | IdP groups that decide `is_admin` on every login: members get it, others lose it. Empty: SSO leaves `is_admin` as it is set in Uptime Phoenix. |
+| `OIDC_CAP_*_GROUPS` | empty | IdP groups for capability flags (`NOTIFICATIONS`, `MAINTENANCE`, `CREATE_MONITORS`, `CREATE_TOP_LEVEL_MONITORS`, `CREATE_GROUPS`, `EDIT_GROUP_METADATA`, `VIEW_EXTENSIONS`, `VIEW_ALL_MONITORS`). `VIEW_ALL_MONITORS` is read-only visibility of every monitor/group; it does not grant write. A flag without groups stays as it is set in Uptime Phoenix. |
+| `OIDC_GRANT_MAP` | empty | Scoped grants: `idp-group:group:<id>,idp-team:monitor:<id>` (optional `:shallow`). When several groups name the same folder or monitor, one membership is enough and the widest grant applies. |
 
 ### OIDC SSO (break-glass and IdP outage)
 
@@ -543,7 +569,8 @@ one admin account with a strong local password (and TOTP) for recovery:
 2. **Lost admin via group sync** — if `OIDC_ADMIN_GROUPS` is set, losing that IdP group removes
    `is_admin` on the next SSO login. Local login does **not** re-sync groups, so a local admin
    password remains the recovery path. Update IdP membership or use local login to promote
-   another admin via `/api/users`.
+   another admin via `/api/users`. Emptying an `OIDC_*_GROUPS` setting takes no right away:
+   accounts keep what they have until an admin changes it under **Settings → Users**.
 3. **JIT disabled** — set `OIDC_JIT_ENABLED=false` and pre-create users; optional
    `OIDC_LINK_BY_EMAIL=true` links by verified email once. Unknown subjects get
    `no_account` on the login page.
@@ -606,8 +633,13 @@ Rules worth remembering:
 2. Export uses `__REDACTED__` for secrets; re-applying that export preserves stored secrets.
 3. Prune only deletes resources that already have a `config_keys` row. Admin-UI resources
    without keys are never pruned.
-4. Full secret-bearing restore remains `/api/backup/*`. Config-as-code is the GitOps path.
-5. Rollback: re-apply a previous YAML from Git, or restore via backup/import.
+   A keyed item that was deleted in the web pages is planned as a create again.
+4. Validation applies the limits of the web forms: names of up to 255 characters, no
+   negative retries, a proxy host without a scheme, port or path, and maintenance windows
+   that can start (known time zone, a length, a schedule). One such error refuses the whole
+   document before anything is written.
+5. Full secret-bearing restore remains `/api/backup/*`. Config-as-code is the GitOps path.
+6. Rollback: re-apply a previous YAML from Git, or restore via backup/import.
 
 Tests: `internal/core/services/configascode_test.go`. Local agent contracts (gitignored):
 `docs/local/F5-S14-CONFIG-AS-CODE-CONTRACTS.md`.

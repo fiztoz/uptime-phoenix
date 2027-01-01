@@ -8,6 +8,7 @@ import (
 	"log/slog"
 	"math"
 	"net/url"
+	"slices"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -56,6 +57,12 @@ type statusPageSubscriptionAvailability interface {
 	SubscriptionsAvailable(ctx context.Context, statusPageID int64) bool
 }
 
+// statusPageTagReader lists the tags of several monitors at once. TagService
+// satisfies it. Optional.
+type statusPageTagReader interface {
+	TagsForMonitors(ctx context.Context, monitorIDs []int64) (map[int64][]MonitorTagDetail, error)
+}
+
 // StatusPageService handles status page CRUD, incident management, custom
 // domain aliases, and monitor assignments.
 type StatusPageService struct {
@@ -73,6 +80,7 @@ type StatusPageService struct {
 	subAvail        statusPageSubscriptionAvailability
 	overall         AggregateStatusReader
 	regionalHealth  *MonitorHealthService
+	tags            statusPageTagReader
 }
 
 const (
@@ -98,6 +106,16 @@ type PublicMonitorStatus struct {
 	Chart           *PublicMonitorChart `json:"chart"`
 	CertExpiryDate  *string             `json:"cert_expiry_date,omitempty"`
 	CertDaysLeft    *int                `json:"cert_days_left,omitempty"`
+	// Tags is set only when the page shows tags and the monitor has some.
+	Tags []PublicMonitorTag `json:"tags,omitempty"`
+}
+
+// PublicMonitorTag is one tag of a monitor on a public status page: what a
+// visitor sees, without the tag's id.
+type PublicMonitorTag struct {
+	Name  string `json:"name"`
+	Value string `json:"value"`
+	Color string `json:"color"`
 }
 
 // PublicUptimeDay is one day of the public status page's uptime bar. The bar is
@@ -244,6 +262,10 @@ func (s *StatusPageService) SetAggregateStatus(r AggregateStatusReader) { s.over
 // Membership in a published status page is checked before this service reads it.
 func (s *StatusPageService) SetRegionalHealth(r *MonitorHealthService) { s.regionalHealth = r }
 
+// SetTagReader supplies the monitor tags for pages that show them. Optional:
+// without it such a page is served without tags.
+func (s *StatusPageService) SetTagReader(r statusPageTagReader) { s.tags = r }
+
 // Create creates a new public status page.
 func (s *StatusPageService) Create(ctx context.Context, sp *domain.StatusPage) error {
 	if sp.Slug == "" {
@@ -257,9 +279,7 @@ func (s *StatusPageService) Create(ctx context.Context, sp *domain.StatusPage) e
 	if err := validateStatusPageBranding(sp); err != nil {
 		return err
 	}
-	// F3.5: default show_powered_by true when the caller left it unset via zero value.
-	// Handlers that intentionally hide branding pass ShowPoweredBy=false after binding *bool.
-	// Create always receives an explicit value from the handler once F3.5 is wired.
+	// ShowPoweredBy is stored as given: the caller applies the default (true).
 	return s.repo.Create(ctx, sp)
 }
 
@@ -339,6 +359,9 @@ func (s *StatusPageService) getPublicStatus(
 		if ms := s.monitorPublicStatus(ctx, spm.MonitorID); ms != nil {
 			resp.Monitors = append(resp.Monitors, ms)
 		}
+	}
+	if sp.ShowTags {
+		s.attachPublicTags(ctx, resp.Monitors)
 	}
 
 	// Get incidents and their timeline updates.
@@ -439,6 +462,28 @@ func (s *StatusPageService) monitorPublicStatus(ctx context.Context, monitorID i
 	s.attachPublicCert(ctx, mon.ID, ms)
 
 	return ms
+}
+
+// attachPublicTags fills the tags of the monitors on a page that shows them. A
+// failed lookup costs the page its tags, never its statuses.
+func (s *StatusPageService) attachPublicTags(ctx context.Context, monitors []*PublicMonitorStatus) {
+	if s.tags == nil || len(monitors) == 0 {
+		return
+	}
+	ids := make([]int64, len(monitors))
+	for i, ms := range monitors {
+		ids[i] = ms.ID
+	}
+	byMonitor, err := s.tags.TagsForMonitors(ctx, ids)
+	if err != nil {
+		slog.Warn("status page service: list tags failed", "error", err)
+		return
+	}
+	for _, ms := range monitors {
+		for _, d := range byMonitor[ms.ID] {
+			ms.Tags = append(ms.Tags, PublicMonitorTag{Name: d.Name, Value: d.Value, Color: d.Color})
+		}
+	}
 }
 
 // attachPublicCert fills cert_expiry_date / cert_days_left only when TLS
@@ -1044,10 +1089,10 @@ func (s *StatusPageService) ResolveIncident(ctx context.Context, id int64) error
 }
 
 // AutoResolveOnRecovery resolves active incidents on status pages that include
-// monitorID and have AutoResolveIncidents enabled. Called from the notification
-// dispatcher on local recovery and after committed regional evidence establishes
-// fresh overall UP. Returns nil even when no pages match — a missing assignment
-// is not an error.
+// monitorID and have AutoResolveIncidents enabled, unless another monitor of the
+// page is still down. Called from the notification dispatcher on local recovery
+// and after committed regional evidence establishes fresh overall UP. Returns nil
+// even when no pages match — a missing assignment is not an error.
 func (s *StatusPageService) AutoResolveOnRecovery(ctx context.Context, monitorID int64) error {
 	if status, ok := s.aggregateStatus(ctx, monitorID); ok && status != domain.StatusUp {
 		// A regional recovery is not a policy recovery. UNKNOWN and PENDING
@@ -1084,10 +1129,20 @@ func (s *StatusPageService) AutoResolveOnRecovery(ctx context.Context, monitorID
 				"status_page_id", sp.ID, "error", err)
 			continue
 		}
+		incidents = slices.DeleteFunc(incidents, func(inc *domain.Incident) bool { return !inc.Active })
+		if len(incidents) == 0 {
+			continue
+		}
+		down, err := s.otherMonitorDown(ctx, links, monitorID)
+		if err != nil {
+			slog.Error("status page service: auto-resolve: read monitor status",
+				"status_page_id", sp.ID, "error", err)
+			continue
+		}
+		if down {
+			continue
+		}
 		for _, inc := range incidents {
-			if !inc.Active {
-				continue
-			}
 			inc.Active = false
 			if err := s.incidentRepo.Update(ctx, inc); err != nil {
 				slog.Error("status page service: auto-resolve: update incident",
@@ -1115,6 +1170,55 @@ func (s *StatusPageService) AutoResolveOnRecovery(ctx context.Context, monitorID
 		}
 	}
 	return nil
+}
+
+// otherMonitorDown reports whether a monitor of a status page other than recovered is down.
+// An incident does not say which monitor it is about, so the recovery of the last one
+// resolves it. A paused monitor does not count, because it cannot recover.
+func (s *StatusPageService) otherMonitorDown(ctx context.Context, links []*domain.StatusPageMonitor, recovered int64) (bool, error) {
+	others := make([]int64, 0, len(links))
+	for _, link := range links {
+		if link.MonitorID != recovered {
+			others = append(others, link.MonitorID)
+		}
+	}
+	if len(others) == 0 {
+		return false, nil
+	}
+	var overall map[int64]domain.Status
+	if s.overall != nil {
+		var err error
+		if overall, err = s.overall.StatusForMonitors(ctx, others, time.Now().UTC()); err != nil {
+			return false, err
+		}
+	}
+	for _, id := range others {
+		status, ok := overall[id]
+		if !ok {
+			latest, err := s.hbRepo.GetLatest(ctx, id)
+			if errors.Is(err, ports.ErrNotFound) {
+				continue // never checked
+			}
+			if err != nil {
+				return false, err
+			}
+			status = latest.Status
+		}
+		if status != domain.StatusDown {
+			continue
+		}
+		monitor, err := s.monitorRepo.GetByID(ctx, id)
+		if errors.Is(err, ports.ErrNotFound) {
+			continue
+		}
+		if err != nil {
+			return false, err
+		}
+		if monitor.Active {
+			return true, nil
+		}
+	}
+	return false, nil
 }
 
 // ---------------------------------------------------------------------------

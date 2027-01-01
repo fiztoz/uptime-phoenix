@@ -1,5 +1,5 @@
 <script lang="ts">
-	import { onDestroy } from 'svelte';
+	import { onDestroy, onMount } from 'svelte';
 	import { page } from '$app/state';
 	import { goto } from '$app/navigation';
 	import BrandMark from '#lib/components/BrandMark.svelte';
@@ -13,6 +13,13 @@
 		statusPagesApi,
 		type PublicStatusResponse,
 	} from '#lib/api/statuspages.js';
+	import {
+		accessRefused,
+		addCustomCss,
+		publicPageProblem,
+		refreshDue,
+		type PublicPageProblem,
+	} from '#lib/public-status-page.js';
 	import { computeOverall } from '#lib/status-page-health.js';
 	import { customStatusPageIcon } from '#lib/status-page-icon.js';
 	import { publicTheme } from '#lib/stores/publicTheme.svelte.js';
@@ -23,6 +30,12 @@
 	let data = $state<PublicStatusResponse | null>(null);
 	let customIcon = $derived(customStatusPageIcon(data?.status_page?.icon));
 	let loading = $state(true);
+	let problem = $state<PublicPageProblem>('unavailable');
+	/** When the data on screen arrived, and whether a later refresh failed. */
+	let updatedAt = $state<Date | null>(null);
+	let stale = $state(false);
+	let refreshing = false;
+	let lastRequest = Date.now();
 	let accessCode = $state('');
 	let accessError = $state('');
 	let showAccessForm = $state(false);
@@ -92,6 +105,27 @@
 		publicTheme.teardown();
 	});
 
+	const customCss = $derived(data?.status_page?.custom_css);
+	$effect(() => addCustomCss(customCss));
+
+	onMount(() => {
+		const check = () => {
+			const due = refreshDue({
+				hidden: document.hidden,
+				locked: showAccessForm,
+				unlocked: unlockedAccessCode !== '',
+				elapsed: Date.now() - lastRequest,
+			});
+			if (due) void refreshStatus();
+		};
+		const timer = setInterval(check, 5_000);
+		document.addEventListener('visibilitychange', check);
+		return () => {
+			clearInterval(timer);
+			document.removeEventListener('visibilitychange', check);
+		};
+	});
+
 	function toggleTheme() {
 		if (userTheme === 'dark') {
 			userTheme = 'light';
@@ -152,25 +186,63 @@
 		}
 	}
 
+	/** Puts an answer on screen. A protected page answers without its services until it is unlocked. */
+	function show(response: PublicStatusResponse, withCode: string) {
+		const isProtected = Boolean(response.status_page.has_access);
+		data = response;
+		showAccessForm = isProtected && !withCode;
+		unlockedAccessCode = isProtected ? withCode : '';
+		feedToken = response.feed_token ?? '';
+		updatedAt = new Date();
+		stale = false;
+	}
+
 	async function fetchStatus() {
 		const currentSlug = slug;
 		if (!currentSlug) return;
 
 		loading = true;
 		accessError = '';
+		unlockedAccessCode = '';
+		lastRequest = Date.now();
 		try {
 			const response = await statusPagesApi.getPublic(currentSlug);
-			data = response;
-			showAccessForm = Boolean(response.status_page.has_access);
-			if (!response.status_page.has_access) {
-				unlockedAccessCode = '';
-				feedToken = '';
-			}
-		} catch {
+			if (currentSlug === slug) show(response, '');
+		} catch (error: unknown) {
+			if (currentSlug !== slug) return;
 			data = null;
 			showAccessForm = false;
+			problem = publicPageProblem(error);
 		} finally {
-			loading = false;
+			if (currentSlug === slug) loading = false;
+		}
+	}
+
+	/** Loads the page again behind the one on screen, which stays when that fails. */
+	async function refreshStatus() {
+		const currentSlug = slug;
+		if (!currentSlug || refreshing || loading) return;
+		const code = unlockedAccessCode;
+		refreshing = true;
+		lastRequest = Date.now();
+		try {
+			const response = code
+				? await statusPagesApi.verifyAccess(currentSlug, code)
+				: await statusPagesApi.getPublic(currentSlug);
+			if (currentSlug === slug) show(response, code);
+		} catch (error: unknown) {
+			if (currentSlug !== slug) return;
+			if (code && accessRefused(error)) {
+				// The code was changed: ask for the new one.
+				await fetchStatus();
+			} else if (publicPageProblem(error) === 'not-found') {
+				data = null;
+				problem = 'not-found';
+			} else {
+				stale = true;
+			}
+		} finally {
+			refreshing = false;
 		}
 	}
 
@@ -186,10 +258,8 @@
 		accessError = '';
 		try {
 			const response = await statusPagesApi.verifyAccess(currentSlug, accessCode);
-			data = response;
-			showAccessForm = false;
-			unlockedAccessCode = accessCode;
-			feedToken = response.feed_token ?? '';
+			lastRequest = Date.now();
+			show(response, accessCode);
 			accessCode = '';
 		} catch (error: unknown) {
 			accessError = messageOf(error).includes('access denied')
@@ -276,16 +346,20 @@
 	{#if customIcon}
 		<meta property="og:image" content={customIcon} />
 	{/if}
-	{#if data?.status_page?.custom_css}
-		<!-- prettier-ignore -->
-		<style>
-{data.status_page.custom_css}
-		</style>
-	{/if}
 </svelte:head>
 
+{#snippet retryAction()}
+	<button
+		type="button"
+		onclick={() => void fetchStatus()}
+		class="rounded-lg border border-border px-4 py-2 text-sm font-medium transition-colors hover:bg-accent focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+	>
+		Try again
+	</button>
+{/snippet}
+
 <div
-  class="min-h-dvh bg-background text-foreground dark:bg-background dark:text-foreground"
+  class="status-page min-h-dvh bg-background text-foreground dark:bg-background dark:text-foreground"
   data-theme={data?.status_page?.theme || "auto"}
 >
   <div
@@ -371,10 +445,17 @@
           {/each}
         </div>
       </div>
-    {:else if !data}
+    {:else if !data && problem === 'not-found'}
       <EmptyState
         icon={AlertTriangle}
         title="Status page not found or unpublished."
+      />
+    {:else if !data}
+      <EmptyState
+        icon={AlertTriangle}
+        title="The status page could not be loaded."
+        description="The server did not answer. This says nothing about the services on the page."
+        action={retryAction}
       />
     {:else if showAccessForm}
       <form
@@ -411,6 +492,15 @@
         </button>
       </form>
     {:else}
+      {#if stale && updatedAt}
+        <p
+          class="mb-4 text-center text-xs text-warning"
+          role="status"
+          data-testid="status-page-stale"
+        >
+          New data could not be loaded. Last update: {updatedAt.toLocaleTimeString()}
+        </p>
+      {/if}
       <StatusPageHealth
         level={overall}
         {downCount}

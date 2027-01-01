@@ -33,8 +33,9 @@ func NewProxyService(repo ports.ProxyRepository) *ProxyService {
 	return &ProxyService{repo: repo}
 }
 
-// validate checks protocol/host/port invariants shared by Create and Update.
-func (s *ProxyService) validate(p *domain.Proxy) error {
+// validateProxySettings checks the protocol/host/port invariants shared by every
+// path that writes a proxy.
+func validateProxySettings(p *domain.Proxy) error {
 	if !validProxyProtocols[p.Protocol] {
 		return fmt.Errorf("proxy service: %w: protocol must be one of http, https, socks5 (socks4 is not supported)", domain.ErrValidation)
 	}
@@ -54,7 +55,7 @@ func (s *ProxyService) validate(p *domain.Proxy) error {
 // default proxy owned by the same user is cleared first so at most one
 // default proxy exists per user.
 func (s *ProxyService) Create(ctx context.Context, p *domain.Proxy) error {
-	if err := s.validate(p); err != nil {
+	if err := validateProxySettings(p); err != nil {
 		return err
 	}
 	if p.IsDefault {
@@ -83,7 +84,7 @@ func (s *ProxyService) List(ctx context.Context, userID int64) ([]*domain.Proxy,
 // Update validates and updates an existing proxy, enforcing the same
 // single-default invariant as Create.
 func (s *ProxyService) Update(ctx context.Context, p *domain.Proxy) error {
-	if err := s.validate(p); err != nil {
+	if err := validateProxySettings(p); err != nil {
 		return err
 	}
 	if p.IsDefault {

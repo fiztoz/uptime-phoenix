@@ -8,12 +8,13 @@
 #     └── dry_images (in parallel; multi-arch buildx, no push)
 #              ↓  (Helm-only tags skip binaries and use the published app pins)
 #   dry_run  (aggregate: assemble INVENTORY, upload combined release-<version>)
-#              ↓  (Environment "release" approval on any publish job)
+#              ↓  (Environment "release" approval, one for all image jobs)
 #     ├── publish_aio    (promote gated all-in-one OCI + cosign)   ┐
 #     ├── publish_split  (promote gated api/worker/web + cosign)   ├─ parallel
-#     ├── publish_probe  (promote gated probe OCI + cosign)        ┤
-#     └── publish_chart  (helm OCI push)                          ┘
-#              ↓  (all selected publish jobs must succeed)
+#     └── publish_probe  (promote gated probe OCI + cosign)        ┘
+#              ↓  (all selected images published; second approval)
+#   publish_chart  (helm OCI push)
+#              ↓  (all selected publish jobs must succeed; third approval)
 #   create_release  (attach binaries/chart/INVENTORY to GitHub Release)
 #
 # Triggers:
@@ -40,7 +41,8 @@
 #   - External tools (syft) are installed from a versioned release with SHA-256
 #     verification — never curl|sh from main.
 #   - Publish is gated by the GitHub Environment named `release` — protect it
-#     with required reviewers. One approval releases every waiting publish job.
+#     with required reviewers. One approval releases every job that waits at that
+#     moment, so a full release asks three times: images, chart, GitHub Release.
 #   - Every publish path additionally requires successful CI for the EXACT
 #     release commit (ci_gate, issue #56): the tag is resolved to its immutable
 #     SHA and every required CI job must have completed successfully for that
@@ -603,8 +605,8 @@ jobs:
 
   # ── publish phase (parallel) ────────────────────────────────────────────────
   # Each publish job independently rebinds to the tag commit and pushes one
-  # artifact group. The Environment "release" gate applies to every publish job;
-  # one approval releases all of them. create_release fans back in at the end.
+  # artifact group. The Environment "release" gate applies to every publish job and
+  # asks when it starts: once for the images, for the chart and for create_release.
   publish_aio:
     name: publish / all-in-one
     needs: [dry_run, ci_gate]

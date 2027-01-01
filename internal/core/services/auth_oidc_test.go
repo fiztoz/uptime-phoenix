@@ -638,6 +638,107 @@ func TestOIDCComplete_SyncsScopedGrantsOnlyFromMap(t *testing.T) {
 	}
 }
 
+func TestOIDCComplete_LeavesRightsWithoutAGroup(t *testing.T) {
+	x := []string{"another group"}
+	for _, tc := range []struct {
+		name          string
+		policy        services.OIDCPolicy
+		groups        []string
+		admin, others bool // expected after the sign-in
+	}{
+		{"no groups set up", services.OIDCPolicy{}, []string{"staff"}, true, true},
+		{"blank settings", services.OIDCPolicy{AdminGroups: []string{" ", ""}, CapNotificationsGroups: []string{""}}, []string{"", "staff"}, true, true},
+		{"only the administrator group", services.OIDCPolicy{AdminGroups: []string{"admins"}}, []string{"staff"}, false, true},
+		{"only the other groups", services.OIDCPolicy{
+			CapNotificationsGroups: x, CapMaintenanceGroups: x, CapCreateMonitorsGroups: x,
+			CapCreateTopLevelMonitorsGroups: x, CapCreateGroupsGroups: x, CapEditGroupMetadataGroups: x,
+			CapViewExtensionsGroups: x, CapViewAllMonitorsGroups: x,
+		}, []string{"staff"}, true, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			oidc := &fakeOIDC{enabled: true}
+			tc.policy.JITEnabled = true
+			svc, users, _, _ := newOIDCAuthService(t, oidc, tc.policy)
+			ctx := context.Background()
+			signIn := func() *domain.User {
+				t.Helper()
+				_, state, _ := svc.BeginOIDCLogin(ctx)
+				oidc.claims = &ports.OIDCClaims{Issuer: oidc.Issuer(), Subject: "owner", Groups: tc.groups}
+				_, user, err := svc.CompleteOIDCLogin(ctx, "c", state)
+				if err != nil {
+					t.Fatal(err)
+				}
+				return user
+			}
+			user := signIn()
+			if user.IsAdmin {
+				t.Fatal("a new account starts as administrator")
+			}
+			// An administrator sets every right in Phoenix.
+			user.IsAdmin = true
+			capabilities := func(u *domain.User) []*bool {
+				return []*bool{&u.CanManageNotifications, &u.CanManageMaintenance, &u.CanCreateMonitors, &u.CanCreateTopLevelMonitors,
+					&u.CanCreateGroups, &u.CanEditGroupMetadata, &u.CanViewExtensions, &u.CanViewAllMonitors}
+			}
+			for _, held := range capabilities(user) {
+				*held = true
+			}
+			if err := users.Update(ctx, user); err != nil {
+				t.Fatal(err)
+			}
+			signIn()
+			got, err := users.GetByID(ctx, user.ID)
+			if err != nil || got.IsAdmin != tc.admin {
+				t.Fatalf("administrator = %t, want %t (%v)", got.IsAdmin, tc.admin, err)
+			}
+			for i, held := range capabilities(got) {
+				if *held != tc.others {
+					t.Errorf("capability %d = %t, want %t", i, *held, tc.others)
+				}
+			}
+		})
+	}
+}
+
+func TestOIDCComplete_GroupsOfOneFolderAddUp(t *testing.T) {
+	grantMap, err := services.ParseOIDCGrantMap("ops:group:5,guests:group:5:shallow,ops:monitor:12,guests:monitor:12")
+	if err != nil {
+		t.Fatal(err)
+	}
+	oidc := &fakeOIDC{enabled: true}
+	svc, _, _, perms := newOIDCAuthService(t, oidc, services.OIDCPolicy{JITEnabled: true, GrantMap: grantMap})
+	ctx := context.Background()
+	for _, tc := range []struct {
+		groups     []string
+		held, deep bool
+	}{
+		{[]string{"ops"}, true, true},
+		{[]string{"guests"}, true, false},
+		{[]string{"guests", "ops"}, true, true},
+		{nil, false, false},
+	} {
+		_, state, _ := svc.BeginOIDCLogin(ctx)
+		oidc.claims = &ports.OIDCClaims{Issuer: oidc.Issuer(), Subject: "member", Groups: tc.groups}
+		_, user, err := svc.CompleteOIDCLogin(ctx, "c", state)
+		if err != nil {
+			t.Fatal(err)
+		}
+		grants, err := perms.ListByUser(ctx, user.ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var folder, monitor, deep bool
+		for _, g := range grants {
+			folder = folder || g.GroupID != nil && *g.GroupID == 5
+			monitor = monitor || g.MonitorID != nil && *g.MonitorID == 12
+			deep = deep || g.GroupID != nil && g.IncludeDescendants
+		}
+		if folder != tc.held || monitor != tc.held || deep != tc.deep {
+			t.Errorf("groups %v: folder=%t monitor=%t deep=%t, want %t, %t, %t", tc.groups, folder, monitor, deep, tc.held, tc.held, tc.deep)
+		}
+	}
+}
+
 func TestOIDCEnabled_LocalLoginStillWorks(t *testing.T) {
 	oidc := &fakeOIDC{enabled: true}
 	svc, _, _, _ := newOIDCAuthService(t, oidc, services.OIDCPolicy{JITEnabled: true})

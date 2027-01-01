@@ -21,6 +21,8 @@ present at the repo root.
    dispatch-publish only proceeds when the git tag `v<version>` **already exists**
    and is checked out (see rule 3). Publish always requires approval on the GitHub
    Environment named `release` (configure required reviewers in repo settings).
+   A full release asks **three times**: for the images, for the chart and for the
+   GitHub Release (see [Publish phase](#publish-phase-owner-gated-three-approvals)).
    Dispatch-publish lets you build only the artifacts you tick (all five
    selectors default on) so a patch release can choose its required artifacts.
 3. **Publish is bound to the tag commit.** On any publish path (tag-push or
@@ -113,22 +115,26 @@ second copy of the same script; local runs remain fully supported offline.
 
 Workflow file: [`.github/workflows/release.yml`](../.github/workflows/release.yml).
 
-### Job topology (both phases run in parallel)
+### Job topology
 
 ```
 prepare
-  ├── ci-gate             (publish only: green CI at the exact tag commit)
-  ├── dry-run / binaries   (cross-compile + checksums + SBOM)   ┐
-  ├── dry-run / chart      (helm lint / package / template)     ├─ parallel
-  └── dry-run / images     (multi-arch buildx, no push)         ┘
+  ├── ci_gate              (publish only: green CI at the exact tag commit)
+  ├── dry-run / binaries   (cross-compile + checksums + SBOM)
+  │      ↓  (gives the chart this run's installer pins)
+  │   dry-run / chart      (helm lint / package / template)
+  └── dry-run / images     (multi-arch buildx, no push)
          ↓  (all legs must succeed)
 dry-run                    (aggregate INVENTORY, upload combined artifact)
-         ↓  (Environment "release" approval — one approval releases all)
+         ↓  approval 1 of 3 (Environment "release", one for all image jobs)
   ├── publish / all-in-one (promote gated OCI + cosign)         ┐
   ├── publish / split-*    (promote gated OCI + cosign)         ├─ parallel
-  ├── publish / probe      (promote gated OCI + cosign)         ┤
-  └── publish / chart      (helm OCI push)                      ┘
+  └── publish / probe      (promote gated OCI + cosign)         ┘
+         ↓  (all selected images must be published)
+         ↓  approval 2 of 3
+publish / chart            (helm OCI push)
          ↓  (all selected publish jobs must succeed)
+         ↓  approval 3 of 3
 create-release             (attach binaries/chart/INVENTORY to the tag)
 ```
 
@@ -149,9 +155,10 @@ commit via the `./.github/actions/bind-release-ref` composite action (the
 | `workflow_dispatch` (`publish=true`) | **Selective publish** of the ticked artifacts (all five — `build_chart`/`build_split`/`build_all_in_one`/`build_probe`/`build_binaries` — default on; untick any you want to skip). Requires the `v<version>` tag to already exist + Environment approval. Bound to the tag commit. **Use workflow from** must be the tag itself (`vX.Y.Z`), not `main` — see below. |
 | `push` of tags matching `v*` | Dry-run bound to that tag commit, then **publish all artifacts** (after Environment approval). |
 
-### Dry-run phase (parallel legs + aggregate)
+### Dry-run phase (legs + aggregate)
 
-Three parallel legs run after `prepare`, each read-only (`contents: read`):
+Three legs run after `prepare`, each read-only (`contents: read`). The chart leg
+waits for the binaries, the images leg runs beside them:
 
 - **binaries** — Setup Go + pinned Bun, install Syft (versioned + SHA-256; SBOM
   optional), build `web/dist` for `//go:embed`, then `STAGES=binaries,checksums,sbom`.
@@ -197,7 +204,7 @@ binary. The tag must already exist (create + push it by hand first).
 `publish`, and untick any artifacts you want to skip (defaults: all five —
 `build_chart` + `build_split` + `build_all_in_one` + `build_probe` +
 `build_binaries` — on).
-Approve the `release` Environment when prompted.
+Approve the `release` Environment each time the run asks.
 
 **CLI:**
 
@@ -215,27 +222,34 @@ gh workflow run release.yml -f version=0.3.7 -f publish=true \
   -f build_split=false -f build_all_in_one=false -f build_probe=false -f build_binaries=false
 ```
 
-### Publish phase (owner-gated, parallel jobs)
+### Publish phase (owner-gated, three approvals)
 
-The publish phase fans out into independent jobs (`publish / all-in-one`,
-`publish / split-*` as an `api`/`worker`/`web` matrix, `publish / probe`,
-`publish / chart`), each
-gated by its artifact flag so an unticked artifact skips its whole job. They run
-only when:
+The publish phase has three steps, one after the other:
+
+1. The image jobs, in parallel: `publish / all-in-one`, `publish / split-*` (an
+   `api`/`worker`/`web` matrix) and `publish / probe`.
+2. `publish / chart`, when all selected images are published.
+3. `create-release`, when all selected publish jobs succeeded.
+
+Each job is gated by its artifact flag, so an unticked artifact skips its whole
+job. They run only when:
 
 1. The resolved `publish` flag is `1` — a `v*` **tag push**, or a
    `workflow_dispatch` run with `publish=true`, **and**
 2. The aggregate `dry-run` job succeeded, **and**
 3. The GitHub Environment **`release`** is approved (configure **required
    reviewers** on that environment in Settings → Environments). Every publish job
-   references the `release` environment, so a **single approval releases all of
-   them** at once, **and**
+   and `create-release` reference the `release` environment, and GitHub asks when a
+   job is about to start. One approval covers all jobs that wait at that moment, so
+   a full release needs **three approvals**, one per step above. Until the last one
+   is given the run waits, and there is no GitHub Release. A step without a selected
+   artifact does not ask: a chart-only release needs two approvals, **and**
 4. Each publish job independently rebinds its checkout to `refs/tags/v<version>`
    with `HEAD == $(git rev-list -n1 v<version>)` via the
    `./.github/actions/bind-release-ref` composite (fails closed if the tag is
    missing or does not match — this is what makes a dispatch-publish safe).
 
-What each parallel job does:
+What each job does:
 
 1. `publish / all-in-one` — GHCR login, validate and upload the gated
    `uptime-phoenix.oci.tar` as `ghcr.io/<owner>/uptime-phoenix:<version>` (plus
@@ -255,9 +269,10 @@ What each parallel job does:
 4. `publish / chart` — `helm push` the chart package to
    `oci://ghcr.io/<owner>/charts`, preferring the dry-run stamped `.tgz` from the
    combined artifact (re-packages if absent). A failed OCI push fails this job
-   and blocks the release fan-in. Runs only when `build_chart` is ticked.
+   and blocks the release fan-in. Waits for its own approval. Runs only when
+   `build_chart` is ticked.
 5. `create-release` (fan-in) — runs after every **selected** publish job
-   succeeds (skipped jobs are tolerated), rebinds to the tag, downloads the
+   succeeds (skipped jobs are tolerated) and after its own approval, rebinds to the tag, downloads the
    combined `release-<version>` artifact, prunes unselected artifact directories,
    and creates/updates the GitHub Release for tag `v<version>`, attaching the
    chart `.tgz` (when `build_chart`), binaries + `SHA256SUMS` (when
@@ -293,7 +308,7 @@ change tags or require extra runtime config.
 # Owner creates and pushes the tag by hand (workflow never creates tags)
 git tag v0.1.0
 git push origin v0.1.0
-# Tag push triggers dry-run + publish (after Environment approval).
+# Tag push triggers dry-run + publish (after three Environment approvals).
 ```
 
 To re-publish the same version after a failed run, re-run the failed jobs from the
@@ -431,7 +446,8 @@ Do **not** promote dry-run artifacts to a public release until every item is cle
      download the artifact.
 3. Clear remaining promotion blockers above.
 4. Owner creates and pushes `git tag v0.1.0 && git push origin v0.1.0`.
-5. Approve the `release` Environment deployment when GitHub prompts.
+5. Approve the `release` Environment deployment when GitHub prompts: first for the
+   images, then for the chart, then for the GitHub Release.
 6. Verify GHCR tags, Helm OCI package, and the GitHub Release assets.
 
 No agent should create or push a tag, publish an image, or publish a Helm chart

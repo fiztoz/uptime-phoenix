@@ -530,9 +530,10 @@ func (h *Hub) broadcastMonitorUpdate(ev ports.Event) {
 		monitorID = m.ID
 		view = m
 	case map[string]any:
-		// Redis deserialization produces a generic map.
-		monitorID = extractInt64(m, "id")
+		// Redis deserialization produces a generic map, with "ID" for a domain
+		// monitor. The view resolves both spellings.
 		view = monitorMapToView(m, "pending")
+		monitorID = view.ID
 	default:
 		h.broadcast(ev)
 		return

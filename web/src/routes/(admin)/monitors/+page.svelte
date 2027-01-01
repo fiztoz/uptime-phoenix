@@ -256,20 +256,14 @@
 	/**
 	 * Live-recomputed group statuses. The server's initial `status` on each
 	 * MonitorGroupView is only trustworthy for first paint — after that we
-	 * roll up from the same WS heartbeat stream the monitor rows use, so a
-	 * group's badge updates the instant a child's heartbeat lands.
+	 * roll up from the live monitor rows, so a group's badge updates with them.
 	 */
 	let groupStatusMap = $derived.by(() => {
-		void realtime.heartbeatSeq;
-		const hbMap = realtime.heartbeats;
 		const all = realtime.monitors as MonitorWithGroup[];
 		const withStatus = all.map((m) => ({
 			id: m.id,
 			group_id: m.group_id ?? null,
-			status: monitorToRollupStatus(
-				m.status,
-				hbMap.get(m.id)?.overall_status ?? hbMap.get(m.id)?.status,
-			),
+			status: monitorToRollupStatus(m.status),
 		}));
 		return resolveGroupStatuses(groups, withStatus);
 	});

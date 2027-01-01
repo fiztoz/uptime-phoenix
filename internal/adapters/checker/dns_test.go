@@ -2,12 +2,15 @@ package checker
 
 import (
 	"context"
+	"fmt"
 	"net"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/miekg/dns"
+
+	"github.com/fiztoz/uptime-phoenix/internal/core/domain"
 )
 
 func startCheckerDNSServer(t *testing.T) string {
@@ -431,5 +434,72 @@ func TestDNSChecker_Check_ExpectedValue_CNAMETarget_Pass(t *testing.T) {
 	}
 	if result.Status.String() != "UP" {
 		t.Fatalf("Check() = %+v, want UP (expected_value matched the CNAME target)", result)
+	}
+}
+
+// A server sends at most 512 bytes over UDP and marks a longer answer as truncated. The
+// client then has to ask again over TCP.
+func TestDNSChecker_Check_LongAnswer(t *testing.T) {
+	const records = 20
+	value := func(n int) string { return fmt.Sprintf("record-%02d-%s", n, strings.Repeat("x", 60)) }
+	for _, tc := range []struct {
+		name     string
+		overUDP  int // records that fit
+		tcp      bool
+		expected string
+		want     domain.Status
+		count    string
+	}{
+		{name: "nothing fits", tcp: true, want: domain.StatusUp, count: "20"},
+		{name: "a part fits", overUDP: 2, tcp: true, want: domain.StatusUp, count: "20"},
+		{name: "the expected value does not fit", overUDP: 2, tcp: true, expected: "record-19", want: domain.StatusUp, count: "20"},
+		{name: "a part fits and TCP is refused", overUDP: 2, want: domain.StatusUp, count: "2"},
+		{name: "nothing fits and TCP is refused", want: domain.StatusDown},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			answer := func(fits int) dns.HandlerFunc {
+				return func(w dns.ResponseWriter, req *dns.Msg) {
+					response := new(dns.Msg)
+					response.SetReply(req)
+					response.Truncated = fits < records
+					for n := range fits {
+						response.Answer = append(response.Answer, &dns.TXT{Hdr: dns.RR_Header{Name: req.Question[0].Name, Rrtype: dns.TypeTXT, Class: dns.ClassINET, Ttl: 60}, Txt: []string{value(n)}})
+					}
+					_ = w.WriteMsg(response)
+				}
+			}
+			packets, err := net.ListenPacket("udp", "127.0.0.1:0")
+			if err != nil {
+				t.Fatal(err)
+			}
+			listener, err := net.Listen("tcp", "127.0.0.1:0")
+			if err != nil {
+				t.Fatal(err)
+			}
+			servers := []*dns.Server{{PacketConn: packets, Handler: answer(tc.overUDP)}}
+			if tc.tcp {
+				servers = append(servers, &dns.Server{Listener: listener, Handler: answer(records)})
+			} else {
+				_ = listener.Close()
+			}
+			for _, server := range servers {
+				go func() { _ = server.ActivateAndServe() }()
+				t.Cleanup(func() { _ = server.Shutdown() })
+			}
+			c := DNSChecker{exchangeFunc: func(ctx context.Context, client *dns.Client, msg *dns.Msg, _ string) (*dns.Msg, time.Duration, error) {
+				address := packets.LocalAddr().String()
+				if client.Net == "tcp" {
+					address = listener.Addr().String()
+				}
+				return client.ExchangeContext(ctx, msg, address)
+			}}
+			result, err := c.Check(context.Background(), map[string]any{"hostname": "example.test", "resolve_type": "TXT", "resolve_server": "127.0.0.1", "expected_value": tc.expected, "timeout": 2.0})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if result.Status != tc.want || result.Metadata["answer_count"] != tc.count {
+				t.Fatalf("Check() = %+v, want %s with %q records", result, tc.want, tc.count)
+			}
+		})
 	}
 }
