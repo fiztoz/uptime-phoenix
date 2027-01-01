@@ -7,6 +7,10 @@ const { realtime } = await import("./stores/ws.svelte");
 /** The one socket the store has open. */
 let socket: FakeSocket | undefined;
 
+function opened(next: FakeSocket) {
+  socket = next;
+}
+
 class FakeSocket {
   static readonly CONNECTING = 0;
   static readonly OPEN = 1;
@@ -16,7 +20,7 @@ class FakeSocket {
   onmessage: ((event: { data: string }) => void) | null = null;
   onclose: ((event: { code: number }) => void) | null = null;
   constructor() {
-    socket = this;
+    opened(this);
     queueMicrotask(() => this.onopen?.());
   }
   close() {}
