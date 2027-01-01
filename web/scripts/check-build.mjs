@@ -22,29 +22,28 @@ function readJSON(path) {
   return JSON.parse(readFileSync(path, "utf8"));
 }
 
-// Read the compiled messages as text: Node cannot import them, because the code
-// that Paraglide writes during a Vite build uses modules that only Vite knows.
-const compiled = resolve("src/lib/paraglide");
+// Look for the texts in the scripts themselves, because Paraglide compiles them
+// without writing files. Most of them must be there. Some never are: the build
+// leaves out a text that no page shows.
 let code = "";
-if (existsSync(compiled)) {
-  for (const file of readdirSync(compiled, { recursive: true })) {
-    if (file.startsWith("messages") && file.endsWith(".js"))
-      code += readFileSync(resolve(compiled, file), "utf8");
+if (existsSync("dist/_app")) {
+  for (const file of readdirSync("dist/_app", { recursive: true })) {
+    if (file.endsWith(".js"))
+      code += readFileSync(resolve("dist/_app", file), "utf8");
   }
 }
-const names = new Set(code.match(/\w+/g));
+code = code.replace(/\\u([0-9a-f]{4})/gi, (_, hex) =>
+  String.fromCharCode(parseInt(hex, 16)),
+);
 for (const locale of readJSON("project.inlang/settings.json").languageTags) {
-  const texts = Object.entries(readJSON(`messages/${locale}.json`));
-  const wrong = [];
-  for (const [key, text] of texts) {
-    // A placeholder or an escaped character looks different in the code.
-    const plain = !/[{}`$\\\n]/.test(text);
-    if (!names.has(key) || (plain && !code.includes(text))) wrong.push(key);
-  }
-  if (texts.length === 0 || wrong.length > 0) {
-    const some = wrong.slice(0, 3).join(", ");
+  // A placeholder, a quote or an escaped character looks different in a script.
+  const texts = Object.values(readJSON(`messages/${locale}.json`)).filter(
+    (text) => !/[{}`$"'\\\n]/.test(text),
+  );
+  const found = texts.filter((text) => code.includes(text)).length;
+  if (found <= texts.length / 2) {
     problems.push(
-      `${wrong.length} of ${texts.length} messages were not compiled for "${locale}" (${some})`,
+      `only ${found} of ${texts.length} texts for "${locale}" are in the scripts`,
     );
   }
 }
