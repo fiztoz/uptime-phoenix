@@ -5,6 +5,8 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"maps"
+	"slices"
 	"time"
 
 	"github.com/fiztoz/uptime-phoenix/internal/core/domain"
@@ -26,8 +28,12 @@ type EdgeDeliveryService struct {
 	escalateAfter time.Time // no escalation step before this time
 }
 
-// escalationRetryTime is the wait after an escalation step could not be stored.
-const escalationRetryTime = 5 * time.Second
+const (
+	// escalationRetryTime is the wait after an escalation step could not be stored.
+	escalationRetryTime = 5 * time.Second
+	// edgeDeliveryWorkers is how many channels get an alert at the same time.
+	edgeDeliveryWorkers = 16
+)
 
 // NewEdgeDeliveryService wires immutable config reads and actual provider lookup.
 func NewEdgeDeliveryService(outbox ports.EdgeDeliveryRepository, configs ports.EdgeConfigReader, checks ports.EdgeCheckRepository, cron ports.CronEvaluator, sender func(string) (ports.NotificationSender, bool)) *EdgeDeliveryService {
@@ -46,25 +52,32 @@ func (s *EdgeDeliveryService) SetWatchdog(watchdog *ProbeWatchdogDeliveryService
 	s.watchdog = watchdog
 }
 
-// ProcessNext claims one delivery so work cannot expire while waiting behind a
-// batch of slow sends. Failed persistence is returned, never reported as sent.
-// Due escalation steps come first. If one can't be stored, for example because the queue
-// is full, the alerts that wait already are sent before the next try.
+// ProcessNext claims and sends one delivery. Failed persistence is returned, never
+// reported as sent. Run sends to several channels at the same time instead.
 func (s *EdgeDeliveryService) ProcessNext(ctx context.Context, probeID string) (bool, error) {
+	item, advanced, err := s.claimNext(ctx, probeID, nil)
+	if err != nil || item == nil {
+		return advanced, err
+	}
+	return true, s.process(ctx, *item)
+}
+
+// claimNext claims the longest due delivery that is not for a busy channel. It returns nil
+// if there is none, or if it stored due escalation steps instead. Those come first. If one
+// can't be stored, for example because the queue is full, the alerts that wait already are
+// sent before the next try.
+func (s *EdgeDeliveryService) claimNext(ctx context.Context, probeID string, busy []int64) (item *domain.QueuedDelivery, advanced bool, err error) {
 	if now := s.now(); !now.Before(s.escalateAfter) {
 		advanced, err := s.advanceDueEscalations(ctx, probeID)
 		if err != nil {
 			s.escalateAfter = now.Add(escalationRetryTime)
 		}
 		if err != nil || advanced {
-			return advanced, err
+			return nil, advanced, err
 		}
 	}
-	items, err := s.outbox.ClaimDeliveries(ctx, probeID, s.now().UTC(), time.Minute, 1)
-	if err != nil || len(items) == 0 {
-		return false, err
-	}
-	return true, s.process(ctx, items[0])
+	item, err = s.outbox.ClaimEdgeDelivery(ctx, probeID, s.now().UTC(), time.Minute, busy)
+	return item, false, err
 }
 
 // advanceDueEscalations commits the due rung of every incident. The following loop
@@ -413,11 +426,72 @@ func edgeAlertContext(item domain.QueuedDelivery, a domain.EdgeResolvedAssignmen
 // Run processes source work until shutdown. A bounded pause on storage failures
 // avoids a busy loop; callers receive errors through the supplied diagnostic hook.
 func (s *EdgeDeliveryService) Run(ctx context.Context, probeID string, report func(error)) {
-	runSourceDeliveries(ctx, func(ctx context.Context) (bool, error) { return s.ProcessNext(ctx, probeID) }, report)
+	s.RunUntilQuiesced(ctx, nil, probeID, report)
 }
 
-// RunUntilQuiesced stops new claims when quiesce closes and lets an admitted
-// attempt finish under ctx. Cancel ctx to bound the completion grace.
+type finishedEdgeDelivery struct {
+	channel int64
+	err     error
+}
+
+// RunUntilQuiesced stops new claims when quiesce closes and lets admitted
+// attempts finish under ctx. Cancel ctx to bound the completion grace.
+//
+// Each channel gets one alert at a time, in order, and no channel waits for another, so one
+// that hangs delays only its own alerts. An alert is claimed when it can be sent at once: its
+// lease never runs while it waits for the alerts before it.
 func (s *EdgeDeliveryService) RunUntilQuiesced(ctx context.Context, quiesce <-chan struct{}, probeID string, report func(error)) {
-	runSourceDeliveriesUntilQuiesced(ctx, quiesce, func(ctx context.Context) (bool, error) { return s.ProcessNext(ctx, probeID) }, report)
+	busy := map[int64]bool{}
+	finished := make(chan finishedEdgeDelivery)
+	canceled := ctx.Done()
+	stopping := false
+	var pause <-chan time.Time // no claim before this; nil if there may be work
+	failed := false            // the pause follows an error, so a finished send doesn't end it
+	// wait starts a pause after an error, or after nothing was due (nil).
+	wait := func(err error) {
+		if err != nil && !errors.Is(err, context.Canceled) && report != nil {
+			report(err)
+		}
+		if !failed {
+			pause, failed = time.After(time.Second), err != nil
+		}
+	}
+	for {
+		select {
+		case <-quiesce:
+			stopping, quiesce = true, nil
+		case <-canceled:
+			stopping, canceled = true, nil
+		default:
+		}
+		if stopping && len(busy) == 0 {
+			return
+		}
+		if !stopping && pause == nil && len(busy) < edgeDeliveryWorkers {
+			item, advanced, err := s.claimNext(ctx, probeID, slices.Collect(maps.Keys(busy)))
+			switch {
+			case item != nil:
+				busy[item.NotificationID] = true
+				go func() { finished <- finishedEdgeDelivery{item.NotificationID, s.process(ctx, *item)} }()
+			case err != nil || !advanced:
+				wait(err)
+			}
+			continue
+		}
+		select {
+		case done := <-finished:
+			delete(busy, done.channel)
+			if done.err != nil {
+				wait(done.err)
+			} else if !failed {
+				pause = nil
+			}
+		case <-pause:
+			pause, failed = nil, false
+		case <-quiesce:
+			stopping, quiesce = true, nil
+		case <-canceled:
+			stopping, canceled = true, nil
+		}
+	}
 }
