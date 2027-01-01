@@ -5,7 +5,6 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"io"
 	"net/http"
 	"time"
 
@@ -112,8 +111,7 @@ func (MattermostSender) Send(ctx context.Context, config map[string]any, alert d
 	defer func() { _ = resp.Body.Close() }()
 
 	if resp.StatusCode != http.StatusOK {
-		b, _ := io.ReadAll(resp.Body)
-		return fmt.Errorf("mattermost: webhook error status %d: %s", resp.StatusCode, string(b))
+		return providerStatusError("mattermost: webhook error", resp)
 	}
 	return nil
 }

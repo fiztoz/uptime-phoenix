@@ -9,6 +9,7 @@ import (
 	"sync"
 	"testing"
 	"time"
+	"unicode/utf8"
 
 	"github.com/fiztoz/uptime-phoenix/internal/core/domain"
 	"github.com/fiztoz/uptime-phoenix/internal/core/ports"
@@ -53,7 +54,7 @@ func (r *fakeHeartbeatRepo) GetLatest(_ context.Context, monitorID int64) (*doma
 	if h, ok := r.latest[monitorID]; ok {
 		return h, nil
 	}
-	return nil, errors.New("not found")
+	return nil, ports.ErrNotFound
 }
 
 func (r *fakeHeartbeatRepo) ListByMonitor(_ context.Context, monitorID int64, from, to time.Time) ([]*domain.Heartbeat, error) {
@@ -264,6 +265,23 @@ func TestHeartbeatService_Record_SavesHeartbeat(t *testing.T) {
 	}
 	if latest.Time.IsZero() {
 		t.Errorf("heartbeat time should be set")
+	}
+}
+
+// An incident and a probe store at most 4096 bytes of a check's message.
+func TestHeartbeatService_Record_BoundsTheMessage(t *testing.T) {
+	repo := newFakeHeartbeatRepo()
+	svc := NewHeartbeatService(repo, newFakeBus())
+	result := ports.CheckResult{Status: domain.StatusDown, Message: "failed: " + strings.Repeat("ก", 2000)}
+	if err := svc.Record(t.Context(), &domain.Monitor{ID: 1, Name: "test", Type: "http"}, result); err != nil {
+		t.Fatal(err)
+	}
+	latest, err := repo.GetLatest(t.Context(), 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if n := len(latest.Msg); n > 4096 || n < 4000 || !utf8.ValidString(latest.Msg) {
+		t.Errorf("message has %d bytes, valid text: %t", n, utf8.ValidString(latest.Msg))
 	}
 }
 

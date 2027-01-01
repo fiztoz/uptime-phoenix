@@ -180,7 +180,7 @@ func (h *galertHarness) addGroup(t *testing.T, name string, condition domain.Gro
 
 // addMonitor files a monitor under a folder and returns it.
 func (h *galertHarness) addMonitor(id int64, groupID int64) *domain.Monitor {
-	m := &domain.Monitor{ID: id, UserID: 1, Name: "m", GroupID: &groupID}
+	m := &domain.Monitor{ID: id, UserID: 1, Name: "m", Active: true, GroupID: &groupID}
 	h.monitors.monitors = append(h.monitors.monitors, m)
 	return m
 }
@@ -334,6 +334,40 @@ func TestGroupAlert_OutageWithoutActiveProviderStaysDue(t *testing.T) {
 				}
 			})
 		}
+	}
+}
+
+// A monitor that is not checked in a folder anymore must not hide the next outage there.
+func TestGroupAlert_OutageAfterADownMonitorLeft(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		leave func(h *galertHarness, m *domain.Monitor, other int64)
+	}{
+		{"paused", func(_ *galertHarness, m *domain.Monitor, _ int64) { m.Active = false }},
+		{"moved", func(_ *galertHarness, m *domain.Monitor, other int64) { m.GroupID = &other }},
+		{"deleted", func(h *galertHarness, m *domain.Monitor, _ int64) {
+			h.monitors.monitors = slices.DeleteFunc(h.monitors.monitors, func(o *domain.Monitor) bool { return o == m })
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h := newGalertHarness(t)
+			g := h.addGroup(t, "payments", domain.GroupConditionWorstOfChildren, nil)
+			other := h.addGroup(t, "archive", domain.GroupConditionWorstOfChildren, nil)
+			h.addProvider(t, "pager", g.ID)
+			api, web := h.addMonitor(1, g.ID), h.addMonitor(2, g.ID)
+			h.beat(t, web, domain.StatusUp)
+			h.beat(t, api, domain.StatusDown)
+			tc.leave(h, api, other.ID)
+			h.beat(t, web, domain.StatusUp)
+			h.beat(t, web, domain.StatusDown)
+			got := make([]domain.Status, 0, len(h.sender.sent))
+			for _, alert := range h.sender.sent {
+				got = append(got, alert.Status)
+			}
+			if want := []domain.Status{domain.StatusDown, domain.StatusUp, domain.StatusDown}; !slices.Equal(got, want) {
+				t.Fatalf("sent %v; want %v", got, want)
+			}
+		})
 	}
 }
 
@@ -660,7 +694,7 @@ func TestGroupAlert_RegionalEvidenceLoadsOnlyAffectedMonitors(t *testing.T) {
 	g := h.addGroup(t, "quiet", domain.GroupConditionWorstOfChildren, nil)
 	for id := int64(1); id <= 1000; id++ {
 		groupID := g.ID
-		repo.monitors = append(repo.monitors, &domain.Monitor{ID: id, UserID: 1, Name: "m", GroupID: &groupID})
+		repo.monitors = append(repo.monitors, &domain.Monitor{ID: id, UserID: 1, Name: "m", Active: true, GroupID: &groupID})
 	}
 	h.svc.SetAggregateStatus(staticAggregate{7: domain.StatusDown})
 

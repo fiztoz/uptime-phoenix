@@ -90,6 +90,27 @@ func TestClaimBatchReturnsOnlyItsBoundedClaim(t *testing.T) {
 	}
 }
 
+// The limit counts the monitors that the worker has. The scheduler relies on that when it
+// asks for more than its own.
+func TestClaimBatchCountsTheWorkersOwnMonitors(t *testing.T) {
+	for _, engine := range []string{"sqlite", "mariadb"} {
+		t.Run(engine, func(t *testing.T) {
+			f := newProbeRegistryFixture(t, engine)
+			ctx := t.Context()
+			repo := newEngineMonitorRepo(f)
+			for range 4 {
+				f.monitor(t)
+			}
+			for _, tc := range []struct{ limit, want int }{{2, 2}, {2, 2}, {3, 3}, {9, 4}} {
+				got, err := repo.ClaimBatch(ctx, "worker-a", tc.limit, time.Minute)
+				if err != nil || len(got) != tc.want {
+					t.Fatalf("limit %d: %d monitors, %v; want %d", tc.limit, len(got), err, tc.want)
+				}
+			}
+		})
+	}
+}
+
 func TestMariaDBLeaseTimestampPrecisionControl(t *testing.T) {
 	f := newProbeRegistryFixture(t, "mariadb")
 	ctx := context.Background()

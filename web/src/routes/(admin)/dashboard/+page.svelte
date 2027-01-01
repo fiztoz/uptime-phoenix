@@ -304,18 +304,13 @@
 	/**
 	 * Live-recomputed group statuses, ported from internal/core/domain/monitor_group.go
 	 * (see $lib/api/monitorGroups.ts). The server's initial `status` is only
-	 * trustworthy for first paint — recompute on every heartbeat instead.
+	 * trustworthy for first paint — recompute from the live monitor rows instead.
 	 */
 	let groupStatusMap = $derived.by(() => {
-		void realtime.heartbeatSeq;
-		const hbMap = realtime.heartbeats;
 		const withStatus = allMonitors.map((mon) => ({
 			id: mon.id,
 			group_id: mon.group_id ?? null,
-			status: monitorToRollupStatus(
-				mon.status,
-				hbMap.get(mon.id)?.overall_status ?? hbMap.get(mon.id)?.status,
-			),
+			status: monitorToRollupStatus(mon.status),
 		}));
 		return resolveGroupStatuses(groups, withStatus);
 	});

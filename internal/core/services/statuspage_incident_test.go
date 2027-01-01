@@ -544,6 +544,78 @@ func TestAutoResolveOnRecovery_OverallDownDoesNotResolve(t *testing.T) {
 	}
 }
 
+// An incident doesn't say which monitor it is about, so it stays open until no monitor of
+// the page is down.
+func TestAutoResolveOnRecovery_WaitsForTheOtherMonitors(t *testing.T) {
+	type other struct {
+		paused  bool
+		status  domain.Status
+		overall staticAggregate
+	}
+	for _, tc := range []struct {
+		name     string
+		other    other
+		resolved bool
+	}{
+		{"other is down", other{status: domain.StatusDown}, false},
+		{"other is down in the overall status", other{status: domain.StatusUp, overall: staticAggregate{2: domain.StatusDown}}, false},
+		{"other is up", other{status: domain.StatusUp}, true},
+		{"other is up in the overall status", other{status: domain.StatusDown, overall: staticAggregate{2: domain.StatusUp}}, true},
+		{"other was down when it was paused", other{status: domain.StatusDown, paused: true}, true},
+		{"other is not confirmed", other{status: domain.StatusPending}, true},
+		{"other was never checked", other{status: domain.StatusUnknown}, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx := t.Context()
+			pages, incidents, links := newFakeSPRepo(), newFakeIncidentRepo(), newFakeSPMonitorRepo()
+			monitors, beats := newGrpFakeMonitorRepo(), newFakeHeartbeatRepo()
+			svc := NewStatusPageService(pages, incidents, nil, links, monitors, beats, nil)
+			if tc.other.overall != nil {
+				svc.SetAggregateStatus(tc.other.overall)
+			}
+			for _, active := range []bool{true, !tc.other.paused} {
+				if err := monitors.Create(ctx, &domain.Monitor{Active: active}); err != nil {
+					t.Fatal(err)
+				}
+			}
+			incident := recoveryBatchPage(t, pages, incidents, links, true, true, 1, 2)
+			elsewhere := recoveryBatchPage(t, pages, incidents, links, true, true, 1)
+			seedHeartbeat(t, beats, 1, domain.StatusUp)
+			if tc.other.status != domain.StatusUnknown {
+				seedHeartbeat(t, beats, 2, tc.other.status)
+			}
+			open := func(id int64) bool {
+				got, err := incidents.GetByID(ctx, id)
+				if err != nil {
+					t.Fatal(err)
+				}
+				return got.Active
+			}
+			if err := svc.AutoResolveOnRecovery(ctx, 1); err != nil {
+				t.Fatal(err)
+			}
+			if open(incident.ID) == tc.resolved {
+				t.Errorf("resolved = %v; want %v", !tc.resolved, tc.resolved)
+			}
+			if open(elsewhere.ID) {
+				t.Error("the page with only the recovered monitor kept its incident")
+			}
+			if tc.resolved {
+				return
+			}
+			// The recovery of the last one resolves it.
+			svc.SetAggregateStatus(nil)
+			seedHeartbeat(t, beats, 2, domain.StatusUp)
+			if err := svc.AutoResolveOnRecovery(ctx, 2); err != nil {
+				t.Fatal(err)
+			}
+			if open(incident.ID) {
+				t.Error("the incident is still open although all monitors are up")
+			}
+		})
+	}
+}
+
 func TestDayStatus_PreservesUnknown(t *testing.T) {
 	if got := dayStatus(&dayCounts{unknown: 2, total: 2}); got != "unknown" {
 		t.Fatalf("unknown day = %q", got)

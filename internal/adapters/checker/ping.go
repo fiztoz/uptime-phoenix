@@ -2,6 +2,7 @@ package checker
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net/netip"
 	"time"
@@ -73,7 +74,9 @@ func (PingChecker) Check(ctx context.Context, config map[string]any) (ports.Chec
 	pinger.Timeout = time.Duration(timeoutSec * float64(time.Second))
 	pinger.SetPrivileged(false)
 
-	if err = pinger.RunWithContext(checkCtx); err != nil {
+	// A lost packet keeps the pinger waiting until the time is up. The replies
+	// that did arrive still decide the result, so that is not a failure by itself.
+	if err = pinger.RunWithContext(checkCtx); err != nil && !errors.Is(checkCtx.Err(), context.DeadlineExceeded) {
 		return ports.CheckResult{
 			Status:  domain.StatusDown,
 			Message: fmt.Sprintf("ping failed: %v. On Linux try: sysctl -w net.ipv4.ping_group_range=\"0 2147483647\"", err),
@@ -93,7 +96,7 @@ func (PingChecker) Check(ctx context.Context, config map[string]any) (ports.Chec
 			stats.PacketsSent, stats.PacketsRecv, stats.PacketLoss)
 	}
 
-	if stats.PacketLoss >= 100 {
+	if stats.PacketsRecv == 0 {
 		return ports.CheckResult{
 			Status:    domain.StatusDown,
 			LatencyMs: latencyMs,

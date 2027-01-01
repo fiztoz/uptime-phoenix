@@ -406,7 +406,7 @@ func (h *AuthHandlers) Disable2FA(c echo.Context) error {
 	if _, loginErr := h.svc.Login(loginContext(c), user.Username, req.Password); loginErr != nil {
 		switch {
 		case errors.Is(loginErr, services.ErrInvalidCredentials):
-			return c.JSON(http.StatusUnauthorized, errorBody("invalid password"))
+			return credentialRejected(c, "invalid password")
 		case errors.Is(loginErr, services.ErrTOTPRequired):
 			// Password was correct; TOTP is the only remaining check.
 		default:
@@ -732,7 +732,7 @@ func (h *AuthHandlers) WebAuthnLoginFinish(c echo.Context) error {
 func mapAuthError(c echo.Context, err error) error {
 	switch {
 	case errors.Is(err, services.ErrInvalidCredentials):
-		return c.JSON(http.StatusUnauthorized, errorBody("invalid username or password"))
+		return credentialRejected(c, "invalid username or password")
 	case errors.Is(err, services.ErrUserNotFound):
 		return c.JSON(http.StatusNotFound, errorBody("user not found"))
 	case errors.Is(err, services.ErrUserExists):
@@ -750,13 +750,13 @@ func mapAuthError(c echo.Context, err error) error {
 	case errors.Is(err, services.ErrUserInactive):
 		return c.JSON(http.StatusForbidden, errorBody("user is inactive"))
 	case errors.Is(err, services.ErrTOTPRequired):
-		return c.JSON(http.StatusUnauthorized, errorBody("TOTP token required"))
+		return credentialRejected(c, "TOTP token required")
 	case errors.Is(err, services.ErrTOTPInvalid):
-		return c.JSON(http.StatusUnauthorized, errorBody("invalid TOTP token"))
+		return credentialRejected(c, "invalid TOTP token")
 	case errors.Is(err, services.ErrTOTPUnavailable):
 		return c.JSON(http.StatusServiceUnavailable, errorBody("two-factor verification is temporarily unavailable; try again"))
 	case errors.Is(err, services.ErrTicketInvalid):
-		return c.JSON(http.StatusUnauthorized, errorBody("2FA ticket is invalid or expired; sign in again"))
+		return credentialRejected(c, "2FA ticket is invalid or expired; sign in again")
 	case errors.Is(err, services.ErrFactorManagementProofInvalid):
 		return c.JSON(http.StatusForbidden, errorBody("current password or authentication factor is invalid"))
 	case errors.Is(err, services.ErrFactorManagementAuthorization):
@@ -774,7 +774,7 @@ func mapAuthError(c echo.Context, err error) error {
 	case errors.Is(err, services.ErrWebAuthnNoCredentials):
 		return c.JSON(http.StatusNotFound, errorBody("no passkeys registered for this user"))
 	case errors.Is(err, services.ErrWebAuthnChallenge):
-		return c.JSON(http.StatusUnauthorized, errorBody("passkey challenge is invalid or expired"))
+		return credentialRejected(c, "passkey challenge is invalid or expired")
 	case errors.Is(err, services.ErrOIDCNotConfigured):
 		return c.JSON(http.StatusNotFound, errorBody("OIDC SSO is not enabled"))
 	case errors.Is(err, services.ErrOIDCInvalidState):
@@ -822,6 +822,15 @@ func badRequest(c echo.Context, msg string) error {
 
 func unauthenticated(c echo.Context) error {
 	return c.JSON(http.StatusUnauthorized, errorBody("authentication required"))
+}
+
+// credentialRejectedCode marks a 401 that refuses the password, code or passkey
+// in the request. The session, if there is one, is still good: the web app must
+// show the error instead of signing the user out.
+const credentialRejectedCode = "credential_rejected"
+
+func credentialRejected(c echo.Context, msg string) error {
+	return c.JSON(http.StatusUnauthorized, map[string]string{"error": msg, "code": credentialRejectedCode})
 }
 
 func errorBody(msg string) map[string]string {

@@ -1,6 +1,10 @@
 package scheduler
 
-import "context"
+import (
+	"context"
+	"sync"
+	"time"
+)
 
 // defaultCheckConcurrency bounds how many monitor checks run at once.
 //
@@ -12,8 +16,13 @@ import "context"
 // behind the checkers.
 const defaultCheckConcurrency = 8
 
+// checkStopTimeout limits how long a stopped scheduler waits for its checks. Most of them end
+// at once, but a result that is being stored may still send its alert.
+const checkStopTimeout = 10 * time.Second
+
 type checkSlots struct {
-	sem chan struct{}
+	sem     chan struct{}
+	running sync.WaitGroup
 }
 
 func newCheckSlots(n int) *checkSlots {
@@ -34,4 +43,30 @@ func (s *checkSlots) acquire(ctx context.Context) bool {
 
 func (s *checkSlots) release() {
 	<-s.sem
+}
+
+// start runs a check in the background as soon as there is a free slot, unless ctx ends first.
+func (s *checkSlots) start(ctx context.Context, run func()) {
+	s.running.Go(func() {
+		if !s.acquire(ctx) {
+			return
+		}
+		defer s.release()
+		run()
+	})
+}
+
+// wait reports whether all started checks ended within the limit.
+func (s *checkSlots) wait(limit time.Duration) bool {
+	ended := make(chan struct{})
+	go func() {
+		s.running.Wait()
+		close(ended)
+	}()
+	select {
+	case <-ended:
+		return true
+	case <-time.After(limit):
+		return false
+	}
 }

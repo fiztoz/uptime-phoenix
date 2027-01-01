@@ -50,8 +50,9 @@ type upsertMonitorGroupRequest struct {
 	Condition          domain.GroupCondition `json:"condition"`
 	Threshold          int                   `json:"threshold"`
 	ThresholdIsPercent bool                  `json:"threshold_is_percent"`
-	Weight             int                   `json:"weight"`
-	Collapsed          bool                  `json:"collapsed"`
+	// Weight defaults to 2000 when omitted; 0 sorts first.
+	Weight    *int `json:"weight"`
+	Collapsed bool `json:"collapsed"`
 }
 
 // updateMonitorGroupRequest is the body of PUT /api/monitor-groups/:id.
@@ -207,6 +208,10 @@ func (h *MonitorGroupHandlers) Create(c echo.Context) error {
 		return badRequest(c, "invalid request body")
 	}
 
+	weight := 2000
+	if req.Weight != nil {
+		weight = *req.Weight
+	}
 	g := &domain.MonitorGroup{
 		UserID:             userID,
 		Name:               req.Name,
@@ -216,7 +221,7 @@ func (h *MonitorGroupHandlers) Create(c echo.Context) error {
 		Condition:          req.Condition,
 		Threshold:          req.Threshold,
 		ThresholdIsPercent: req.ThresholdIsPercent,
-		Weight:             req.Weight,
+		Weight:             weight,
 		Collapsed:          req.Collapsed,
 	}
 

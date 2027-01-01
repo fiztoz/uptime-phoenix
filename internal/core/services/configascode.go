@@ -415,12 +415,13 @@ func (s *ConfigService) Export(ctx context.Context, userID int64) (*ConfigDocume
 			}
 			return nil, err
 		}
-		pub := sp.Published
+		pub, poweredBy := sp.Published, sp.ShowPoweredBy
 		csp := ConfigStatusPage{
 			Key: k.KeyName, Slug: sp.Slug, Title: sp.Title, Description: sp.Description,
 			Icon: sp.Icon, Theme: sp.Theme, Published: &pub, CustomDomain: sp.CustomDomain,
 			FooterText: sp.FooterText, CustomCSS: sp.CustomCSS, DashboardStyle: sp.DashboardStyle,
 			ShowTags: sp.ShowTags, AutoResolveIncidents: sp.AutoResolveIncidents, SLATarget: sp.SLATarget,
+			ShowPoweredBy: &poweredBy,
 		}
 		if sp.PasswordHash != "" {
 			csp.AccessCode = ConfigSecretRedacted
@@ -1493,6 +1494,7 @@ func (s *ConfigService) applyStatusPage(ctx context.Context, sp ConfigStatusPage
 			Theme: sp.Theme, Published: published, CustomDomain: sp.CustomDomain,
 			FooterText: sp.FooterText, CustomCSS: sp.CustomCSS, DashboardStyle: sp.DashboardStyle,
 			ShowTags: sp.ShowTags, AutoResolveIncidents: sp.AutoResolveIncidents, SLATarget: sp.SLATarget,
+			ShowPoweredBy: sp.ShowPoweredBy == nil || *sp.ShowPoweredBy,
 		}
 		if sp.AccessCode != "" && sp.AccessCode != ConfigSecretRedacted && s.password != nil {
 			hash, err := s.password.Hash(sp.AccessCode)
@@ -1527,6 +1529,9 @@ func (s *ConfigService) applyStatusPage(ctx context.Context, sp ConfigStatusPage
 	cur.ShowTags = sp.ShowTags
 	cur.AutoResolveIncidents = sp.AutoResolveIncidents
 	cur.SLATarget = sp.SLATarget
+	if sp.ShowPoweredBy != nil {
+		cur.ShowPoweredBy = *sp.ShowPoweredBy
+	}
 	if sp.AccessCode != "" && sp.AccessCode != ConfigSecretRedacted && s.password != nil {
 		hash, err := s.password.Hash(sp.AccessCode)
 		if err != nil {
@@ -2201,6 +2206,9 @@ func statusPageEqual(cur *domain.StatusPage, want ConfigStatusPage) bool {
 		cur.CustomDomain != want.CustomDomain || cur.FooterText != want.FooterText ||
 		cur.CustomCSS != want.CustomCSS || cur.DashboardStyle != want.DashboardStyle ||
 		cur.ShowTags != want.ShowTags || cur.AutoResolveIncidents != want.AutoResolveIncidents {
+		return false
+	}
+	if want.ShowPoweredBy != nil && cur.ShowPoweredBy != *want.ShowPoweredBy {
 		return false
 	}
 	if want.AccessCode != "" && want.AccessCode != ConfigSecretRedacted {

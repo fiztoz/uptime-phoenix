@@ -154,3 +154,37 @@ func TestMarshalWireEvent_MonitorList(t *testing.T) {
 		t.Errorf("len(payload) = %d, want 2", len(payload))
 	}
 }
+
+// Paused means that checks are off. A maintenance window is a status of its own,
+// with its own pill and filter in the web app.
+func TestMarshalWireEvent_MaintenanceIsNotPaused(t *testing.T) {
+	maintenance := domain.StatusMaintenance
+	for name, ev := range map[string]ports.Event{
+		"heartbeat": {Type: EventHeartbeat, Payload: domain.HeartbeatPublication{
+			Heartbeat: &domain.Heartbeat{MonitorID: 7, Status: maintenance},
+			Overall:   &maintenance,
+		}},
+		"status change": {Type: EventStatusChange, Payload: map[string]any{
+			"monitor_id": int64(7), "old_status": domain.StatusUp, "new_status": maintenance,
+		}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			data, err := marshalWireEvent(ev)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var got struct {
+				Payload map[string]any `json:"payload"`
+			}
+			if err := json.Unmarshal(data, &got); err != nil {
+				t.Fatal(err)
+			}
+			if got.Payload["status"] != "maintenance" {
+				t.Fatalf("payload = %v; want status maintenance", got.Payload)
+			}
+			if overall, ok := got.Payload["overall_status"]; ok && overall != "maintenance" {
+				t.Fatalf("overall_status = %v; want maintenance", overall)
+			}
+		})
+	}
+}
