@@ -45,6 +45,20 @@ at the bottom.
   up to five times. A message that Feishu refuses counts as failed.
 - A failed send is repeated or given up by the provider's answer, and no longer by words such as
   “auth” in an address or a text. Only a refused message (400) and refused credentials are final.
+- Stopping or restarting the hub no longer records a false DOWN for the checks that were
+  running.
+- A monitor that is paused while it is down no longer keeps its folder down. Later outages in
+  the folder send their alert again.
+- Without remote probes, the escalation steps of a paused monitor wait until it is active again.
+- Auto-resolve keeps the incidents of a status page open while another monitor of the page is
+  still down.
+- Raising the retries of a monitor that is down no longer turns it back to pending and alerts
+  again. Remote probes need this version too.
+- Changing a hub from remote probes back to direct alerts during an outage no longer repeats the
+  DOWN alert.
+- Workers that share the monitors release them when they stop, so that others take over within
+  one poll. Before, that took up to five minutes.
+- Monitors above `SHARD_BATCH_SIZE` are no longer left unchecked when no worker has room.
 
 ### Changed
 
@@ -55,6 +69,7 @@ at the bottom.
 - Monitors, channels, maintenance windows and proxies are checked more strictly when they are
   saved: names of up to 255 characters, no negative retries, a schedule that can start, and a
   proxy host without a scheme, port or path.
+- A paused monitor no longer counts for the status of its folder.
 
 ## [0.7.9] — 2026-12-31
 
