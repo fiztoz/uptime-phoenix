@@ -92,6 +92,18 @@ at the bottom.
 - DNS checks ask again over TCP when the answer is too long for UDP.
 - SNMP checks are down when the agent does not have the value or answers with an error.
 - gRPC checks use the whole timeout.
+- Backups contain all alert settings: escalation policies, the alert channels and
+  lost-connection settings of probes, and incident timelines. The export and the import result
+  name what is not included.
+- With two administrators, a restore brings back every monitor.
+- One old value no longer costs a whole item in a restore. It is changed to the closest usable
+  value and listed.
+- The first monitor of a status page stays first after a restore.
+- Config-as-code creates an item again that was deleted in the web pages.
+- Config-as-code applies `favicon` and `show_powered_by` and no longer reports unchanged pages
+  as changed.
+- The Uptime Kuma import reads the length of maintenance windows in seconds. Two hours became
+  120 hours. Basic authentication is imported, and other sign-in methods are reported.
 
 ### Changed
 
@@ -109,6 +121,7 @@ at the bottom.
   when it has an access code. If that fails, it keeps the last data and shows its time.
 - The response time of HTTP and S3 checks always includes DNS, connecting and TLS, so it can
   look higher than before.
+- Config-as-code refuses what the forms refuse. Run its validation before you apply older files.
 
 ## [0.7.9] — 2026-12-31
 
