@@ -34,7 +34,7 @@ func countOldChecks(t *testing.T, r replayFixture, table, column string, before 
 	if err != nil {
 		t.Fatal(err)
 	}
-	return n
+	return int(n)
 }
 
 // Every check adds a row to the observations and every minute one to the statistics. Both
