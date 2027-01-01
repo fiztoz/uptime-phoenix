@@ -188,8 +188,8 @@ type ConfigStatusPage struct {
 	DashboardStyle       string `json:"dashboard_style,omitempty" yaml:"dashboard_style,omitempty"`
 	ShowTags             bool   `json:"show_tags,omitempty" yaml:"show_tags,omitempty"`
 	AutoResolveIncidents bool   `json:"auto_resolve_incidents,omitempty" yaml:"auto_resolve_incidents,omitempty"`
-	// ShowPoweredBy defaults true when omitted on apply for new pages (handler-level).
-	// In config-as-code export it is always explicit.
+	// ShowPoweredBy is true for a new page that leaves it out. An existing page
+	// keeps its value when it, or Favicon, is left out. Export always writes it.
 	ShowPoweredBy *bool    `json:"show_powered_by,omitempty" yaml:"show_powered_by,omitempty"`
 	Favicon       string   `json:"favicon,omitempty" yaml:"favicon,omitempty"`
 	SLATarget     *float64 `json:"sla_target,omitempty" yaml:"sla_target,omitempty"`

@@ -50,13 +50,19 @@ func (s *MaintenanceService) Create(ctx context.Context, mw *domain.MaintenanceW
 	return s.repo.Create(ctx, mw)
 }
 
-// validateWindow also asks the scheduler whether a cron expression can start, so
-// a typing mistake is refused instead of leaving a window that never applies.
 func (s *MaintenanceService) validateWindow(mw *domain.MaintenanceWindow) error {
+	return ValidateMaintenanceWindow(mw, s.cronEval)
+}
+
+// ValidateMaintenanceWindow normalizes a window and refuses one that could never
+// apply. It also asks the scheduler whether a cron expression can start, so a
+// typing mistake is refused instead of leaving a window that never applies. A
+// nil cronEval skips that last question.
+func ValidateMaintenanceWindow(mw *domain.MaintenanceWindow, cronEval ports.CronEvaluator) error {
 	if err := normalizeAndValidateWindow(mw); err != nil {
 		return err
 	}
-	checker, ok := s.cronEval.(ports.CronScheduleChecker)
+	checker, ok := cronEval.(ports.CronScheduleChecker)
 	if mw.Strategy == "cron" && ok && !checker.StartsEver(mw.CronExpr, time.Now().UTC(), locationForTimezone(mw.Timezone)) {
 		return fmt.Errorf("%w: cron_expr is not a schedule that ever starts", domain.ErrValidation)
 	}

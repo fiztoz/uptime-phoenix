@@ -5,6 +5,7 @@
  * so a backup is fully restorable — see backend services.BackupDocument.
  */
 import { api } from "./client";
+import type { BackupNotIncluded } from "#lib/backup-review.js";
 
 export interface BackupDocument {
   version: number;
@@ -22,6 +23,7 @@ export interface BackupDocument {
   incidents: unknown[];
   maintenance_windows: unknown[];
   maintenance_monitors: unknown[];
+  not_included?: BackupNotIncluded[];
 }
 
 export interface ImportSkipped {
@@ -51,8 +53,17 @@ export interface ImportSummary {
   probes_created?: number;
   probes_reused?: number;
   monitor_probe_sets_restored?: number;
-  probes?: number;
+  incident_updates_created?: number;
+  escalation_policies_created?: number;
+  escalation_assignments_created?: number;
+  probe_alert_channels_restored?: number;
+  probe_connection_alerts_restored?: number;
+  probes?: { key: string; id: string; reused: boolean }[];
   skipped: ImportSkipped[];
+  /** Imported items with a value that had to be changed. */
+  adjusted?: ImportSkipped[];
+  /** What the backup itself says it does not contain. */
+  not_included?: BackupNotIncluded[];
 }
 
 export const backupApi = {
