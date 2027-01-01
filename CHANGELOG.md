@@ -83,6 +83,15 @@ at the bottom.
 - The custom CSS of a status page works and can be removed again.
 - A status page that cannot be loaded says so instead of "not found".
 - "Show tags" on a status page shows the name, value and color of the tags.
+- A channel that does not answer no longer delays the other channels of a remote probe. Up to 16
+  channels send side by side, each in its own order.
+- A remote probe reaches every monitor when many checks time out. The check that has been due
+  longest goes first.
+- HTTP and S3 checks open a new connection each time, so they notice a changed address or a
+  server that accepts no new connections.
+- DNS checks ask again over TCP when the answer is too long for UDP.
+- SNMP checks are down when the agent does not have the value or answers with an error.
+- gRPC checks use the whole timeout.
 
 ### Changed
 
@@ -98,6 +107,8 @@ at the bottom.
   or content clears the text. Leave the field out to keep it.
 - An open status page loads new data every minute while it is visible, and every five minutes
   when it has an access code. If that fails, it keeps the last data and shows its time.
+- The response time of HTTP and S3 checks always includes DNS, connecting and TLS, so it can
+  look higher than before.
 
 ## [0.7.9] — 2026-12-31
 
