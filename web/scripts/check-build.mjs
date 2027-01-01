@@ -1,9 +1,8 @@
 // Runs after "vite build". A broken build can end with exit code 0: when an
 // inlang plugin could not be downloaded, Paraglide compiles no messages and
 // every page that shows a text fails in the browser.
-import { existsSync, readFileSync } from "node:fs";
+import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { resolve } from "node:path";
-import { pathToFileURL } from "node:url";
 
 const problems = [];
 
@@ -23,21 +22,24 @@ function readJSON(path) {
   return JSON.parse(readFileSync(path, "utf8"));
 }
 
-const compiled = resolve("src/lib/paraglide/messages.js");
-let messages = {};
+// Read the compiled messages as text: Node cannot import them, because the code
+// that Paraglide writes during a Vite build uses modules that only Vite knows.
+const compiled = resolve("src/lib/paraglide");
+let code = "";
 if (existsSync(compiled)) {
-  messages = await import(pathToFileURL(compiled).href);
+  for (const file of readdirSync(compiled, { recursive: true })) {
+    if (file.startsWith("messages") && file.endsWith(".js"))
+      code += readFileSync(resolve(compiled, file), "utf8");
+  }
 }
+const names = new Set(code.match(/\w+/g));
 for (const locale of readJSON("project.inlang/settings.json").languageTags) {
   const texts = Object.entries(readJSON(`messages/${locale}.json`));
   const wrong = [];
   for (const [key, text] of texts) {
-    const message = messages[key];
-    if (typeof message !== "function") {
-      wrong.push(key);
-    } else if (!text.includes("{") && message({}, { locale }) !== text) {
-      wrong.push(key); // A text with a placeholder depends on its value.
-    }
+    // A placeholder or an escaped character looks different in the code.
+    const plain = !/[{}`$\\\n]/.test(text);
+    if (!names.has(key) || (plain && !code.includes(text))) wrong.push(key);
   }
   if (texts.length === 0 || wrong.length > 0) {
     const some = wrong.slice(0, 3).join(", ");
