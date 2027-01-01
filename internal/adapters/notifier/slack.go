@@ -5,7 +5,6 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"io"
 	"net/http"
 	"time"
 
@@ -33,6 +32,7 @@ func (SlackSender) Send(ctx context.Context, config map[string]any, alert domain
 		channel = c
 	}
 
+	alert = shortenAlert(alert, 2000)
 	var emoji, fallback, sectionText string
 	targetLine := ""
 	if alert.MonitorTarget != "" {
@@ -60,21 +60,18 @@ func (SlackSender) Send(ctx context.Context, config map[string]any, alert domain
 	contextText := fmt.Sprintf("Monitor type: %s | %s", alert.MonitorType, time.Now().Format(time.RFC3339))
 	if isProbeConnection(alert) {
 		header = fmt.Sprintf("%s %s", emoji, alertTitle(alert))
-		if runes := []rune(header); len(runes) > 150 {
-			header = string(runes[:149]) + "…"
-		}
 		contextText = "Probe connection | " + time.Now().UTC().Format(time.RFC3339)
 	}
 	blocks := []map[string]any{
 		{
 			"type": "header",
-			"text": map[string]any{"type": "plain_text", "text": header},
+			"text": map[string]any{"type": "plain_text", "text": shortenText(header, 150)},
 		},
 		{
 			"type": "section",
 			"text": map[string]any{
 				"type": "mrkdwn",
-				"text": sectionText,
+				"text": shortenText(sectionText, 3000),
 			},
 		},
 		{
@@ -113,8 +110,7 @@ func (SlackSender) Send(ctx context.Context, config map[string]any, alert domain
 	defer func() { _ = resp.Body.Close() }()
 
 	if resp.StatusCode != http.StatusOK {
-		b, _ := io.ReadAll(resp.Body)
-		return fmt.Errorf("slack: webhook error status %d: %s", resp.StatusCode, string(b))
+		return providerStatusError("slack: webhook error", resp)
 	}
 	return nil
 }

@@ -8,6 +8,7 @@ import (
 	"log/slog"
 	"math"
 	"net/url"
+	"slices"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -1042,10 +1043,10 @@ func (s *StatusPageService) ResolveIncident(ctx context.Context, id int64) error
 }
 
 // AutoResolveOnRecovery resolves active incidents on status pages that include
-// monitorID and have AutoResolveIncidents enabled. Called from the notification
-// dispatcher on local recovery and after committed regional evidence establishes
-// fresh overall UP. Returns nil even when no pages match — a missing assignment
-// is not an error.
+// monitorID and have AutoResolveIncidents enabled, unless another monitor of the
+// page is still down. Called from the notification dispatcher on local recovery
+// and after committed regional evidence establishes fresh overall UP. Returns nil
+// even when no pages match — a missing assignment is not an error.
 func (s *StatusPageService) AutoResolveOnRecovery(ctx context.Context, monitorID int64) error {
 	if status, ok := s.aggregateStatus(ctx, monitorID); ok && status != domain.StatusUp {
 		// A regional recovery is not a policy recovery. UNKNOWN and PENDING
@@ -1082,10 +1083,20 @@ func (s *StatusPageService) AutoResolveOnRecovery(ctx context.Context, monitorID
 				"status_page_id", sp.ID, "error", err)
 			continue
 		}
+		incidents = slices.DeleteFunc(incidents, func(inc *domain.Incident) bool { return !inc.Active })
+		if len(incidents) == 0 {
+			continue
+		}
+		down, err := s.otherMonitorDown(ctx, links, monitorID)
+		if err != nil {
+			slog.Error("status page service: auto-resolve: read monitor status",
+				"status_page_id", sp.ID, "error", err)
+			continue
+		}
+		if down {
+			continue
+		}
 		for _, inc := range incidents {
-			if !inc.Active {
-				continue
-			}
 			inc.Active = false
 			if err := s.incidentRepo.Update(ctx, inc); err != nil {
 				slog.Error("status page service: auto-resolve: update incident",
@@ -1113,6 +1124,55 @@ func (s *StatusPageService) AutoResolveOnRecovery(ctx context.Context, monitorID
 		}
 	}
 	return nil
+}
+
+// otherMonitorDown reports whether a monitor of a status page other than recovered is down.
+// An incident does not say which monitor it is about, so the recovery of the last one
+// resolves it. A paused monitor does not count, because it cannot recover.
+func (s *StatusPageService) otherMonitorDown(ctx context.Context, links []*domain.StatusPageMonitor, recovered int64) (bool, error) {
+	others := make([]int64, 0, len(links))
+	for _, link := range links {
+		if link.MonitorID != recovered {
+			others = append(others, link.MonitorID)
+		}
+	}
+	if len(others) == 0 {
+		return false, nil
+	}
+	var overall map[int64]domain.Status
+	if s.overall != nil {
+		var err error
+		if overall, err = s.overall.StatusForMonitors(ctx, others, time.Now().UTC()); err != nil {
+			return false, err
+		}
+	}
+	for _, id := range others {
+		status, ok := overall[id]
+		if !ok {
+			latest, err := s.hbRepo.GetLatest(ctx, id)
+			if errors.Is(err, ports.ErrNotFound) {
+				continue // never checked
+			}
+			if err != nil {
+				return false, err
+			}
+			status = latest.Status
+		}
+		if status != domain.StatusDown {
+			continue
+		}
+		monitor, err := s.monitorRepo.GetByID(ctx, id)
+		if errors.Is(err, ports.ErrNotFound) {
+			continue
+		}
+		if err != nil {
+			return false, err
+		}
+		if monitor.Active {
+			return true, nil
+		}
+	}
+	return false, nil
 }
 
 // ---------------------------------------------------------------------------

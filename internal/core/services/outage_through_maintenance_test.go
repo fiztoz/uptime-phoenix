@@ -85,6 +85,10 @@ func (h *directHub) run(t *testing.T, steps string) string {
 			}
 		case "retries":
 			h.m.MaxRetries = 1
+		case "more-retries":
+			h.m.MaxRetries = 4
+		case "pause", "resume":
+			h.m.Active = step == "resume"
 		case "policy":
 			p := h.policies.seed(true, domain.EscalationStep{StepOrder: 1, WaitMinutes: 5, NotificationIDs: []int64{100}})
 			_ = h.assign.AssignMonitor(ctx, h.m.ID, p.ID)
@@ -175,6 +179,27 @@ func TestOutageThroughMaintenance(t *testing.T) {
 				}
 				if len(h.pages.ids) != tc.resolved {
 					t.Errorf("status-page incidents resolved %d times; want %d", len(h.pages.ids), tc.resolved)
+				}
+			})
+		})
+	}
+}
+
+// A monitor can be edited or paused while it is down.
+func TestOutageThroughMonitorChanges(t *testing.T) {
+	for _, tc := range []struct{ name, steps, sent string }{
+		{"more retries", "up down more-retries down down down down", "DOWN"},
+		{"more retries, then repaired", "up down more-retries down up", "DOWN UP"},
+		{"more retries count for the next outage", "up down more-retries down up down down down down", "DOWN UP"},
+		{"more retries while a step waits", "policy up down more-retries down wait down", "DOWN step"},
+		{"paused before the step is due", "policy up down pause wait wait", "DOWN"},
+		{"still down when it is active again", "policy up down pause wait resume down wait", "DOWN step"},
+		{"repaired when it is active again", "policy up down pause wait resume up wait", "DOWN UP"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				if sent := newDirectHub(t).run(t, tc.steps); sent != tc.sent {
+					t.Errorf("sent %q; want %q", sent, tc.sent)
 				}
 			})
 		})

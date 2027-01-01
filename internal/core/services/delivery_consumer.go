@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"log/slog"
 	"maps"
+	"net"
 	"slices"
 	"strings"
 	"sync"
@@ -775,8 +776,33 @@ func (c *DeliveryOutboxConsumer) executeSendAndFinish(
 		}
 		return fmt.Errorf("finish delivery outcome: %w", err)
 	}
+	if sendErr == nil {
+		c.markInitialNotified(ctx, delivery, now)
+	}
 
 	return nil
+}
+
+// markInitialNotified records on the alert that the outage was announced. The queue does not
+// need this, but a hub that is set up without remote probes later sends its alerts during
+// the checks, and it would announce every open outage without this mark again.
+func (c *DeliveryOutboxConsumer) markInitialNotified(ctx context.Context, delivery domain.QueuedDelivery, at time.Time) {
+	recorder, ok := c.alerts.(ports.AlertInitialNotificationRecorder)
+	if !ok || delivery.ProbeID != domain.LocalProbeID || delivery.EventKind != domain.DeliveryEventStatusChange ||
+		delivery.CheckStatus != domain.StatusDown || delivery.EscalationStep != 0 {
+		return
+	}
+	open, err := c.alerts.GetOpenByMonitorID(ctx, delivery.MonitorID)
+	if errors.Is(err, ports.ErrNotFound) {
+		return
+	}
+	if err == nil && open.SourceAlertID == delivery.SourceAlertID && open.InitialNotifiedAt == nil {
+		err = recorder.MarkInitialNotified(ctx, open.ID, at)
+	}
+	if err != nil {
+		slog.Warn("delivery consumer: mark initial notified failed",
+			"monitor_id", delivery.MonitorID, "delivery_id", delivery.DeliveryID, "error", err)
+	}
 }
 
 func (c *DeliveryOutboxConsumer) buildAlertContext(
@@ -985,19 +1011,39 @@ func ClassifyDeliveryError(err error) (code string, transient bool) {
 	if err == nil {
 		return "", false
 	}
-	s := strings.ToLower(err.Error())
-	switch {
-	case errors.Is(err, context.DeadlineExceeded) || strings.Contains(s, "timeout") || strings.Contains(s, "deadline"):
+	if errors.Is(err, context.DeadlineExceeded) {
 		return domain.ErrCodeNetworkTimeout, true
-	case strings.Contains(s, "connection refused") || strings.Contains(s, "connection reset") || strings.Contains(s, "dial"):
+	}
+	var refused *domain.ProviderError
+	if errors.As(err, &refused) {
+		return refused.Code, refused.Transient
+	}
+	// An address can hold any word, so a failed connection is recognized by its type.
+	var network net.Error
+	if errors.As(err, &network) {
+		if network.Timeout() {
+			return domain.ErrCodeNetworkTimeout, true
+		}
 		return domain.ErrCodeConnectionRefused, true
-	case strings.Contains(s, "rate limit") || strings.Contains(s, "too many requests") || strings.Contains(s, "429"):
+	}
+	s := strings.ToLower(err.Error())
+	has := func(words ...string) bool {
+		return slices.ContainsFunc(words, func(word string) bool { return strings.Contains(s, word) })
+	}
+	switch {
+	case has("tls: ", "x509: "): // a certificate's text can hold any word as well
+		return domain.ErrCodeProviderError, true
+	case has("timeout", "deadline"):
+		return domain.ErrCodeNetworkTimeout, true
+	case has("connection refused", "connection reset", "dial"):
+		return domain.ErrCodeConnectionRefused, true
+	case has("rate limit", "too many requests"):
 		return domain.ErrCodeRateLimited, true
-	case strings.Contains(s, "unauthorized") || strings.Contains(s, "forbidden") || strings.Contains(s, "401") || strings.Contains(s, "403") || strings.Contains(s, "auth"):
+	case has("unauthorized", "forbidden", "authentication"):
 		return domain.ErrCodeAuthFailed, false
-	case strings.Contains(s, "bad request") || strings.Contains(s, "invalid") || strings.Contains(s, "400"):
+	case has("bad request", "invalid"):
 		return domain.ErrCodeBadRequest, false
-	case strings.Contains(s, "500") || strings.Contains(s, "502") || strings.Contains(s, "503") || strings.Contains(s, "504") || strings.Contains(s, "bad gateway") || strings.Contains(s, "service unavailable"):
+	case has("bad gateway", "service unavailable"):
 		return domain.ErrCodeProviderServerError, true
 	default:
 		return domain.ErrCodeProviderError, true
