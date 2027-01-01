@@ -437,6 +437,13 @@ func newTestSubscriptionService(
 	return NewSubscriptionService(pages, subs, notifs, tokens, mailer, &subFakePasswords{}, publicURL)
 }
 
+// waitForMail lets announcements finish that are sent in the background.
+func waitForMail(svc any) {
+	if s, ok := svc.(interface{ waitForMail() }); ok {
+		s.waitForMail()
+	}
+}
+
 func seedSMTPPage(pages *subFakePageRepo, subs *subFakeSubRepo, notifs *subFakeNotifRepo) *domain.StatusPage {
 	sp := pages.seed(&domain.StatusPage{
 		Slug: "acme", Title: "Acme Status", Published: true,
@@ -686,6 +693,7 @@ func TestNotifyIncident_ChannelFailureIsReportedNotSwallowed(t *testing.T) {
 
 		_ = svc.NotifyIncidentCreated(context.Background(),
 			&domain.Incident{ID: 5, StatusPageID: sp.ID, Title: "DB down", Active: true})
+		waitForMail(svc)
 
 		if logs.Len() == 0 {
 			t.Fatal("channel lookup failed but nothing was logged: subscriber email " +
@@ -707,6 +715,7 @@ func TestNotifyIncident_ChannelFailureIsReportedNotSwallowed(t *testing.T) {
 
 		_ = svc.NotifyIncidentCreated(context.Background(),
 			&domain.Incident{ID: 6, StatusPageID: sp.ID, Title: "DB down", Active: true})
+		waitForMail(svc)
 
 		if logs.Len() == 0 {
 			t.Fatal("SMTP channel was deactivated but the fan-out reported nothing")
@@ -725,6 +734,7 @@ func TestNotifyIncident_ChannelFailureIsReportedNotSwallowed(t *testing.T) {
 			&domain.Incident{ID: 7, StatusPageID: sp.ID, Title: "DB down", Active: true}); err != nil {
 			t.Fatalf("a page with no subscription channel must skip without error, got: %v", err)
 		}
+		waitForMail(svc)
 		if mailer.count() != 0 {
 			t.Fatalf("unconfigured page sent %d mails", mailer.count())
 		}
@@ -750,6 +760,7 @@ func TestNotifyIncident_OpenAndResolveOnce(t *testing.T) {
 	if err := svc.NotifyIncidentCreated(ctx, inc); err != nil {
 		t.Fatal(err)
 	}
+	waitForMail(svc)
 	if mailer.count() != before+1 {
 		t.Fatalf("want one create mail, got %d", mailer.count()-before)
 	}
@@ -764,6 +775,7 @@ func TestNotifyIncident_OpenAndResolveOnce(t *testing.T) {
 	if err := svc.NotifyIncidentResolved(ctx, inc); err != nil {
 		t.Fatal(err)
 	}
+	waitForMail(svc)
 	if mailer.count() != before+2 {
 		t.Fatalf("want one resolve mail, got %d", mailer.count()-before)
 	}
@@ -794,6 +806,7 @@ func TestNotifyIncidentUpdated_IncludesStatusAndContent(t *testing.T) {
 	if err := svc.NotifyIncidentUpdated(ctx, inc, update); err != nil {
 		t.Fatal(err)
 	}
+	waitForMail(svc)
 	if mailer.count() != before+1 {
 		t.Fatalf("want one update mail, got %d", mailer.count()-before)
 	}
@@ -844,6 +857,7 @@ func TestNotifyMaintenance_DedupeAndZeroMonitors(t *testing.T) {
 	before := mailer.count()
 	// Zero monitors → nothing.
 	_ = svc.NotifyMaintenanceScheduled(ctx, &domain.MaintenanceWindow{Title: "x", Strategy: "single"}, nil)
+	waitForMail(svc)
 	if mailer.count() != before {
 		t.Fatal("zero monitors must not send")
 	}
@@ -852,6 +866,7 @@ func TestNotifyMaintenance_DedupeAndZeroMonitors(t *testing.T) {
 	_ = svc.NotifyMaintenanceScheduled(ctx, &domain.MaintenanceWindow{
 		Title: "Nightly", Description: "reboot", Strategy: "single",
 	}, []int64{100, 200, 200})
+	waitForMail(svc)
 	// 2 pages × 1 subscriber each = 2 mails (sp1 has fan@? wait acme has a@b.co, sp2 has a@b.co)
 	if mailer.count() != before+2 {
 		t.Fatalf("want 2 maintenance mails (deduped pages), got %d", mailer.count()-before)

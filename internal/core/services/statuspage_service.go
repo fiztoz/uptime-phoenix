@@ -258,9 +258,7 @@ func (s *StatusPageService) Create(ctx context.Context, sp *domain.StatusPage) e
 	if err := validateStatusPageBranding(sp); err != nil {
 		return err
 	}
-	// F3.5: default show_powered_by true when the caller left it unset via zero value.
-	// Handlers that intentionally hide branding pass ShowPoweredBy=false after binding *bool.
-	// Create always receives an explicit value from the handler once F3.5 is wired.
+	// ShowPoweredBy is stored as given: the caller applies the default (true).
 	return s.repo.Create(ctx, sp)
 }
 

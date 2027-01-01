@@ -12,6 +12,7 @@ import (
 	"fmt"
 	"net/url"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -420,6 +421,11 @@ func (s *AuthService) groupsAllowed(groups []string) bool {
 	return anyGroupMatch(groups, s.oidcPolicy.AllowedGroups)
 }
 
+// namesAGroup reports whether a setting names at least one group.
+func namesAGroup(groups []string) bool {
+	return slices.ContainsFunc(groups, func(g string) bool { return strings.TrimSpace(g) != "" })
+}
+
 func anyGroupMatch(have, want []string) bool {
 	set := make(map[string]struct{}, len(have))
 	for _, g := range have {
@@ -434,41 +440,34 @@ func anyGroupMatch(have, want []string) bool {
 }
 
 // syncOIDCPermissions updates is_admin, capability flags, and OIDC-mapped grants.
+// The identity provider decides only the rights that have a group configured.
+// Every other right stays as an administrator set it in Phoenix.
 func (s *AuthService) syncOIDCPermissions(ctx context.Context, user *domain.User, groups []string) error {
-	isAdmin := anyGroupMatch(groups, s.oidcPolicy.AdminGroups)
-	caps := UserCapabilities{
-		CanManageNotifications:    anyGroupMatch(groups, s.oidcPolicy.CapNotificationsGroups),
-		CanManageMaintenance:      anyGroupMatch(groups, s.oidcPolicy.CapMaintenanceGroups),
-		CanCreateMonitors:         anyGroupMatch(groups, s.oidcPolicy.CapCreateMonitorsGroups),
-		CanCreateTopLevelMonitors: anyGroupMatch(groups, s.oidcPolicy.CapCreateTopLevelMonitorsGroups),
-		CanCreateGroups:           anyGroupMatch(groups, s.oidcPolicy.CapCreateGroupsGroups),
-		CanEditGroupMetadata:      anyGroupMatch(groups, s.oidcPolicy.CapEditGroupMetadataGroups),
-		CanViewExtensions:         anyGroupMatch(groups, s.oidcPolicy.CapViewExtensionsGroups),
-		CanViewAllMonitors:        anyGroupMatch(groups, s.oidcPolicy.CapViewAllMonitorsGroups),
+	previousView, changed := user.CanViewExtensions, false
+	for _, right := range []struct {
+		held   *bool
+		groups []string
+	}{
+		{&user.IsAdmin, s.oidcPolicy.AdminGroups},
+		{&user.CanManageNotifications, s.oidcPolicy.CapNotificationsGroups},
+		{&user.CanManageMaintenance, s.oidcPolicy.CapMaintenanceGroups},
+		{&user.CanCreateMonitors, s.oidcPolicy.CapCreateMonitorsGroups},
+		{&user.CanCreateTopLevelMonitors, s.oidcPolicy.CapCreateTopLevelMonitorsGroups},
+		{&user.CanCreateGroups, s.oidcPolicy.CapCreateGroupsGroups},
+		{&user.CanEditGroupMetadata, s.oidcPolicy.CapEditGroupMetadataGroups},
+		{&user.CanViewExtensions, s.oidcPolicy.CapViewExtensionsGroups},
+		{&user.CanViewAllMonitors, s.oidcPolicy.CapViewAllMonitorsGroups},
+	} {
+		if !namesAGroup(right.groups) {
+			continue
+		}
+		if member := anyGroupMatch(groups, right.groups); *right.held != member {
+			*right.held, changed = member, true
+		}
 	}
 
-	viewChanged := user.CanViewExtensions != caps.CanViewExtensions
-	changed := user.IsAdmin != isAdmin ||
-		user.CanManageNotifications != caps.CanManageNotifications ||
-		user.CanManageMaintenance != caps.CanManageMaintenance ||
-		user.CanCreateMonitors != caps.CanCreateMonitors ||
-		user.CanCreateTopLevelMonitors != caps.CanCreateTopLevelMonitors ||
-		user.CanCreateGroups != caps.CanCreateGroups ||
-		user.CanEditGroupMetadata != caps.CanEditGroupMetadata ||
-		viewChanged ||
-		user.CanViewAllMonitors != caps.CanViewAllMonitors
-
 	if changed {
-		user.IsAdmin = isAdmin
-		user.CanManageNotifications = caps.CanManageNotifications
-		user.CanManageMaintenance = caps.CanManageMaintenance
-		user.CanCreateMonitors = caps.CanCreateMonitors
-		user.CanCreateTopLevelMonitors = caps.CanCreateTopLevelMonitors
-		user.CanCreateGroups = caps.CanCreateGroups
-		user.CanEditGroupMetadata = caps.CanEditGroupMetadata
-		user.CanViewExtensions = caps.CanViewExtensions
-		user.CanViewAllMonitors = caps.CanViewAllMonitors
-		if err := updateUserWithAccess(ctx, s.users, user, viewChanged, false); err != nil {
+		if err := updateUserWithAccess(ctx, s.users, user, user.CanViewExtensions != previousView, false); err != nil {
 			return fmt.Errorf("update user flags: %w", err)
 		}
 		s.userChanged(user.ID)
@@ -481,53 +480,55 @@ func (s *AuthService) syncOIDCPermissions(ctx context.Context, user *domain.User
 }
 
 // syncOIDCGrants applies only the grants listed in GrantMap. Admin-UI grants
-// outside the map are never touched.
+// outside the map are never touched. Several groups may name the same resource:
+// the user then gets the widest grant of the groups they are in.
 func (s *AuthService) syncOIDCGrants(ctx context.Context, userID int64, groups []string) error {
-	memberOf := make(map[string]struct{}, len(groups))
-	for _, g := range groups {
-		memberOf[strings.ToLower(strings.TrimSpace(g))] = struct{}{}
+	type resource struct {
+		folder bool
+		id     int64
 	}
-
+	type grant struct{ held, descendants bool }
+	grants := make(map[resource]grant, len(s.oidcPolicy.GrantMap))
+	var order []resource
 	for _, m := range s.oidcPolicy.GrantMap {
-		key := strings.ToLower(strings.TrimSpace(m.IDPGroup))
-		if key == "" || m.ResourceID <= 0 {
+		if strings.TrimSpace(m.IDPGroup) == "" || m.ResourceID <= 0 {
 			continue
 		}
-		_, inGroup := memberOf[key]
+		key := resource{id: m.ResourceID}
 		switch strings.ToLower(m.ResourceType) {
 		case "group", "monitor_group", "folder":
-			if inGroup {
-				include := m.IncludeDescendants
-				// Default true when the mapping does not set a preference —
-				// zero value of bool is false, so we treat unset as true by
-				// convention in ParseOIDCGrantMap (always sets explicitly).
-				p := &domain.UserPermission{
-					UserID:             userID,
-					GroupID:            &m.ResourceID,
-					IncludeDescendants: include,
-				}
-				if err := s.oidcPerms.Grant(ctx, p); err != nil {
-					return fmt.Errorf("grant group %d: %w", m.ResourceID, err)
-				}
-			} else {
-				if err := s.oidcPerms.RevokeGroup(ctx, userID, m.ResourceID); err != nil {
-					return fmt.Errorf("revoke group %d: %w", m.ResourceID, err)
-				}
-			}
+			key.folder = true
 		case "monitor":
-			if inGroup {
-				p := &domain.UserPermission{
-					UserID:    userID,
-					MonitorID: &m.ResourceID,
-				}
-				if err := s.oidcPerms.Grant(ctx, p); err != nil {
-					return fmt.Errorf("grant monitor %d: %w", m.ResourceID, err)
-				}
-			} else {
-				if err := s.oidcPerms.RevokeMonitor(ctx, userID, m.ResourceID); err != nil {
-					return fmt.Errorf("revoke monitor %d: %w", m.ResourceID, err)
-				}
-			}
+		default:
+			continue
+		}
+		total, seen := grants[key]
+		if !seen {
+			order = append(order, key)
+		}
+		if anyGroupMatch(groups, []string{m.IDPGroup}) {
+			total.held = true
+			// ParseOIDCGrantMap always sets IncludeDescendants explicitly.
+			total.descendants = total.descendants || m.IncludeDescendants
+		}
+		grants[key] = total
+	}
+
+	for _, key := range order {
+		total, id := grants[key], key.id
+		var err error
+		switch {
+		case key.folder && total.held:
+			err = s.oidcPerms.Grant(ctx, &domain.UserPermission{UserID: userID, GroupID: &id, IncludeDescendants: total.descendants})
+		case key.folder:
+			err = s.oidcPerms.RevokeGroup(ctx, userID, id)
+		case total.held:
+			err = s.oidcPerms.Grant(ctx, &domain.UserPermission{UserID: userID, MonitorID: &id})
+		default:
+			err = s.oidcPerms.RevokeMonitor(ctx, userID, id)
+		}
+		if err != nil {
+			return fmt.Errorf("sync grant (folder %t) %d: %w", key.folder, id, err)
 		}
 	}
 	return nil

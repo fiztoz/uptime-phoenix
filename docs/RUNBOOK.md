@@ -530,9 +530,9 @@ The following defaults are the `internal/bootstrap/config.go` struct-tag default
 | `OIDC_JIT_ENABLED` | `true` | Create Uptime Phoenix users on first successful OIDC login. |
 | `OIDC_LINK_BY_EMAIL` | `false` | Link an unlinked existing user when the IdP asserts a **verified** email matching the username. |
 | `OIDC_ALLOWED_GROUPS` | empty | When non-empty, require membership in at least one listed IdP group. |
-| `OIDC_ADMIN_GROUPS` | empty | IdP groups that set `is_admin` on every login. |
-| `OIDC_CAP_*_GROUPS` | empty | IdP groups for capability flags (`NOTIFICATIONS`, `MAINTENANCE`, `CREATE_MONITORS`, `CREATE_TOP_LEVEL_MONITORS`, `CREATE_GROUPS`, `EDIT_GROUP_METADATA`, `VIEW_EXTENSIONS`, `VIEW_ALL_MONITORS`). `VIEW_ALL_MONITORS` is read-only visibility of every monitor/group; it does not grant write. |
-| `OIDC_GRANT_MAP` | empty | Scoped grants: `idp-group:group:<id>,idp-team:monitor:<id>` (optional `:shallow`). |
+| `OIDC_ADMIN_GROUPS` | empty | IdP groups that decide `is_admin` on every login: members get it, others lose it. Empty: SSO leaves `is_admin` as it is set in Uptime Phoenix. |
+| `OIDC_CAP_*_GROUPS` | empty | IdP groups for capability flags (`NOTIFICATIONS`, `MAINTENANCE`, `CREATE_MONITORS`, `CREATE_TOP_LEVEL_MONITORS`, `CREATE_GROUPS`, `EDIT_GROUP_METADATA`, `VIEW_EXTENSIONS`, `VIEW_ALL_MONITORS`). `VIEW_ALL_MONITORS` is read-only visibility of every monitor/group; it does not grant write. A flag without groups stays as it is set in Uptime Phoenix. |
+| `OIDC_GRANT_MAP` | empty | Scoped grants: `idp-group:group:<id>,idp-team:monitor:<id>` (optional `:shallow`). When several groups name the same folder or monitor, one membership is enough and the widest grant applies. |
 
 ### OIDC SSO (break-glass and IdP outage)
 
@@ -544,7 +544,8 @@ one admin account with a strong local password (and TOTP) for recovery:
 2. **Lost admin via group sync** — if `OIDC_ADMIN_GROUPS` is set, losing that IdP group removes
    `is_admin` on the next SSO login. Local login does **not** re-sync groups, so a local admin
    password remains the recovery path. Update IdP membership or use local login to promote
-   another admin via `/api/users`.
+   another admin via `/api/users`. Emptying an `OIDC_*_GROUPS` setting takes no right away:
+   accounts keep what they have until an admin changes it under **Settings → Users**.
 3. **JIT disabled** — set `OIDC_JIT_ENABLED=false` and pre-create users; optional
    `OIDC_LINK_BY_EMAIL=true` links by verified email once. Unknown subjects get
    `no_account` on the login page.

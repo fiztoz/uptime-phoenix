@@ -795,7 +795,7 @@
   "maintenance_form_timezone_label": "Timezone",
   "maintenance_form_timezone_help": "IANA timezone used to evaluate the cron expression (fixed single windows stay absolute UTC).",
   "maintenance_form_affected_monitors": "Affected monitors",
-  "maintenance_form_affected_monitors_help": "Leave empty to apply to all monitors (when supported by backend).",
+  "maintenance_form_affected_monitors_help": "ช่วงบำรุงรักษาที่ไม่ได้เลือกมอนิเตอร์จะไม่ระงับการแจ้งเตือนใด ๆ หากต้องการให้ครอบคลุมมอนิเตอร์ทุกตัวในรายการ ให้เลือกทั้งหมด",
   "maintenance_form_no_monitors_loaded": "No monitors loaded.",
   "maintenance_form_save_changes": "บันทึกการเปลี่ยนแปลง",
   "settings_title": "ตั้งค่า",
