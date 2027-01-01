@@ -5,7 +5,6 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"io"
 	"net/http"
 	"net/url"
 	"time"
@@ -34,6 +33,8 @@ func (BarkSender) Send(ctx context.Context, config map[string]any, alert domain.
 	serverURL, _ := config["server_url"].(string)
 	deviceKey, _ := config["device_key"].(string)
 
+	// A push message holds 4 KB in all, and one character takes up to three bytes.
+	alert = shortenAlert(alert, 900)
 	var title, body string
 	if isAuxiliaryAlert(alert) {
 		title = fmt.Sprintf("%s %s", alertEmoji(alert), alertTitle(alert))
@@ -55,7 +56,7 @@ func (BarkSender) Send(ctx context.Context, config map[string]any, alert domain.
 	// Bark supports both GET and POST. Use POST for reliability.
 	payload, _ := json.Marshal(map[string]any{
 		"title": title,
-		"body":  body,
+		"body":  domain.StorableText(body, 3000),
 		"group": "Phoenix",
 		"icon":  "",
 		"sound": "",
@@ -83,8 +84,7 @@ func (BarkSender) Send(ctx context.Context, config map[string]any, alert domain.
 	defer func() { _ = resp.Body.Close() }()
 
 	if resp.StatusCode != http.StatusOK {
-		b, _ := io.ReadAll(resp.Body)
-		return fmt.Errorf("bark: api error status %d: %s", resp.StatusCode, string(b))
+		return providerStatusError("bark: api error", resp)
 	}
 	return nil
 }

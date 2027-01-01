@@ -31,6 +31,20 @@ at the bottom.
 - A request that is refused stops at its error. Some requests went on after it and sent a
   second answer.
 - The error text of a failed notification no longer contains the address of the channel.
+- **An outage with a long message is recorded and alerted.** With remote probes enabled, a check
+  result with more than 4,096 bytes of text was refused, so the monitor stayed up. An HTTP
+  monitor that saves the error page could reach that. Longer texts are now cut.
+- **Discord, Telegram, Slack, LINE and Bark get long alerts.** They refuse a text over their
+  limit, so Phoenix shortens it. The link to acknowledge the alert stays whole.
+- **Telegram alerts arrive when a name or message contains `_`, `*`, `[` or a backtick.** Phoenix
+  no longer sends them as Markdown. The name and the status are still bold.
+- **E-mail alerts reach several addresses**, separated by commas as the form says. “Use TLS: No”
+  now works too: Phoenix then also uses a server that offers no encryption.
+- A ping monitor no longer goes down because one of its packets got lost.
+- Microsoft Teams workflows that answer 202 count as sent, so they no longer get the same alert
+  up to five times. A message that Feishu refuses counts as failed.
+- A failed send is repeated or given up by the provider's answer, and no longer by words such as
+  “auth” in an address or a text. Only a refused message (400) and refused credentials are final.
 
 ### Changed
 
