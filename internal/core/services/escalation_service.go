@@ -800,7 +800,13 @@ func (s *EscalationService) runOne(ctx context.Context, e *domain.AlertEscalatio
 	}
 
 	if s.outbox == nil {
-		hold, err := s.onHold(ctx, e.MonitorID)
+		if monitor == nil {
+			monitor, err = s.monitors.GetByID(ctx, e.MonitorID)
+			if err != nil {
+				return false, fmt.Errorf("read monitor: %w", err)
+			}
+		}
+		hold, err := s.onHold(ctx, monitor)
 		if err != nil {
 			return false, err
 		}
@@ -823,13 +829,6 @@ func (s *EscalationService) runOne(ctx context.Context, e *domain.AlertEscalatio
 		return s.outbox.CommitEscalationStep(ctx, plan)
 	}
 
-	if monitor == nil {
-		var err error
-		monitor, err = s.monitors.GetByID(ctx, e.MonitorID)
-		if err != nil {
-			return false, fmt.Errorf("read monitor: %w", err)
-		}
-	}
 	ackURL := ""
 	includeAckURL := false
 	if s.publicURL != "" {
@@ -889,11 +888,15 @@ func (s *EscalationService) runOne(ctx context.Context, e *domain.AlertEscalatio
 // to end, not that the monitor is still down: during a maintenance window it can be repaired
 // without a check that notices. The first check after the window decides. It resolves the
 // alert, which cancels the ladder, or it finds the monitor DOWN and the step goes out.
-func (s *EscalationService) onHold(ctx context.Context, monitorID int64) (bool, error) {
+// A paused monitor has no checks, so the step waits until the monitor is active again.
+func (s *EscalationService) onHold(ctx context.Context, monitor *domain.Monitor) (bool, error) {
+	if !monitor.Active {
+		return true, nil
+	}
 	if s.maintenance != nil {
-		if active, err := s.maintenance.IsActive(ctx, monitorID); err != nil {
+		if active, err := s.maintenance.IsActive(ctx, monitor.ID); err != nil {
 			slog.Warn("escalation service: maintenance check failed, escalating anyway",
-				"monitor_id", monitorID, "error", err)
+				"monitor_id", monitor.ID, "error", err)
 		} else if active {
 			return true, nil
 		}
@@ -901,7 +904,7 @@ func (s *EscalationService) onHold(ctx context.Context, monitorID int64) (bool, 
 	if s.heartbeats == nil {
 		return false, nil
 	}
-	latest, err := s.heartbeats.GetLatest(ctx, monitorID)
+	latest, err := s.heartbeats.GetLatest(ctx, monitor.ID)
 	if errors.Is(err, ports.ErrNotFound) {
 		return false, nil // Its history was cleared.
 	}

@@ -50,7 +50,8 @@ type Alert struct {
 	// on the legacy in-process path. Nil on an open alert means that no channel
 	// was active, or that the process stopped between opening the alert and calling
 	// the providers. The next DOWN check with an active channel sends it
-	// (at-least-once). Durable outbox delivery leaves it nil.
+	// (at-least-once). Durable outbox delivery does not use it, and sets it when a
+	// channel has accepted the alert.
 	InitialNotifiedAt *time.Time
 	CreatedAt         time.Time
 	UpdatedAt         time.Time

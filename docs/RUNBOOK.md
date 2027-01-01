@@ -382,7 +382,8 @@ rehearsal showed exactly that.
 | Event bus | Set the same `REDIS_URL` on every API and worker. Without Redis, each process gets its own in-memory bus: heartbeats persist, but API WebSocket clients do not receive worker events. |
 | API scaling | API replicas are stateless with respect to monitor data. Put them behind one Service/Ingress and retain WebSocket upgrade/timeouts. The rolling-restart soak is **validated** — see §4.1: clients reconnect using the frontend's normal backoff and lose no heartbeats, because the worker never stops writing to the DB while an API pod restarts. |
 | Worker sharding | Give every worker a unique non-empty `WORKER_ID`. That selects the DB-leased scheduler. Set `SHARD_BATCH_SIZE`, `SHARD_LEASE_TTL`, and `SHARD_POLL_EVERY` consistently. Keep poll interval comfortably below lease TTL. |
-| Lease failure | Graceful shutdown releases the worker's leases. After a crash, another worker can claim them only after `SHARD_LEASE_TTL`; reduce TTL carefully because slow checks still need ownership stability. |
+| Share of a worker | A worker takes up to `SHARD_BATCH_SIZE` monitors. Monitors that stay free, because all workers are full or too few are running, are not left unchecked: a full worker takes more of them after three polls and logs a warning. It keeps them until it stops, so add workers or raise the value if you see this warning. |
+| Lease failure | Graceful shutdown waits up to 10 seconds for running checks and then releases the worker's leases, so the others take over at their next poll. After a crash, another worker can claim them only after `SHARD_LEASE_TTL`; reduce TTL carefully because slow checks still need ownership stability. |
 | Migration order | The API must migrate first. In the supplied split stack, `api-ready-gate` blocks workers; preserve that ordering in custom deployments. |
 
 The Helm chart enables worker IDs and lease settings with:
@@ -513,7 +514,7 @@ The following defaults are the `internal/bootstrap/config.go` struct-tag default
 | `OTEL_EXPORTER_OTLP_ENDPOINT` | empty | Enables optional OTLP HTTP export when set. |
 | `OTEL_SERVICE_NAME` | `phoenix` | OpenTelemetry service name. |
 | `WORKER_ID` | empty | Non-empty unique ID selects the sharded, DB-leased scheduler. Empty selects the local scheduler. |
-| `SHARD_BATCH_SIZE` | `200` | Maximum monitors claimed by one sharded worker. |
+| `SHARD_BATCH_SIZE` | `200` | Monitors of one sharded worker. It takes more only if no other worker has room. |
 | `SHARD_LEASE_TTL` | `300` | Lease lifetime in seconds. |
 | `SHARD_POLL_EVERY` | `30` | Claim/refresh interval in seconds. |
 | `HEARTBEAT_RETENTION_DAYS` | `180` | Raw-heartbeat retention. Set `0` to disable retention deletion. |

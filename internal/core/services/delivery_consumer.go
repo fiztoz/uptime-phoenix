@@ -775,8 +775,33 @@ func (c *DeliveryOutboxConsumer) executeSendAndFinish(
 		}
 		return fmt.Errorf("finish delivery outcome: %w", err)
 	}
+	if sendErr == nil {
+		c.markInitialNotified(ctx, delivery, now)
+	}
 
 	return nil
+}
+
+// markInitialNotified records on the alert that the outage was announced. The queue does not
+// need this, but a hub that is set up without remote probes later sends its alerts during
+// the checks, and it would announce every open outage without this mark again.
+func (c *DeliveryOutboxConsumer) markInitialNotified(ctx context.Context, delivery domain.QueuedDelivery, at time.Time) {
+	recorder, ok := c.alerts.(ports.AlertInitialNotificationRecorder)
+	if !ok || delivery.ProbeID != domain.LocalProbeID || delivery.EventKind != domain.DeliveryEventStatusChange ||
+		delivery.CheckStatus != domain.StatusDown || delivery.EscalationStep != 0 {
+		return
+	}
+	open, err := c.alerts.GetOpenByMonitorID(ctx, delivery.MonitorID)
+	if errors.Is(err, ports.ErrNotFound) {
+		return
+	}
+	if err == nil && open.SourceAlertID == delivery.SourceAlertID && open.InitialNotifiedAt == nil {
+		err = recorder.MarkInitialNotified(ctx, open.ID, at)
+	}
+	if err != nil {
+		slog.Warn("delivery consumer: mark initial notified failed",
+			"monitor_id", delivery.MonitorID, "delivery_id", delivery.DeliveryID, "error", err)
+	}
 }
 
 func (c *DeliveryOutboxConsumer) buildAlertContext(

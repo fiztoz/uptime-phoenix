@@ -25,7 +25,9 @@ func EvaluateRetry(previous *domain.RetryState, rawStatus domain.Status, maxRetr
 				state.DownCount++
 			}
 		}
-		if maxRetries > 0 && state.DownCount <= maxRetries {
+		// A confirmed outage stays DOWN, also if the monitor has more retries by now.
+		confirmed := previous != nil && previous.Status == domain.StatusDown
+		if maxRetries > 0 && state.DownCount <= maxRetries && !confirmed {
 			state.Status = domain.StatusPending
 		}
 	}

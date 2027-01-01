@@ -368,7 +368,7 @@ func (e *groupEval) loadMonitors(ctx context.Context) error {
 		return nil
 	}
 	// UserID 0 = the whole install. A folder's status must be derived from ALL of
-	// its children, not just those owned by or visible to anyone in particular —
+	// its active children, not just those owned by or visible to anyone in particular —
 	// see MonitorGroupService.ResolveStatuses for the same reasoning.
 	monitors, err := e.svc.monitors.List(ctx, ports.MonitorFilter{})
 	if err != nil {
@@ -377,8 +377,8 @@ func (e *groupEval) loadMonitors(ctx context.Context) error {
 	e.monitorsByGroup = make(map[int64][]*domain.Monitor)
 	ids := make([]int64, 0, len(monitors))
 	for _, m := range monitors {
-		if m.GroupID == nil {
-			continue
+		if m.GroupID == nil || !m.Active {
+			continue // The last result of a paused monitor says nothing about now.
 		}
 		e.monitorsByGroup[*m.GroupID] = append(e.monitorsByGroup[*m.GroupID], m)
 		ids = append(ids, m.ID)
