@@ -15,6 +15,7 @@ import { tagsCatalog } from "#lib/api/tags.js";
 import { dashboardInsights } from "#lib/api/insights.js";
 import { clearMonitorSnapshotCache } from "#lib/monitor-snapshot-cache.js";
 import { webauthnApi } from "#lib/api/webauthn.js";
+import { endsSession } from "#lib/session-check.js";
 import { toast } from "svelte-sonner";
 import { CONSENT_LOGIN_PATH } from "#lib/oauth/consent.js";
 import { webMcpConsent } from "#lib/stores/webmcpConsent.svelte.js";
@@ -137,12 +138,17 @@ function createAuthStore() {
     });
   }
 
-  async function loadUser(): Promise<void> {
-    if (typeof localStorage === "undefined") return;
+  /**
+   * Restores the signed-in user from the stored session. Returns false when the
+   * hub gave no answer about it: the session then stays as it is, and the
+   * caller asks again later.
+   */
+  async function loadUser(): Promise<boolean> {
+    if (typeof localStorage === "undefined") return true;
     const stored = localStorage.getItem("phoenix_jwt");
     if (!stored) {
       user = null;
-      return;
+      return true;
     }
     try {
       api.setAuthHeader(stored);
@@ -150,6 +156,7 @@ function createAuthStore() {
       user = res.user;
       jwt = stored;
     } catch (err) {
+      if (!endsSession(err)) return false;
       user = null;
       jwt = null;
       api.clearAuthHeader();
@@ -159,6 +166,7 @@ function createAuthStore() {
       tagsCatalog.clear();
       dashboardInsights.clear();
     }
+    return true;
   }
 
   async function setup2FA(factorTicket: string): Promise<Setup2FAResponse> {

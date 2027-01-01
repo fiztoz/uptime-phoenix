@@ -15,7 +15,7 @@ type UserModel struct {
 	ID                        int64  `bun:"id,pk,autoincrement"`
 	Username                  string `bun:"username,notnull"`
 	AuthHash                  string `bun:"password_hash,notnull"` // bcrypt hash from auth adapter
-	Active                    bool   `bun:"active,notnull,default:true"`
+	Active                    bool   `bun:"active,notnull"`        // No bun default: a zero value would become DEFAULT (true).
 	IsAdmin                   bool   `bun:"is_admin,notnull,default:false"`
 	CanManageNotifications    bool   `bun:"can_manage_notifications,notnull,default:false"`
 	CanManageMaintenance      bool   `bun:"can_manage_maintenance,notnull,default:false"`

@@ -141,6 +141,7 @@ func (S3Checker) Check(ctx context.Context, config map[string]any) (ports.CheckR
 	if err != nil {
 		return ports.CheckResult{Status: domain.StatusDown, Message: fmt.Sprintf("http client: %s", err.Error())}, nil
 	}
+	defer client.CloseIdleConnections()
 
 	req, err := newS3Request(ctx, opts, time.Now().UTC())
 	if err != nil {

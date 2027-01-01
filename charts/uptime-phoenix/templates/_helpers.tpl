@@ -763,6 +763,23 @@ Shared Phoenix application env (security, observability, rate limits).
 {{- end }}
 
 {{/*
+config.env for the worker Deployment. Left out is what only a process with the
+web API uses, because some of it needs files or hosts that the worker does not
+have, and what gives the worker its role: MODE and the worker.shards values.
+*/}}
+{{- define "phoenix.workerExtraEnv" -}}
+{{- $env := list }}
+{{- range .Values.config.env | default list }}
+{{- if not (regexMatch "^(MODE|HOST|PORT|WORKER_ID|TRUSTED_PROXY_CIDRS|PROBE_INSTALL_ARTIFACT_DIR|PROBE_STAGE_AUTHORITY_KEY_FILE|PHOENIX_EXTENSION_LAUNCH_SECRET_DIR|(SHARD|BOOTSTRAP|MCP|OIDC|WEBAUTHN|WS|CORS|RATE_LIMIT|PROBE_SSH)_.*)$" .name) }}
+{{- $env = append $env . }}
+{{- end }}
+{{- end }}
+{{- with $env }}
+{{- toYaml . }}
+{{- end }}
+{{- end }}
+
+{{/*
 Stable fingerprint of values that become Secrets consumed as env by the
 Phoenix API / worker (and the all-in-one Deployment).
 

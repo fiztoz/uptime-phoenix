@@ -125,7 +125,7 @@ type StatusPageModel struct {
 	DashboardStyle       string    `bun:"dashboard_style,notnull,default:'full'"`
 	ShowTags             bool      `bun:"show_tags,notnull,default:false"`
 	AutoResolveIncidents bool      `bun:"auto_resolve_incidents,notnull,default:false"`
-	ShowPoweredBy        bool      `bun:"show_powered_by,notnull,default:true"`
+	ShowPoweredBy        bool      `bun:"show_powered_by,notnull"` // No bun default, as for Published.
 	SLATarget            *float64  `bun:"sla_target"`
 	CreatedAt            time.Time `bun:"created_at,notnull"`
 	UpdatedAt            time.Time `bun:"updated_at,notnull"`
@@ -223,7 +223,7 @@ type MaintenanceWindowModel struct {
 	UserID      int64     `bun:"user_id"`
 	Title       string    `bun:"title,notnull"`
 	Description string    `bun:"description,notnull"`
-	Active      bool      `bun:"active,notnull,default:true"`
+	Active      bool      `bun:"active,notnull"` // No bun default: a zero value would become DEFAULT (true).
 	Strategy    string    `bun:"strategy,notnull,default:'single'"`
 	StartDate   time.Time `bun:"start_date,nullzero"`
 	EndDate     time.Time `bun:"end_date,nullzero"`
@@ -278,7 +278,7 @@ type APIKeyModel struct {
 	UserID     int64      `bun:"user_id,notnull"`
 	Name       string     `bun:"name,notnull"`
 	KeyDigest  string     `bun:"key_hash,notnull"` // SHA-256 digest, not the raw key
-	Active     bool       `bun:"active,notnull,default:true"`
+	Active     bool       `bun:"active,notnull"`   // No bun default: a zero value would become DEFAULT (true).
 	ExpiresAt  *time.Time `bun:"expires_at"`
 	Scopes     string     `bun:"scopes,notnull"` // JSON array, default '["read"]' set by DB
 	LastUsedAt *time.Time `bun:"last_used_at"`
@@ -344,8 +344,8 @@ type IncidentModel struct {
 	Title        string    `bun:"title,notnull"`
 	Content      string    `bun:"content,notnull"`
 	Style        string    `bun:"style,notnull,default:'warning'"`
-	Pinned       bool      `bun:"pinned,notnull,default:true"`
-	Active       bool      `bun:"active,notnull,default:true"`
+	Pinned       bool      `bun:"pinned,notnull"` // No bun default on Pinned and Active: a zero value would become DEFAULT (true).
+	Active       bool      `bun:"active,notnull"`
 	CreatedAt    time.Time `bun:"created_at,notnull"`
 }
 
@@ -412,8 +412,8 @@ type ProxyModel struct {
 	Port      int    `bun:"port,notnull"`
 	Auth      bool   `bun:"auth,notnull,default:false"`
 	Username  string `bun:"username"`
-	Password  string `bun:"password"` // plaintext proxy credential — never serialize to a View
-	Active    bool   `bun:"active,notnull,default:true"`
+	Password  string `bun:"password"`       // plaintext proxy credential — never serialize to a View
+	Active    bool   `bun:"active,notnull"` // No bun default: a zero value would become DEFAULT (true).
 	IsDefault bool   `bun:"is_default,notnull,default:false"`
 }
 
@@ -488,7 +488,7 @@ type StatusPageMonitorModel struct {
 	ID           int64 `bun:"id,pk,autoincrement"`
 	StatusPageID int64 `bun:"status_page_id,notnull"`
 	MonitorID    int64 `bun:"monitor_id,notnull"`
-	DisplayOrder int   `bun:"display_order,notnull,default:1000"`
+	DisplayOrder int   `bun:"display_order,notnull"` // No bun default: 0 means first, and DEFAULT (1000) would put it last.
 }
 
 // StatusPageSubscriberModel maps the dormant pre-Sprint-C webhook table
@@ -502,7 +502,7 @@ type StatusPageSubscriberModel struct {
 	ID           int64     `bun:"id,pk,autoincrement"`
 	StatusPageID int64     `bun:"status_page_id,notnull"`
 	URL          string    `bun:"url,notnull"`
-	Active       bool      `bun:"active,notnull,default:true"`
+	Active       bool      `bun:"active,notnull"`
 	Secret       string    `bun:"secret"`
 	CreatedAt    time.Time `bun:"created_at,notnull"`
 }

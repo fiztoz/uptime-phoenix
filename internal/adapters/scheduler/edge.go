@@ -3,6 +3,7 @@ package scheduler
 import (
 	"context"
 	"errors"
+	"slices"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -47,6 +48,8 @@ type edgeNextCheck struct {
 	at       time.Time
 	revision int64
 }
+
+func runnableEdgeMonitor(m *domain.Monitor) bool { return m != nil && m.Active && m.Interval > 0 }
 
 // Run polls the durable accepted graph and waits for all canceled checks before
 // returning. Repeated/concurrent Run calls fail rather than creating duplicate owners.
@@ -103,13 +106,24 @@ func (s *EdgeScheduler) RunUntilQuiesced(ctx context.Context, quiesce <-chan str
 							check.cancel()
 						}
 					}
-					// New settings make all monitors due. But a result that is already stored
-					// under them counts, so its monitor waits as usual, for example for a retry.
-					for id, next := range nextRun {
-						if config == nil || next.revision != loaded.Metadata.Revision {
-							delete(nextRun, id)
+					// New settings make all monitors due, and one that is overdue keeps its place.
+					// But a result that is already stored under them counts, so its monitor waits
+					// as usual, for example for a retry.
+					planned := make(map[int64]edgeNextCheck, len(loaded.Assignments))
+					for _, a := range loaded.Assignments {
+						if !runnableEdgeMonitor(a.Monitor) {
+							continue
 						}
+						next, known := nextRun[a.Monitor.ID]
+						if config == nil || next.revision != loaded.Metadata.Revision {
+							if !known || next.at.After(now) {
+								next.at = now
+							}
+							next.revision = loaded.Metadata.Revision
+						}
+						planned[a.Monitor.ID] = next
 					}
+					nextRun = planned
 					failed = make(map[int64]bool)
 				}
 				config = loaded
@@ -118,7 +132,7 @@ func (s *EdgeScheduler) RunUntilQuiesced(ctx context.Context, quiesce <-chan str
 			}
 		}
 		if !quiescing && config != nil {
-			for _, a := range config.Assignments {
+			for _, a := range dueEdgeChecks(config, nextRun, now) {
 				select {
 				case <-quiesce:
 					quiescing = true
@@ -131,12 +145,11 @@ func (s *EdgeScheduler) RunUntilQuiesced(ctx context.Context, quiesce <-chan str
 					break
 				}
 				m := a.Monitor
-				if m == nil || !m.Active || m.Interval <= 0 {
+				if _, busy := inFlight[m.ID]; busy {
 					continue
 				}
-				if _, busy := inFlight[m.ID]; busy || now.Before(nextRun[m.ID].at) {
-					continue
-				}
+				// A check whose result doesn't count is due again, but behind the others.
+				nextRun[m.ID] = edgeNextCheck{at: now, revision: config.Metadata.Revision}
 				checkCtx, checkCancel := context.WithCancel(runCtx)
 				inFlight[m.ID] = edgeRunningCheck{assignment: a, cancel: checkCancel}
 				workers.Add(1)
@@ -182,6 +195,21 @@ func (s *EdgeScheduler) RunUntilQuiesced(ctx context.Context, quiesce <-chan str
 		case <-ticker.C:
 		}
 	}
+}
+
+// dueEdgeChecks returns the monitors to check now, the longest due first. In the order of the
+// settings, the first monitors could take every free place while many checks time out.
+func dueEdgeChecks(config *domain.EdgeResolvedConfig, nextRun map[int64]edgeNextCheck, now time.Time) []domain.EdgeResolvedAssignment {
+	var due []domain.EdgeResolvedAssignment
+	for _, a := range config.Assignments {
+		if runnableEdgeMonitor(a.Monitor) && !now.Before(nextRun[a.Monitor.ID].at) {
+			due = append(due, a)
+		}
+	}
+	slices.SortStableFunc(due, func(a, b domain.EdgeResolvedAssignment) int {
+		return nextRun[a.Monitor.ID].at.Compare(nextRun[b.Monitor.ID].at)
+	})
+	return due
 }
 
 // sameEdgeCheck finds the assignment of a running check in newer settings. It returns false

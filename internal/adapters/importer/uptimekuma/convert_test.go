@@ -3,8 +3,10 @@ package uptimekuma
 import (
 	"database/sql"
 	"encoding/json"
+	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -590,4 +592,135 @@ func stringIndex(s, sub string) int {
 		}
 	}
 	return -1
+}
+
+// convertStatements writes a Kuma database from the parent-aware fixture plus
+// extra statements, and converts it.
+func convertStatements(t *testing.T, statements ...string) *Result {
+	t.Helper()
+	dir := t.TempDir()
+	path := filepath.Join(dir, "kuma.db")
+	buildParentFixture(t, path)
+	db, err := sql.Open("sqlite", path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, statement := range statements {
+		if _, err := db.Exec(statement); err != nil {
+			t.Fatalf("exec %q: %v", statement, err)
+		}
+	}
+	if err := db.Close(); err != nil {
+		t.Fatal(err)
+	}
+	result, err := Convert(Options{Input: path, Output: filepath.Join(dir, "out.json")})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return result
+}
+
+// Kuma's maintenance.duration column is in seconds, Phoenix counts minutes.
+func TestConvertMaintenanceDurationAndTimezone(t *testing.T) {
+	add := func(id, seconds int, timezone string) string {
+		return fmt.Sprintf(`INSERT INTO maintenance (id, title, active, strategy, cron, timezone, duration)
+			VALUES (%d, 'w', 1, 'cron', '0 2 * * *', '%s', %d)`, id, timezone, seconds)
+	}
+	// Read from the JSON, as the report file has it.
+	adjusted := func(result *Result) []SkipReason {
+		raw, err := json.Marshal(result.Report)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var report struct {
+			Adjusted []SkipReason `json:"adjusted"`
+		}
+		if err := json.Unmarshal(raw, &report); err != nil {
+			t.Fatal(err)
+		}
+		return report.Adjusted
+	}
+	windows := func(result *Result) map[int64]services.BackupMaintenance {
+		out := map[int64]services.BackupMaintenance{}
+		for _, mw := range result.Document.MaintenanceWindows {
+			out[mw.ID] = mw
+		}
+		return out
+	}
+
+	result := convertStatements(t,
+		`CREATE TABLE setting (id INTEGER PRIMARY KEY, key TEXT, value TEXT, type TEXT)`,
+		`INSERT INTO setting VALUES (1, 'serverTimezone', '"Asia/Bangkok"', 'general')`,
+		add(10, 7200, "SAME_AS_SERVER"), add(11, 90, "UTC"))
+	got := windows(result)
+	if got[10].Duration != 120 || got[10].Timezone != "Asia/Bangkok" {
+		t.Errorf("two hours in the server's zone = %+v", got[10])
+	}
+	if got[11].Duration != 2 {
+		t.Errorf("90 seconds = %d minutes, want 2", got[11].Duration)
+	}
+	if notes := adjusted(result); len(notes) != 0 {
+		t.Errorf("adjusted = %+v", notes)
+	}
+
+	result = convertStatements(t, add(10, 7200, "SAME_AS_SERVER"))
+	if got := windows(result)[10]; got.Timezone != "UTC" {
+		t.Errorf("window without a known server zone = %+v", got)
+	}
+	if notes := adjusted(result); len(notes) != 1 || notes[0].Kind != "maintenance" || notes[0].ID != 10 {
+		t.Errorf("adjusted = %+v", notes)
+	}
+}
+
+func TestConvertHTTPBasicAuth(t *testing.T) {
+	columns := []string{`ALTER TABLE monitor ADD basic_auth_user TEXT`, `ALTER TABLE monitor ADD basic_auth_pass TEXT`}
+	insert := func(id int, extra, values string) string {
+		return fmt.Sprintf(`INSERT INTO monitor (id, name, type, url%s) VALUES (%d, 'm%d', 'http', 'https://example.test'%s)`, extra, id, id, values)
+	}
+	config := func(result *Result, id int64) map[string]any {
+		for _, m := range result.Document.Monitors {
+			if m.ID == id {
+				return m.Config
+			}
+		}
+		t.Fatalf("monitor %d was not converted: %+v", id, result.Report.Skipped)
+		return nil
+	}
+	wantBasic := func(cfg map[string]any) {
+		t.Helper()
+		if cfg["auth_method"] != "basic" || cfg["auth_username"] != "alice" || cfg["auth_password"] != "pass-1" {
+			t.Errorf("config = %v, want basic auth", cfg)
+		}
+	}
+
+	// Kuma 1.x before auth_method: a user name means basic auth.
+	result := convertStatements(t, append(columns,
+		insert(50, ", basic_auth_user, basic_auth_pass", ", 'alice', 'pass-1'"))...)
+	wantBasic(config(result, 50))
+
+	result = convertStatements(t, append(columns, `ALTER TABLE monitor ADD auth_method TEXT`,
+		insert(50, ", auth_method, basic_auth_user, basic_auth_pass", ", 'basic', 'alice', 'pass-1'"),
+		insert(51, ", basic_auth_user, basic_auth_pass", ", 'alice', 'pass-1'"),
+		insert(52, ", auth_method, basic_auth_user, basic_auth_pass", ", 'ntlm', 'alice', 'pass-1'"))...)
+	wantBasic(config(result, 50))
+	for _, id := range []int64{51, 52} {
+		if cfg := config(result, id); cfg["auth_method"] != nil || cfg["auth_password"] != nil {
+			t.Errorf("monitor %d config = %v, want no sign-in", id, cfg)
+		}
+	}
+	warned := false
+	for _, skip := range result.Report.Skipped {
+		if strings.Contains(skip.Reason, "pass-1") {
+			t.Errorf("the report holds a password: %+v", skip)
+		}
+		if skip.Kind == "monitor_auth" {
+			warned = warned || skip.ID == 52
+			if skip.ID != 52 {
+				t.Errorf("unexpected warning: %+v", skip)
+			}
+		}
+	}
+	if !warned {
+		t.Errorf("no warning about ntlm: %+v", result.Report.Skipped)
+	}
 }

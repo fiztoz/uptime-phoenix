@@ -541,7 +541,7 @@ func statusToWire(s domain.Status) string {
 	case domain.StatusPending:
 		return "pending"
 	case domain.StatusMaintenance:
-		return "paused"
+		return "maintenance"
 	case domain.StatusUnknown:
 		return "unknown"
 	default:

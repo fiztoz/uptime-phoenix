@@ -26,7 +26,7 @@ type MonitorGroupModel struct {
 	Condition          string `bun:"status_condition,notnull,default:'worst_of_children'"`
 	Threshold          int    `bun:"threshold,notnull,default:0"`
 	ThresholdIsPercent bool   `bun:"threshold_is_percent,notnull,default:false"`
-	Weight             int    `bun:"weight,notnull,default:2000"`
+	Weight             int    `bun:"weight,notnull"` // No bun default: 0 means first, and DEFAULT (2000) would move the group.
 	Collapsed          bool   `bun:"collapsed,notnull,default:false"`
 	// LastStatus is the group's last OBSERVED derived status (migration 009).
 	// Nullable: NULL means "never evaluated". It is written ONLY by

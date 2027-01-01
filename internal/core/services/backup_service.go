@@ -6,6 +6,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -16,7 +17,9 @@ import (
 
 // BackupDocumentVersion is the schema version of the export JSON.
 // Bump when the wire shape changes incompatibly so importers can migrate.
-// Version 2 added remote probe identities and monitor assignment sets.
+// Version 2 added remote probe identities and monitor assignment sets. Sections
+// that were added later are optional and keep the version: a document without
+// them still restores, and a hub that does not know them ignores them.
 const BackupDocumentVersion = 2
 
 // BackupDocumentVersionMin is the oldest schema Import still accepts. Version 1
@@ -64,6 +67,15 @@ type BackupDocument struct {
 	// StatusPageSubscriptionChannels is the per-page SMTP channel binding only.
 	// Never export subscriber emails, tokens, or confirmation state (Sprint C F3.1).
 	StatusPageSubscriptionChannels []BackupStatusPageSubscriptionChannel `json:"status_page_subscription_channels,omitempty"`
+	// The sections below are described in backup_alerting.go. Probe settings name
+	// their probe by its stable key.
+	EscalationPolicies    []BackupEscalationPolicy     `json:"escalation_policies,omitempty"`
+	MonitorEscalations    []BackupMonitorEscalation    `json:"monitor_escalations,omitempty"`
+	GroupEscalations      []BackupGroupEscalation      `json:"group_escalations,omitempty"`
+	ProbeAlertChannels    []BackupProbeAlertChannels   `json:"probe_alert_channels,omitempty"`
+	ProbeConnectionAlerts []BackupProbeConnectionAlert `json:"probe_connection_alerts,omitempty"`
+	// NotIncluded names what this export left out. Import returns it unchanged.
+	NotIncluded []BackupNotIncluded `json:"not_included,omitempty"`
 }
 
 // BackupProbe is the export shape of one remote probe registration. It is
@@ -257,6 +269,10 @@ type BackupIncident struct {
 	Style        string `json:"style"`
 	Pinned       bool   `json:"pinned"`
 	Active       bool   `json:"active"`
+	// CreatedAt and Updates are absent from older documents. The incident then
+	// starts at the time of the import, without a timeline.
+	CreatedAt *time.Time             `json:"created_at,omitempty"`
+	Updates   []BackupIncidentUpdate `json:"updates,omitempty"`
 }
 
 // BackupMaintenance is a maintenance window.
@@ -298,27 +314,36 @@ type ImportProbe struct {
 
 // ImportSummary is returned by Import with creation counts and skips.
 type ImportSummary struct {
-	ProxiesCreated               int             `json:"proxies_created"`
-	NotificationTemplatesCreated int             `json:"notification_templates_created"`
-	NotificationsCreated         int             `json:"notifications_created"`
-	TagsCreated                  int             `json:"tags_created"`
-	TagsReused                   int             `json:"tags_reused"`
-	MonitorGroupsCreated         int             `json:"monitor_groups_created"`
-	MonitorsCreated              int             `json:"monitors_created"`
-	MonitorTagsCreated           int             `json:"monitor_tags_created"`
-	MonitorNotificationsCreated  int             `json:"monitor_notifications_created"`
-	GroupNotificationsCreated    int             `json:"group_notifications_created"`
-	StatusPagesCreated           int             `json:"status_pages_created"`
-	StatusPageMonitorsCreated    int             `json:"status_page_monitors_created"`
-	StatusPageCNAMEsCreated      int             `json:"status_page_cnames_created"`
-	IncidentsCreated             int             `json:"incidents_created"`
-	MaintenanceWindowsCreated    int             `json:"maintenance_windows_created"`
-	MaintenanceMonitorsCreated   int             `json:"maintenance_monitors_created"`
-	ProbesCreated                int             `json:"probes_created"`
-	ProbesReused                 int             `json:"probes_reused"`
-	MonitorProbeSetsRestored     int             `json:"monitor_probe_sets_restored"`
-	Probes                       []ImportProbe   `json:"probes,omitempty"`
-	Skipped                      []ImportSkipped `json:"skipped"`
+	ProxiesCreated                int             `json:"proxies_created"`
+	NotificationTemplatesCreated  int             `json:"notification_templates_created"`
+	NotificationsCreated          int             `json:"notifications_created"`
+	TagsCreated                   int             `json:"tags_created"`
+	TagsReused                    int             `json:"tags_reused"`
+	MonitorGroupsCreated          int             `json:"monitor_groups_created"`
+	MonitorsCreated               int             `json:"monitors_created"`
+	MonitorTagsCreated            int             `json:"monitor_tags_created"`
+	MonitorNotificationsCreated   int             `json:"monitor_notifications_created"`
+	GroupNotificationsCreated     int             `json:"group_notifications_created"`
+	StatusPagesCreated            int             `json:"status_pages_created"`
+	StatusPageMonitorsCreated     int             `json:"status_page_monitors_created"`
+	StatusPageCNAMEsCreated       int             `json:"status_page_cnames_created"`
+	IncidentsCreated              int             `json:"incidents_created"`
+	MaintenanceWindowsCreated     int             `json:"maintenance_windows_created"`
+	MaintenanceMonitorsCreated    int             `json:"maintenance_monitors_created"`
+	ProbesCreated                 int             `json:"probes_created"`
+	ProbesReused                  int             `json:"probes_reused"`
+	MonitorProbeSetsRestored      int             `json:"monitor_probe_sets_restored"`
+	IncidentUpdatesCreated        int             `json:"incident_updates_created"`
+	EscalationPoliciesCreated     int             `json:"escalation_policies_created"`
+	EscalationAssignmentsCreated  int             `json:"escalation_assignments_created"`
+	ProbeAlertChannelsRestored    int             `json:"probe_alert_channels_restored"`
+	ProbeConnectionAlertsRestored int             `json:"probe_connection_alerts_restored"`
+	Probes                        []ImportProbe   `json:"probes,omitempty"`
+	Skipped                       []ImportSkipped `json:"skipped"`
+	// Adjusted lists imported items with a value that had to be changed.
+	Adjusted []ImportSkipped `json:"adjusted,omitempty"`
+	// NotIncluded is what the document itself says it does not contain.
+	NotIncluded []BackupNotIncluded `json:"not_included,omitempty"`
 }
 
 // BackupService exports and imports a user's configuration as a versioned JSON document.
@@ -351,6 +376,14 @@ type BackupService struct {
 	fleetGate        FleetActivationGate
 	// Optional: channel Get/Set only — never used to export subscriber PII.
 	spSubscribers ports.StatusPageSubscriberRepository
+	// Optional: each section is left out of an export, and reported on import,
+	// when its store is not attached (see backup_alerting.go).
+	escalations           ports.EscalationPolicyRepository
+	escalationAssignments ports.EscalationAssignmentRepository
+	probeChannels         ProbeAlertChannelStore
+	probeWatchdog         ProbeWatchdogSettingsStore
+	incidentUpdates       ports.IncidentUpdateRepository
+	cronEval              ports.CronEvaluator
 	// Optional: when set, monitor/group create goes through the service so
 	// validation (group cycle/threshold rules, proxy/group ownership) and
 	// EventBus events stay consistent with normal CRUD.
@@ -541,10 +574,17 @@ func (s *BackupService) Export(ctx context.Context, userID int64) (*BackupDocume
 		}
 	}
 
-	// Monitor groups / folders (user-owned).
+	// Monitors (user-owned) and the folders that hold them.
+	monitors, err := s.monitors.List(ctx, ports.MonitorFilter{UserID: userID})
+	if err != nil {
+		return nil, fmt.Errorf("backup export: list monitors: %w", err)
+	}
 	groups, err := s.groups.List(ctx, userID)
 	if err != nil {
 		return nil, fmt.Errorf("backup export: list monitor groups: %w", err)
+	}
+	if groups, err = s.addReferencedGroups(ctx, groups, monitors); err != nil {
+		return nil, err
 	}
 	for _, g := range groups {
 		doc.MonitorGroups = append(doc.MonitorGroups, BackupMonitorGroup{
@@ -561,11 +601,6 @@ func (s *BackupService) Export(ctx context.Context, userID int64) (*BackupDocume
 		})
 	}
 
-	// Monitors (user-owned).
-	monitors, err := s.monitors.List(ctx, ports.MonitorFilter{UserID: userID})
-	if err != nil {
-		return nil, fmt.Errorf("backup export: list monitors: %w", err)
-	}
 	userMonitorIDs := make(map[int64]struct{}, len(monitors))
 	for _, m := range monitors {
 		userMonitorIDs[m.ID] = struct{}{}
@@ -592,6 +627,11 @@ func (s *BackupService) Export(ctx context.Context, userID int64) (*BackupDocume
 			TLSIgnore:           m.TLSIgnore,
 			CertExpiryNotify:    m.CertExpiryNotify,
 		})
+	}
+
+	channels := &backupChannels{exported: make(map[int64]struct{}, len(notifs)), missing: map[int64]struct{}{}}
+	for _, n := range notifs {
+		channels.exported[n.ID] = struct{}{}
 	}
 
 	// Tags + monitor-tag links for the user's monitors only.
@@ -640,14 +680,30 @@ func (s *BackupService) Export(ctx context.Context, userID int64) (*BackupDocume
 			})
 		}
 	}
+	for mid := range userMonitorIDs {
+		links, err := s.monitorNotifs.ListByMonitor(ctx, mid)
+		if err != nil {
+			return nil, fmt.Errorf("backup export: list notifications of monitor %d: %w", mid, err)
+		}
+		for _, link := range links {
+			channels.use(link.NotificationID)
+		}
+	}
 
-	// Group ↔ notification links (only for the user's own folders). Skipped
+	// Group ↔ notification links (only for the exported folders). Skipped
 	// entirely when the repo is not wired, rather than exporting an empty list that
 	// a later import would read as "this install had no folder alerting".
 	if s.groupNotifs != nil {
 		userGroupIDs := make(map[int64]struct{}, len(groups))
 		for _, g := range groups {
 			userGroupIDs[g.ID] = struct{}{}
+			links, err := s.groupNotifs.ListByGroup(ctx, g.ID)
+			if err != nil {
+				return nil, fmt.Errorf("backup export: list notifications of group %d: %w", g.ID, err)
+			}
+			for _, link := range links {
+				channels.use(link.NotificationID)
+			}
 		}
 		for _, n := range notifs {
 			links, err := s.groupNotifs.ListByNotification(ctx, n.ID)
@@ -673,6 +729,7 @@ func (s *BackupService) Export(ctx context.Context, userID int64) (*BackupDocume
 	if err != nil {
 		return nil, fmt.Errorf("backup export: list status pages: %w", err)
 	}
+	var otherPages []BackupNotIncluded
 	for _, sp := range allSPs {
 		spMons, err := s.spMonitors.ListByStatusPage(ctx, sp.ID)
 		if err != nil {
@@ -691,11 +748,13 @@ func (s *BackupService) Export(ctx context.Context, userID int64) (*BackupDocume
 		}
 		if !linked {
 			// Only pages tied to this user's monitors (status pages have no user_id).
+			otherPages = append(otherPages, BackupNotIncluded{Kind: "status_page", Name: sp.Slug, Reason: "shows none of your monitors"})
 			continue
 		}
 		// Channel binding only — never subscriber emails/tokens.
 		if s.spSubscribers != nil {
 			if ch, chErr := s.spSubscribers.GetChannel(ctx, sp.ID); chErr == nil && ch != nil {
+				channels.use(ch.NotificationID)
 				doc.StatusPageSubscriptionChannels = append(doc.StatusPageSubscriptionChannels, BackupStatusPageSubscriptionChannel{
 					StatusPageID:   sp.ID,
 					NotificationID: ch.NotificationID,
@@ -738,7 +797,18 @@ func (s *BackupService) Export(ctx context.Context, userID int64) (*BackupDocume
 		if err != nil {
 			return nil, fmt.Errorf("backup export: list incidents for %d: %w", sp.ID, err)
 		}
+		timelines := map[int64][]BackupIncidentUpdate{}
+		if s.incidentUpdates != nil {
+			updates, err := s.incidentUpdates.ListByStatusPage(ctx, sp.ID)
+			if err != nil {
+				return nil, fmt.Errorf("backup export: list incident updates for %d: %w", sp.ID, err)
+			}
+			for _, u := range updates {
+				timelines[u.IncidentID] = append(timelines[u.IncidentID], BackupIncidentUpdate{Status: u.Status, Content: u.Content, CreatedAt: u.CreatedAt.UTC()})
+			}
+		}
 		for _, inc := range incs {
+			createdAt := inc.CreatedAt.UTC()
 			doc.Incidents = append(doc.Incidents, BackupIncident{
 				StatusPageID: inc.StatusPageID,
 				Title:        inc.Title,
@@ -746,6 +816,8 @@ func (s *BackupService) Export(ctx context.Context, userID int64) (*BackupDocume
 				Style:        inc.Style,
 				Pinned:       inc.Pinned,
 				Active:       inc.Active,
+				CreatedAt:    &createdAt,
+				Updates:      timelines[inc.ID],
 			})
 		}
 	}
@@ -843,7 +915,17 @@ func (s *BackupService) Export(ctx context.Context, userID int64) (*BackupDocume
 			doc.Probes = append(doc.Probes, p)
 		}
 		sort.Slice(doc.Probes, func(i, j int) bool { return doc.Probes[i].Key < doc.Probes[j].Key })
+		if err := s.exportProbeAlertSettings(ctx, doc, channels); err != nil {
+			return nil, err
+		}
 	}
+	if err := s.exportEscalations(ctx, userID, doc, channels); err != nil {
+		return nil, err
+	}
+	if doc.NotIncluded, err = s.notIncluded(ctx, userID, doc, channels); err != nil {
+		return nil, err
+	}
+	doc.NotIncluded = append(doc.NotIncluded, otherPages...)
 
 	return doc, nil
 }
@@ -863,7 +945,16 @@ func (s *BackupService) Import(ctx context.Context, userID int64, doc *BackupDoc
 			domain.ErrValidation, doc.Version, BackupDocumentVersionMin, BackupDocumentVersion)
 	}
 
-	summary := &ImportSummary{Skipped: []ImportSkipped{}}
+	// Repair a copy: the caller may still use the document.
+	repaired := *doc
+	doc = &repaired
+	doc.Proxies = slices.Clone(doc.Proxies)
+	doc.Notifications = slices.Clone(doc.Notifications)
+	doc.MonitorGroups = slices.Clone(doc.MonitorGroups)
+	doc.Monitors = slices.Clone(doc.Monitors)
+	doc.MaintenanceWindows = slices.Clone(doc.MaintenanceWindows)
+
+	summary := &ImportSummary{Skipped: []ImportSkipped{}, Adjusted: RepairBackupDocument(doc), NotIncluded: doc.NotIncluded}
 	proxyMap := map[int64]int64{}
 	templateMap := map[int64]int64{}
 	notifMap := map[int64]int64{}
@@ -986,7 +1077,11 @@ func (s *BackupService) Import(ctx context.Context, userID int64, doc *BackupDoc
 		if n.Config == nil {
 			n.Config = map[string]any{}
 		}
-		if err := s.notifications.Create(ctx, n); err != nil {
+		err := domain.ValidateConfigSettings(n.Config)
+		if err == nil {
+			err = s.notifications.Create(ctx, n)
+		}
+		if err != nil {
 			summary.Skipped = append(summary.Skipped, ImportSkipped{
 				Kind: "notification", ID: bn.ID, Name: bn.Name, Reason: err.Error(),
 			})
@@ -1033,17 +1128,14 @@ func (s *BackupService) Import(ctx context.Context, userID int64, doc *BackupDoc
 	}
 
 	// 4. Monitor groups — parents before children, at arbitrary nesting depth.
+	detachMissingParents(doc.MonitorGroups, summary)
 	for _, bg := range orderGroupsByDepth(doc.MonitorGroups) {
 		var parentID *int64
 		if bg.ParentID != nil {
 			if newID, ok := groupMap[*bg.ParentID]; ok {
 				parentID = &newID
 			} else {
-				summary.Skipped = append(summary.Skipped, ImportSkipped{
-					Kind: "monitor_group", ID: bg.ID, Name: bg.Name,
-					Reason: "parent group was not imported",
-				})
-				continue
+				summary.skip("monitor_group_parent", bg.ID, bg.Name, "its parent group was not imported; the group is now at the top level")
 			}
 		}
 		g := &domain.MonitorGroup{
@@ -1085,19 +1177,18 @@ func (s *BackupService) Import(ctx context.Context, userID int64, doc *BackupDoc
 			if newID, ok := groupMap[*bm.GroupID]; ok {
 				groupID = &newID
 			} else {
-				summary.Skipped = append(summary.Skipped, ImportSkipped{
-					Kind: "monitor", ID: bm.ID, Name: bm.Name,
-					Reason: "monitor group was not imported",
-				})
-				continue
+				// A missing folder must not cost the monitor its checks.
+				summary.skip("monitor_group_link", bm.ID, bm.Name, "its group is not in this backup or was not imported; the monitor is now at the top level")
 			}
 		}
 		var proxyID *int64
 		if bm.ProxyID != nil {
 			if newID, ok := proxyMap[*bm.ProxyID]; ok {
 				proxyID = &newID
+			} else {
+				// Create the monitor without a proxy rather than skip it entirely.
+				summary.skip("monitor_proxy", bm.ID, bm.Name, "its proxy is not in this backup or was not imported; the monitor now checks without a proxy")
 			}
-			// Missing proxy: create monitor without proxy rather than skip entirely.
 		}
 
 		// A document assignment set is authoritative for this monitor. When it
@@ -1172,8 +1263,10 @@ func (s *BackupService) Import(ctx context.Context, userID int64, doc *BackupDoc
 		// default channels would otherwise leak into the imported graph and
 		// collide with backed-up links (issue #65).
 		normalizePushToken(m)
-		var createErr error
-		if s.monitorSvc != nil {
+		createErr := domain.ValidateConfigSettings(m.Config)
+		if createErr != nil {
+			// Refused below with the reason.
+		} else if s.monitorSvc != nil {
 			createErr = s.monitorSvc.CreateWithoutDefaultNotifications(ctx, m)
 		} else {
 			createErr = s.monitors.Create(ctx, m)
@@ -1282,6 +1375,11 @@ func (s *BackupService) Import(ctx context.Context, userID int64, doc *BackupDoc
 		summary.GroupNotificationsCreated++
 	}
 
+	// 7c. Escalation policies and the alert settings of each probe.
+	ids := backupIDs{notifications: notifMap, monitors: monitorMap, groups: groupMap}
+	s.restoreEscalations(ctx, userID, doc, ids, summary)
+	s.restoreProbeAlertSettings(ctx, doc, probeByKey, ids, summary)
+
 	// 8. Status pages (slug uniqueness — suffix on conflict)
 	for _, bsp := range doc.StatusPages {
 		slug, err := s.uniqueStatusPageSlug(ctx, bsp.Slug)
@@ -1331,6 +1429,9 @@ func (s *BackupService) Import(ctx context.Context, userID int64, doc *BackupDoc
 		}
 		spMap[bsp.ID] = sp.ID
 		summary.StatusPagesCreated++
+		if bsp.CustomDomain != "" {
+			summary.adjust("status_page", bsp.ID, slug, fmt.Sprintf("the custom domain %q was left out; set it on the page again", bsp.CustomDomain))
+		}
 	}
 
 	// 8b. Status-page SMTP subscription channels (notification ID remapped; no subscriber PII).
@@ -1371,7 +1472,7 @@ func (s *BackupService) Import(ctx context.Context, userID int64, doc *BackupDoc
 			continue
 		}
 		order := sm.DisplayOrder
-		if order <= 0 {
+		if order < 0 {
 			order = 1000
 		}
 		if err := s.spMonitors.AddMonitor(ctx, newSP, newMon, order); err != nil {
@@ -1422,6 +1523,9 @@ func (s *BackupService) Import(ctx context.Context, userID int64, doc *BackupDoc
 		if inc.Style == "" {
 			inc.Style = "warning"
 		}
+		if bi.CreatedAt != nil {
+			inc.CreatedAt = bi.CreatedAt.UTC()
+		}
 		if err := s.incidents.Create(ctx, inc); err != nil {
 			summary.Skipped = append(summary.Skipped, ImportSkipped{
 				Kind: "incident", Name: bi.Title, Reason: err.Error(),
@@ -1429,6 +1533,7 @@ func (s *BackupService) Import(ctx context.Context, userID int64, doc *BackupDoc
 			continue
 		}
 		summary.IncidentsCreated++
+		s.restoreIncidentTimeline(ctx, inc, bi.Updates, summary)
 	}
 
 	// 12. Maintenance windows
@@ -1445,13 +1550,11 @@ func (s *BackupService) Import(ctx context.Context, userID int64, doc *BackupDoc
 			Duration:    bmw.Duration,
 			Timezone:    bmw.Timezone,
 		}
-		if mw.Strategy == "" {
-			mw.Strategy = "single"
+		err := ValidateMaintenanceWindow(mw, s.cronEval)
+		if err == nil {
+			err = s.maintenance.Create(ctx, mw)
 		}
-		if mw.Timezone == "" {
-			mw.Timezone = "UTC"
-		}
-		if err := s.maintenance.Create(ctx, mw); err != nil {
+		if err != nil {
 			summary.Skipped = append(summary.Skipped, ImportSkipped{
 				Kind: "maintenance", ID: bmw.ID, Name: bmw.Title, Reason: err.Error(),
 			})

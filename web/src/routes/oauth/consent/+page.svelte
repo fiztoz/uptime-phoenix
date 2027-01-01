@@ -101,7 +101,10 @@
 	/** A manual, read-only refresh: reload the account, then review again. */
 	async function again() {
 		view = { name: 'loading' };
-		await auth.loadUser();
+		if (!(await auth.loadUser())) {
+			view = { name: 'error' };
+			return;
+		}
 		if (!auth.isAuthenticated) {
 			goto(CONSENT_LOGIN_PATH, { replace: true });
 			return;
@@ -154,14 +157,7 @@
 			}
 		};
 		window.addEventListener('storage', onStorage);
-		void (async () => {
-			await auth.loadUser();
-			if (!auth.isAuthenticated) {
-				goto(CONSENT_LOGIN_PATH, { replace: true });
-				return;
-			}
-			await review();
-		})();
+		void again();
 		return () => window.removeEventListener('storage', onStorage);
 	});
 

@@ -234,6 +234,11 @@ func convertDB(src *source) (*services.BackupDocument, *Report, error) {
 		}
 	}
 
+	// Apply the limits Phoenix has for saved values, as a restore would.
+	for _, change := range services.RepairBackupDocument(doc) {
+		report.Adjusted = append(report.Adjusted, SkipReason{Kind: change.Kind, ID: change.ID, Name: change.Name, Reason: change.Reason})
+	}
+
 	// Refresh counts on the report.
 	report.Proxies = len(doc.Proxies)
 	report.Notifications = len(doc.Notifications)
@@ -517,6 +522,9 @@ func convertMonitorsAndGroups(
 	if err := rows.Err(); err != nil {
 		return err
 	}
+	if err := loadHTTPAuth(src, cols, raw); err != nil {
+		return err
+	}
 
 	// First pass: folders (type=group) → BackupMonitorGroup.
 	// Source IDs preserved so parent/monitor links stay coherent.
@@ -592,6 +600,14 @@ func convertMonitorsAndGroups(
 			continue
 		}
 
+		if phoenixType == "http" {
+			if reason := applyHTTPAuth(cfg, m); reason != "" {
+				report.Skipped = append(report.Skipped, SkipReason{
+					Kind: "monitor_auth", ID: m.ID, Type: m.Type, Name: m.Name, Reason: reason,
+				})
+			}
+		}
+
 		bm := services.BackupMonitor{
 			ID:                  m.ID,
 			Name:                m.Name,
@@ -647,6 +663,43 @@ func findRawByID(raw []*kumaMonitor, id int64) (*kumaMonitor, bool) {
 		}
 	}
 	return nil, false
+}
+
+// loadHTTPAuth reads the sign-in details of HTTP monitors. Kuma added basic auth
+// first and auth_method, with more methods, later.
+func loadHTTPAuth(src *source, cols map[string]struct{}, raw []*kumaMonitor) error {
+	if !hasCol(cols, "basic_auth_user") || !hasCol(cols, "basic_auth_pass") {
+		return nil
+	}
+	hasMethod := hasCol(cols, "auth_method")
+	method := "''"
+	if hasMethod {
+		method = "COALESCE(auth_method, '')"
+	}
+	rows, err := src.db.Query(`SELECT id, ` + method + `, COALESCE(basic_auth_user, ''), COALESCE(basic_auth_pass, '') FROM monitor`)
+	if err != nil {
+		return fmt.Errorf("query monitor auth: %w", err)
+	}
+	defer closeIgnoringError(rows)
+
+	byID := make(map[int64]*kumaMonitor, len(raw))
+	for _, m := range raw {
+		byID[m.ID] = m
+	}
+	for rows.Next() {
+		var id int64
+		var authMethod, user, pass string
+		if err := rows.Scan(&id, &authMethod, &user, &pass); err != nil {
+			return fmt.Errorf("scan monitor auth: %w", err)
+		}
+		if m := byID[id]; m != nil {
+			if !hasMethod && user != "" {
+				authMethod = "basic"
+			}
+			m.AuthMethod, m.BasicAuthUser, m.BasicAuthPass = authMethod, user, pass
+		}
+	}
+	return rows.Err()
 }
 
 func convertMonitorTags(db *sql.DB, doc *services.BackupDocument, report *Report, monitorIDs map[int64]struct{}) error {
@@ -869,6 +922,10 @@ func convertMaintenance(src *source, doc *services.BackupDocument, report *Repor
 	hasCron := hasCol(cols, "cron")
 	hasDuration := hasCol(cols, "duration")
 	hasTimezone := hasCol(cols, "timezone")
+	serverZone := ""
+	if hasTimezone {
+		serverZone = kumaServerTimezone(src)
+	}
 	if hasCron {
 		selectParts = append(selectParts, "COALESCE(cron, '')")
 	}
@@ -923,6 +980,15 @@ func convertMaintenance(src *source, doc *services.BackupDocument, report *Repor
 			})
 			continue
 		}
+		if timezone == "SAME_AS_SERVER" {
+			timezone = serverZone
+			if timezone == "" {
+				report.Adjusted = append(report.Adjusted, SkipReason{
+					Kind: "maintenance", ID: id, Name: title, Type: strategy,
+					Reason: "uses the time zone of the Uptime Kuma server, which the database does not name; the window now uses UTC",
+				})
+			}
+		}
 		if timezone == "" {
 			timezone = "UTC"
 		}
@@ -935,7 +1001,7 @@ func convertMaintenance(src *source, doc *services.BackupDocument, report *Repor
 			StartDate:   start,
 			EndDate:     end,
 			CronExpr:    cron,
-			Duration:    duration,
+			Duration:    kumaDurationMinutes(duration),
 			Timezone:    timezone,
 		})
 		kept[id] = struct{}{}
@@ -972,6 +1038,38 @@ func convertMaintenance(src *source, doc *services.BackupDocument, report *Repor
 		return mrows.Err()
 	}
 	return nil
+}
+
+// kumaDurationMinutes converts maintenance.duration. Kuma keeps that column in
+// seconds; only its API and its JSON backup, which are not read here, have
+// durationMinutes. A started minute counts, so a window is never shorter.
+func kumaDurationMinutes(seconds int) int {
+	if seconds <= 0 {
+		return 0
+	}
+	return (seconds-1)/60 + 1
+}
+
+// kumaServerTimezone returns the zone that SAME_AS_SERVER stands for, or "" when
+// Kuma has none saved. Settings are stored as JSON values.
+func kumaServerTimezone(src *source) string {
+	if ok, err := src.tableExists("setting"); err != nil || !ok {
+		return ""
+	}
+	var raw sql.NullString
+	query := fmt.Sprintf(`SELECT value FROM setting WHERE %s = 'serverTimezone'`, src.quote("key"))
+	if err := src.db.QueryRow(query).Scan(&raw); err != nil {
+		return ""
+	}
+	zone := raw.String
+	var decoded string
+	if err := json.Unmarshal([]byte(zone), &decoded); err == nil {
+		zone = decoded
+	}
+	if _, err := time.LoadLocation(zone); err != nil {
+		return ""
+	}
+	return zone
 }
 
 func parseKumaTime(s string) (time.Time, error) {

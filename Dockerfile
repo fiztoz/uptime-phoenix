@@ -1,21 +1,21 @@
 # ─── Stage 1: Frontend assets ────────────────────────────────────────────────
 # USE_PREBUILT_WEB=1 (default for release dry-run): copy host-built web/dist.
-# USE_PREBUILT_WEB=0: install deps with bun, build with real Node (vite).
-# Avoids `bun run` under QEMU/Colima linux/amd64 (SIGILL / no AVX).
+# USE_PREBUILT_WEB=0: install deps with bun, build with real Node (vite), natively:
+# the files are the same for every platform, and Vite can crash under QEMU.
 ARG USE_PREBUILT_WEB=0
 ARG NODE_BASE_IMAGE=node:22-alpine
 ARG ALPINE_BASE_IMAGE=alpine:3.24
 ARG GO_BASE_IMAGE=golang:1.27.5-alpine
 ARG DISTROLESS_BASE_IMAGE=gcr.io/distroless/static-debian12:nonroot
 
-FROM ${NODE_BASE_IMAGE} AS web-from-source
+FROM --platform=$BUILDPLATFORM ${NODE_BASE_IMAGE} AS web-from-source
 WORKDIR /app/web
 RUN npm install -g bun@1.3.14
 COPY web/package.json web/bun.lock ./
 RUN bun install --frozen-lockfile
 COPY web/ ./
-# Vite may print "done" then crash under QEMU (libuv); accept if dist exists.
-RUN npm run build; test -f dist/index.html
+# The context may hold an older build. Without it, a failed build cannot pass.
+RUN rm -rf dist src/lib/paraglide && npm run build && test -f dist/index.html
 
 FROM ${ALPINE_BASE_IMAGE} AS web-from-context
 COPY web/dist /app/web/dist

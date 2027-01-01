@@ -926,15 +926,27 @@ CREATE TABLE notification_sent_history (
 
 ### Partition Management
 
-A monthly cron job (or application-scheduled task) runs:
+Partition `pYYYYMM` holds the checks of that month. The last partition, `pmax`, has
+no upper bound and takes every later check. So a missing month never loses a check,
+but `pmax` then grows and is read for every query on recent data.
+
+Migration 001 creates the months up to `p202706` and `pmax`. Later months are split
+off from `pmax`; `ADD PARTITION` is refused while it exists:
 
 ```sql
-ALTER TABLE heartbeats ADD PARTITION (
-    PARTITION p202701 VALUES LESS THAN (UNIX_TIMESTAMP('2027-02-01 00:00:00'))
+ALTER TABLE heartbeats REORGANIZE PARTITION pmax INTO (
+    PARTITION p202707 VALUES LESS THAN (UNIX_TIMESTAMP('2027-08-01 00:00:00')),
+    PARTITION pmax VALUES LESS THAN MAXVALUE
 );
 -- And drops partitions older than retention period:
-ALTER TABLE heartbeats DROP PARTITION p202506;
+ALTER TABLE heartbeats DROP PARTITION p202606;
 ```
+
+The Helm CronJob `cronJobs.partition` (off by default) does this every month with
+`charts/uptime-phoenix/files/partition-manage.sh`, three months ahead. Outside
+Kubernetes run `scripts/ops/partition-manage.sh`. It adds all missing months at once,
+so it can start late. Checks that are already in `pmax` are then copied to the
+partition of their month, which blocks writes to the table until it is done.
 
 ### Common Queries
 
@@ -1003,17 +1015,17 @@ func init() {
 
 | Type | Library | Key Config Fields | Gotchas |
 |---|---|---|---|
-| `http` | `net/http` + `tidwall/gjson` | `url`, `method`, `headers`, `body`, `keyword`, `json_query`, `json_query_syntax`, `json_operator`, `expected_value`, `accepted_statuscodes`, `follow_redirects`, `treat_cross_host_redirect_as_down` | A redirect that leaves the monitored host is named in the check message, host only (`www.` is ignored; admin-owned monitors on the hub get the host name, others only that it differs). See `docs/guides/http-monitors-behind-a-waf.md`. Query syntax: native `gjson` (default) or the directly translatable JSONPath subset (`$`, child names, array indexes, `[*]`). JSON operators: `exists`, `has_value`, `not_exists`, `equals`, `not_equals`, `contains`, `not_contains`; `has_value` rejects `null`, `""`, `[]`, and `{}` but accepts `false` and `0`; set `context.WithTimeout`; extract TLS cert from `resp.TLS` |
+| `http` | `net/http` + `tidwall/gjson` | `url`, `method`, `headers`, `body`, `keyword`, `json_query`, `json_query_syntax`, `json_operator`, `expected_value`, `accepted_statuscodes`, `follow_redirects`, `treat_cross_host_redirect_as_down` | A redirect that leaves the monitored host is named in the check message, host only (`www.` is ignored; admin-owned monitors on the hub get the host name, others only that it differs). See `docs/guides/http-monitors-behind-a-waf.md`. Query syntax: native `gjson` (default) or the directly translatable JSONPath subset (`$`, child names, array indexes, `[*]`). JSON operators: `exists`, `has_value`, `not_exists`, `equals`, `not_equals`, `contains`, `not_contains`; `has_value` rejects `null`, `""`, `[]`, and `{}` but accepts `false` and `0`; set `context.WithTimeout`; extract TLS cert from `resp.TLS`. Every check opens a new connection, so the latency includes DNS, TCP and TLS; only the requests of one check share connections |
 | `tcp` | `net` (stdlib) | `hostname`, `port` | `net.DialTimeout` includes DNS resolution |
 | `ping` | `prometheus-community/pro-bing` | `hostname`, `count` | Linux: `sysctl net.ipv4.ping_group_range`; macOS: unprivileged works |
-| `dns` | `miekg/dns` | `hostname`, `resolve_type`, `resolve_server`, `expected_value` | Set `Client.Dialer.Timeout` |
+| `dns` | `miekg/dns` | `hostname`, `resolve_type`, `resolve_server`, `expected_value` | Set `Client.Dialer.Timeout`; ask again over TCP when the answer is truncated |
 | `websocket` | `coder/websocket` | `url`, `headers` | `HandshakeTimeout` critical; no default |
 | `push` | `net/http` (inbound) | `push_token` (generated) | HMAC signature verification on `X-Signature` header. Passive: each push is recorded by `/api/push/:token`; the scheduler records nothing while the latest push is younger than `interval`, and records DOWN (`push: no push received …`, retries apply) once it is older. A new monitor gets one interval from creation |
 | `docker` | `moby/moby/client` | `docker_daemon`, `container` | Local Unix socket or remote Docker API (`tcp://host:port`); see `docs/guides/docker-remote-setup.md` |
 | `mqtt` | `eclipse/paho.mqtt.golang` | `broker`, `topic`, `username`, `password`, `success_message` | `SetAutoReconnect(false)` for one-shot check; check tokens |
 | `rabbitmq` | `github.com/rabbitmq/amqp091-go` | `url` (aliases: `connection_string`, `dsn`), optional `queue`, `exchange`, `exchange_type` | AMQP 0-9-1 only; opens a channel; queue/exchange checks use passive declare; use least-privilege RabbitMQ user |
-| `grpc` | `google.golang.org/grpc` + `health/v1` | `url`, `service_name`, `tls` | Use `grpc.WithBlock()` + context deadline |
-| `snmp` | `gosnmp/gosnmp` | `hostname`, `oid`, `version`, `community` | Pure Go, no CGO; SNMPv3 needs extra fields |
+| `grpc` | `google.golang.org/grpc` + `health/v1` | `url`, `service_name`, `tls` | The health request has the whole timeout, including the connection |
+| `snmp` | `gosnmp/gosnmp` | `hostname`, `oid`, `version`, `community` | Pure Go, no CGO; SNMPv3 needs extra fields; an OID that the agent does not have is DOWN |
 | `database` | `pgx` / `mysql` / `go-mssqldb` / `mongo-driver/v2` / `go-redis/v9` | `engine`, `connection_string` (alias `dsn`), `health_check` (`ping`\|`select_1`), `check_session_pool`, `session_pool_threshold`, `check_storage`, `storage_scope` (`database`\|`instance`), `storage_threshold`, `storage_max_gb` | Engines: postgres, mysql, mariadb, mssql, mongodb, redis. Fixed presets only — no free-form SQL. Primary connect/ping/select drives UP/DOWN. Optional capacity queries run on the same cadence as the primary probe and emit persisted `ok`/`warning`/`error` conditions and derived `stale` without changing availability. `storage_scope=instance` sums all non-template (PostgreSQL) or visible (MySQL) databases on the instance; other engines keep their existing measurement. Extra grants may be required. Setup: `docs/guides/database-monitor-setup.md`; semantics: `docs/guides/database-capacity-presentation.md`. |
 | `s3` | stdlib `net/http` + in-tree SigV4 | `provider`, `endpoint`, `region`, `bucket`, `path_style`, `access_key`, `secret_key`, `session_token`, `health_check` (`head_bucket`\|`head_object`\|`get_object`), `object_key` | Health only. Bucket names may contain `-` and `_`; `_` is not a DNS label and forces path-style. No usage/quota probe (S3 API has no cheap size call). Redirects are not followed. Setup: `docs/guides/s3-monitor-setup.md`. |
 
@@ -2176,6 +2188,9 @@ service then consumes that step in the database with one compare-and-update
   returns `ErrTOTPUnavailable` (HTTP 503) and issues nothing; a wrong, reused or
   superseded code returns `ErrTOTPInvalid` (HTTP 401). Neither the secret nor the
   code is logged.
+- A 401 that refuses a password, code or passkey carries `"code":
+  "credential_rejected"`. The session of the request is still good; a 401 without
+  that code ends it.
 - `SetupTOTP` and `DisableTOTP` replace the credential in one statement that bumps
   `totp_generation` and resets `totp_last_step`, so a request that read the old
   credential cannot consume a step for the new one.
@@ -2317,7 +2332,13 @@ export const handle: Handle = async ({ event, resolve }) => {
   remain available to capable clients through `X-Access-Code`.
 - Unknown uptime is serialized as `null`; the public UI never converts missing
   observations or repository failures into 100% uptime
-- Custom CSS + footer text
+- Custom CSS (added to the page as a text-only stylesheet; `.status-page` is its
+  outermost element) + footer text
+- An open page loads its data again every 60 seconds while its tab is visible. A
+  page with an access code does so every 5 minutes, because each request spends
+  one of the five access-code attempts per minute. A failed refresh keeps the
+  last data on screen
+- Monitor tags (name, value and color) when `show_tags` is on
 - Light/dark theme
 - Per-page dashboard style (`full`, `grid`, or compact `pills`)
 - Multi-language (paraglide-js)
@@ -2674,16 +2695,30 @@ database profiling work.
 
 ### Metrics (`/metrics` endpoint)
 
-Exposed via `prometheus/client_golang`, behind API-key Basic Auth:
+Exposed via `prometheus/client_golang` to an administrator's API key with the
+`metrics` scope (`Authorization: ApiKey <key>`, or the key as Basic Auth user name):
 
 | Metric | Type | Labels |
 |---|---|---|
 | `phoenix_monitor_status` | Gauge | `monitor_id`, `monitor_name`, `type` |
 | `phoenix_monitor_latency_ms` | Gauge | `monitor_id`, `monitor_name` |
+| `phoenix_monitor_cert_days_remaining` | Gauge | `monitor_id`, `monitor_name` |
 | `phoenix_heartbeats_total` | Counter | `monitor_id`, `status` |
 | `phoenix_notifications_sent_total` | Counter | `provider`, `status` |
 | `phoenix_ws_connections_active` | Gauge | — (used by HPA) |
 | `phoenix_monitors_active` | Gauge | — |
+
+`phoenix_notifications_sent_total` is registered but not filled yet.
+
+The per-monitor series are built on each scrape from the database
+(`services.MonitorMetricsService`), for active monitors only. So they survive a
+restart, and a paused, deleted or renamed monitor leaves no series behind. The
+heartbeat counter is the exception: each process counts the `heartbeat` events of
+the bus from its start.
+
+The process with the HTTP API exposes them: the single pod, or in split mode every
+API replica. Workers have no HTTP server. Replicas expose the same monitors, so
+queries must take `max by (job, monitor_id, …)` and not the sum.
 
 ### Logging
 

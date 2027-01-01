@@ -1,9 +1,14 @@
 <script lang="ts">
-	import { backupApi, type BackupDocument, type ImportSummary } from '#lib/api/backup.js';
+	import { backupApi, type BackupDocument, type ImportSkipped, type ImportSummary } from '#lib/api/backup.js';
 	import { Download, Upload, AlertTriangle, CheckCircle2, FileJson } from '@lucide/svelte';
 	import { toast } from 'svelte-sonner';
 	import * as m from '#lib/paraglide/messages.js';
-	import { inspectBackupDocument, BackupReviewError, type BackupCollection } from '#lib/backup-review.js';
+	import {
+		inspectBackupDocument,
+		BackupReviewError,
+		type BackupCollection,
+		type BackupNotIncluded,
+	} from '#lib/backup-review.js';
 
 	let exporting = $state(false);
 	let importing = $state(false);
@@ -14,6 +19,7 @@
 	let parseError = $state('');
 	let dragActive = $state(false);
 	let showZeroCounts = $state(false);
+	let exportNotIncluded = $state<BackupNotIncluded[]>([]);
 	let confirmEl = $state<HTMLElement | null>(null);
 	const review = $derived(
 		pendingDoc ? inspectBackupDocument(pendingDoc) : null,
@@ -37,12 +43,18 @@
 		probes: m.probes_title(),
 		monitor_probe_assignments: m.backup_page_probe_assignments(),
 		status_page_subscription_channels: m.backup_page_subscription_channels(),
+		escalation_policies: m.backup_page_escalation_policies(),
+		monitor_escalations: m.backup_page_monitor_escalations(),
+		group_escalations: m.backup_page_group_escalations(),
+		probe_alert_channels: m.backup_page_probe_alert_channels(),
+		probe_connection_alerts: m.backup_page_probe_connection_alerts(),
 	});
 	async function downloadBackup() {
 		exporting = true;
 		summary = null;
 		try {
 			const doc = await backupApi.export();
+			exportNotIncluded = doc.not_included ?? [];
 			const blob = new Blob([JSON.stringify(doc, null, 2)], { type: 'application/json' });
 			const url = URL.createObjectURL(blob);
 			const a = document.createElement('a');
@@ -203,8 +215,20 @@
 					...(summary.monitor_probe_sets_restored !== undefined
 						? [{ label: m.backup_summary_probe_sets_restored(), value: summary.monitor_probe_sets_restored }]
 						: []),
-					...(summary.probes !== undefined
-						? [{ label: m.probes_title(), value: summary.probes }]
+					...(summary.incident_updates_created !== undefined
+						? [{ label: m.backup_summary_incident_updates_created(), value: summary.incident_updates_created }]
+						: []),
+					...(summary.escalation_policies_created !== undefined
+						? [{ label: m.backup_page_escalation_policies(), value: summary.escalation_policies_created }]
+						: []),
+					...(summary.escalation_assignments_created !== undefined
+						? [{ label: m.backup_summary_escalation_assignments_created(), value: summary.escalation_assignments_created }]
+						: []),
+					...(summary.probe_alert_channels_restored !== undefined
+						? [{ label: m.backup_page_probe_alert_channels(), value: summary.probe_alert_channels_restored }]
+						: []),
+					...(summary.probe_connection_alerts_restored !== undefined
+						? [{ label: m.backup_page_probe_connection_alerts(), value: summary.probe_connection_alerts_restored }]
 						: [])
 				]
 			: []
@@ -215,6 +239,39 @@
 	const secondaryBtn =
 		'inline-flex items-center gap-2 rounded-lg border border-border bg-surface px-4 py-2 text-sm font-medium text-foreground transition-colors hover:bg-accent focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:opacity-60';
 </script>
+
+{#snippet notIncludedList(items: BackupNotIncluded[])}
+	<h3 class="text-sm font-medium">{m.backup_page_not_included_heading({ count: items.length })}</h3>
+	<ul class="mt-2 max-h-48 space-y-1 overflow-y-auto text-xs text-muted-foreground">
+		{#each items as item}
+			<li class="rounded border border-border/60 px-2 py-1">
+				<span class="font-medium text-foreground">{item.kind}</span>
+				{#if item.count}
+					({item.count})
+				{/if}
+				{#if item.name}
+					· {item.name}
+				{/if}
+				— {item.reason}
+			</li>
+		{/each}
+	</ul>
+{/snippet}
+
+{#snippet itemList(heading: string, items: ImportSkipped[])}
+	<h3 class="text-sm font-medium">{heading}</h3>
+	<ul class="mt-2 max-h-48 space-y-1 overflow-y-auto text-xs text-muted-foreground">
+		{#each items as item}
+			<li class="rounded border border-border/60 px-2 py-1">
+				<span class="font-medium text-foreground">{item.kind}</span>
+				{#if item.name}
+					· {item.name}
+				{/if}
+				— {item.reason}
+			</li>
+		{/each}
+	</ul>
+{/snippet}
 
 <svelte:head>
 	<title>{m.app_name()} · {m.nav_backup()}</title>
@@ -253,6 +310,9 @@
 				<p class="mt-1 text-sm text-muted-foreground">
 					{m.backup_page_export_description()}
 				</p>
+				<p class="mt-2 text-sm text-muted-foreground">
+					{m.backup_page_export_excludes()}
+				</p>
 				<button
 					type="button"
 					class="{primaryBtn} mt-4"
@@ -262,6 +322,11 @@
 					<Download class="h-4 w-4" />
 					{exporting ? m.backup_page_exporting() : m.backup_page_download_backup()}
 				</button>
+				{#if exportNotIncluded.length}
+					<div class="mt-4" role="status">
+						{@render notIncludedList(exportNotIncluded)}
+					</div>
+				{/if}
 			</div>
 		</div>
 	</section>
@@ -370,6 +435,9 @@
 				{#if review.total === 0}<p class="mt-3 text-sm">
 						{m.backup_page_no_objects()}
 					</p>{/if}
+				{#if review.notIncluded.length}
+					<div class="mt-4">{@render notIncludedList(review.notIncluded)}</div>
+				{/if}
 			{/if}
 			<div class="mt-4 flex flex-wrap gap-2">
 				<button type="button" class={primaryBtn} disabled={importing || !review?.total} onclick={runImport}>
@@ -399,19 +467,16 @@
 			</div>
 			{#if summary.skipped?.length}
 				<div class="mt-4">
-					<h3 class="text-sm font-medium">{m.backup_page_skipped_heading({ count: summary.skipped.length })}</h3>
-					<ul class="mt-2 max-h-48 space-y-1 overflow-y-auto text-xs text-muted-foreground">
-						{#each summary.skipped as s}
-							<li class="rounded border border-border/60 px-2 py-1">
-								<span class="font-medium text-foreground">{s.kind}</span>
-								{#if s.name}
-									· {s.name}
-								{/if}
-								— {s.reason}
-							</li>
-						{/each}
-					</ul>
+					{@render itemList(m.backup_page_skipped_heading({ count: summary.skipped.length }), summary.skipped)}
 				</div>
+			{/if}
+			{#if summary.adjusted?.length}
+				<div class="mt-4">
+					{@render itemList(m.backup_page_adjusted_heading({ count: summary.adjusted.length }), summary.adjusted)}
+				</div>
+			{/if}
+			{#if summary.not_included?.length}
+				<div class="mt-4">{@render notIncludedList(summary.not_included)}</div>
 			{/if}
 		</section>
 	{/if}

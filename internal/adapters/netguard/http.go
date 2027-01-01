@@ -51,7 +51,8 @@ func (p *Policy) transportWithProxy(proxyFn func(*http.Request) (*url.URL, error
 
 // Transport returns a fresh guarded transport. It keeps the stdlib's
 // HTTP(S)_PROXY / NO_PROXY handling, under the proxyGuard rules. Callers that
-// change TLS settings use this; everyone else uses SharedTransport.
+// change TLS settings or must not reuse connections use this; everyone else
+// uses SharedTransport.
 func (p *Policy) Transport() *http.Transport {
 	return p.transportWithProxy(http.ProxyFromEnvironment)
 }

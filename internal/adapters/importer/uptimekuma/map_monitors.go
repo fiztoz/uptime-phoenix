@@ -115,6 +115,9 @@ type kumaMonitor struct {
 	SystemServiceName        string
 	SNMPOid                  string
 	SNMPVersion              string
+	AuthMethod               string
+	BasicAuthUser            string
+	BasicAuthPass            string
 }
 
 // sqlNullInt is a tiny helper for optional integer columns.
@@ -344,6 +347,25 @@ func buildMonitorConfig(phoenixType string, m *kumaMonitor) (map[string]any, []s
 		return nil, nil, fmt.Errorf("no config builder for type %q", phoenixType)
 	}
 	return cfg, codes, nil
+}
+
+// applyHTTPAuth adds the sign-in details of an HTTP monitor to its config. It
+// returns the reason when they cannot be taken over, without the details.
+func applyHTTPAuth(cfg map[string]any, m *kumaMonitor) string {
+	switch method := strings.ToLower(strings.TrimSpace(m.AuthMethod)); method {
+	case "", "none", "null":
+		return ""
+	case "basic":
+		if m.BasicAuthUser == "" {
+			return "basic auth without a user name is not supported; the monitor was imported without sign-in"
+		}
+		cfg["auth_method"] = "basic"
+		cfg["auth_username"] = m.BasicAuthUser
+		cfg["auth_password"] = m.BasicAuthPass
+		return ""
+	default:
+		return fmt.Sprintf("sign-in method %q is not imported; the monitor was imported without sign-in, set it on the monitor if it is supported", method)
+	}
 }
 
 func databaseEngineFromKumaType(kumaType string) string {

@@ -19,6 +19,7 @@ The output JSON is a **credential bundle**. It can contain:
 
 - notification provider tokens and webhook URLs
 - proxy passwords
+- basic auth user names and passwords of monitors
 - push tokens
 - status-page password hashes
 
@@ -132,7 +133,7 @@ CGO_ENABLED=0 go build -o kuma-import ./cmd/kuma-import
 
 | Kuma type | Uptime Phoenix type | Notes |
 |---|---|---|
-| `http` | `http` | URL, method, headers, body, redirects |
+| `http` | `http` | URL, method, headers, body, redirects, basic auth user and password. Other sign-in methods (NTLM, mTLS, OAuth2) are reported and the monitor is imported without sign-in |
 | `keyword` | `http` | keyword → config.keyword |
 | `json-query` | `http` | json_path → config.json_query |
 | `port` | `tcp` | hostname + port |
@@ -200,7 +201,7 @@ Monitor↔notification links are kept only when **both** ends import successfull
 | Status pages | Imported (slug/title/theme/password hash/footer/CSS/show_tags) |
 | Status page monitor order | Via Kuma `group` + `monitor_group` when `status_page_id` present |
 | Status page CNAMEs | Imported |
-| Maintenance windows | `single` and `cron` strategies when present; IANA `timezone` when present |
+| Maintenance windows | `single` and `cron` strategies when present. The length is converted from seconds (Kuma's `duration` column) to minutes. IANA `timezone` when present; "same as server" becomes Kuma's saved server time zone, or UTC with a note in the report |
 | Maintenance↔monitor links | Imported when both ends import |
 | Users / password hashes | **Never imported** |
 | API keys / sessions | **Never imported** |
@@ -210,6 +211,10 @@ Monitor↔notification links are kept only when **both** ends import successfull
 
 Unsupported entities are reported with source ID, type, and reason. Nothing is
 silently coerced into a different Uptime Phoenix type.
+
+A converted value that Uptime Phoenix could not use, such as a name of more than 255
+characters, is changed to the closest one that works and listed under `adjusted` in the
+report.
 
 ## Admin import step
 

@@ -257,10 +257,12 @@ func Run(cfg Config) error {
 
 	tagSvc := services.NewTagService(repos.tag, repos.monitorTag)
 	notificationSvc.SetTagReader(tagSvc)
+	statusPageSvc.SetTagReader(tagSvc)
 	cronEval := scheduler.NewCronEvaluator()
 	maintenanceSvc := services.NewMaintenanceService(repos.maintenance, repos.maintMonitor, cronEval)
 	// Maintenance create/reschedule fan-out to status-page email subscribers.
 	maintenanceSvc.SetAnnouncementNotifier(subscriptionSvc)
+	subscriptionSvc.SetSchedules(cronEval)
 	conditionSvc := services.NewMonitorConditionService(repos.monitorCondition, notificationSvc, maintenanceSvc, bus)
 	heartbeatSvc.SetConditionEvaluator(conditionSvc)
 	heartbeatSvc.SetMaintenance(maintenanceSvc)
@@ -327,6 +329,10 @@ func Run(cfg Config) error {
 	backupSvc.SetMonitorService(monitorSvc)
 	backupSvc.SetProxyService(proxySvc)
 	backupSvc.SetMonitorGroupService(monitorGroupSvc)
+	backupSvc.SetEscalationRepos(repos.escalationPolicy, repos.escalationAssign)
+	backupSvc.SetProbeAlertSettings(repo.NewProbeAlertChannelStore(db), repo.NewProbeWatchdogSettingsStore(db))
+	backupSvc.SetIncidentUpdateRepo(repos.incidentUpdate)
+	backupSvc.SetCronEvaluator(cronEval)
 
 	configSvc := services.NewConfigService(
 		repos.configKey,
@@ -348,6 +354,7 @@ func Run(cfg Config) error {
 	configSvc.SetProbeAssignments(repos.probeAssignments)
 	configSvc.SetAggregatePagingEnabled(cfg.ProbesAggregatePagingEnabled)
 	configSvc.SetFleetActivationGate(fleetGate)
+	configSvc.SetCronEvaluator(cronEval)
 
 	// Wire automatic alerting: the dispatcher turns confirmed status transitions
 	// into notifications (with maintenance suppression and resend throttling).
@@ -513,6 +520,11 @@ func Run(cfg Config) error {
 
 	isAPI := cfg.Mode == "all" || cfg.Mode == "api"
 	isWorker := cfg.Mode == "all" || cfg.Mode == "worker"
+	if isAPI {
+		// Only the API serves /metrics. In split mode the workers' checks reach
+		// it over the bus.
+		go services.CountHeartbeats(bus.Subscribe("heartbeat"), metricsExporter)
+	}
 	var historyDone chan struct{}
 	if isWorker {
 		historyDone = make(chan struct{})
@@ -910,6 +922,11 @@ func Run(cfg Config) error {
 		summaries = sqliterepo.NewMonitorRepo(db)
 	}
 	healthSummary := services.NewHealthSummaryService(accessSvc, summaries)
+	latestHeartbeats, ok := repos.heartbeat.(ports.HeartbeatBatchReader)
+	if !ok {
+		return fmt.Errorf("heartbeat repository does not support batched latest reads")
+	}
+	metricsExporter.SetMonitorReader(services.NewMonitorMetricsService(summaries, latestHeartbeats, repo.NewCertificateDaysStore(db)))
 	var regions *services.MonitorRegionsService
 	if cfg.ProbesEnabled {
 		regions = services.NewMonitorRegionsService(healthSvc, cfg.JWTSecret)
@@ -1072,6 +1089,13 @@ func Run(cfg Config) error {
 		if err := e.Shutdown(shutdownCtx); err != nil {
 			log.Error("server shutdown error", "error", err)
 		}
+	}
+
+	// Mail to subscribers goes on after the request that caused it.
+	mailCtx, cancelMail := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancelMail()
+	if err := subscriptionSvc.Close(mailCtx); err != nil {
+		log.Warn("status page mail did not finish in time", "error", err)
 	}
 
 	bus.Close()
