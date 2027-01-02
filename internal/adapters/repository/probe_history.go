@@ -469,18 +469,18 @@ func readHistoryEvidenceWindow(ctx context.Context, tx bun.Tx, monitorID int64, 
 }
 
 // readHistorySeeds returns, per (probe, generation, stream), the highest-seq
-// observation before lookback. Observations are never pruned, so ranking every
+// observation before lookback. Observations are kept for months, so ranking every
 // older row (the former ROW_NUMBER() query) made each work item cost grow with
 // the monitor's whole history (#196). Here each stream costs one index seek to
 // find it and the reads of readHistorySeed.
-func readHistorySeeds(ctx context.Context, tx bun.Tx, monitorID int64, probeIDs []string, generations []int64, lookback time.Time) ([]probeObservationModel, error) {
+func readHistorySeeds(ctx context.Context, db bun.IDB, monitorID int64, probeIDs []string, generations []int64, lookback time.Time) ([]probeObservationModel, error) {
 	var seeds []probeObservationModel
 	for _, probeID := range probeIDs {
 		for _, generation := range generations {
 			stream := ""
 			for {
 				var next []string
-				if err := tx.NewSelect().Model((*probeObservationModel)(nil)).Column("stream_id").
+				if err := db.NewSelect().Model((*probeObservationModel)(nil)).Column("stream_id").
 					Where("monitor_id = ? AND probe_id = ? AND assignment_generation = ? AND stream_id > ?", monitorID, probeID, generation, stream).
 					Order("stream_id ASC").Limit(1).Scan(ctx, &next); err != nil {
 					return nil, err
@@ -489,7 +489,7 @@ func readHistorySeeds(ctx context.Context, tx bun.Tx, monitorID int64, probeIDs 
 					break
 				}
 				stream = next[0]
-				seed, err := readHistorySeed(ctx, tx, monitorID, probeID, generation, stream, lookback)
+				seed, err := readHistorySeed(ctx, db, monitorID, probeID, generation, stream, lookback)
 				if err != nil {
 					return nil, err
 				}
@@ -510,28 +510,28 @@ func readHistorySeeds(ctx context.Context, tx bun.Tx, monitorID int64, probeIDs 
 // back. Only then does a later sequence carry a time before lookback: it is
 // after that row by sequence, but not among the rows since lookback. An index
 // covers either set, so comparing them fetches no observation.
-func readHistorySeed(ctx context.Context, tx bun.Tx, monitorID int64, probeID string, generation int64, stream string, lookback time.Time) ([]probeObservationModel, error) {
+func readHistorySeed(ctx context.Context, db bun.IDB, monitorID int64, probeID string, generation int64, stream string, lookback time.Time) ([]probeObservationModel, error) {
 	inStream := func(q *bun.SelectQuery) *bun.SelectQuery {
 		return q.Where("monitor_id = ? AND probe_id = ? AND assignment_generation = ? AND stream_id = ?", monitorID, probeID, generation, stream)
 	}
 	var seed []probeObservationModel
-	if err := inStream(tx.NewSelect().Model(&seed)).Where("observed_at < ?", lookback).
+	if err := inStream(db.NewSelect().Model(&seed)).Where("observed_at < ?", lookback).
 		Order("observed_at DESC", "id DESC").Limit(1).Scan(ctx); err != nil || len(seed) == 0 {
 		return nil, err
 	}
 	// Do not join this result back to the observations: it is nearly always
 	// empty, but MariaDB may then scan the whole table to find that out.
-	later := inStream(tx.NewSelect().Table("probe_observations").Column("id")).Where("seq > ?", seed[0].Seq)
-	recent := inStream(tx.NewSelect().Table("probe_observations").Column("id")).Where("observed_at >= ?", lookback)
+	later := inStream(db.NewSelect().Table("probe_observations").Column("id")).Where("seq > ?", seed[0].Seq)
+	recent := inStream(db.NewSelect().Table("probe_observations").Column("id")).Where("observed_at >= ?", lookback)
 	var steppedBack []int64
-	if err := tx.NewRaw("? EXCEPT ? LIMIT 1", later, recent).Scan(ctx, &steppedBack); err != nil {
+	if err := db.NewRaw("? EXCEPT ? LIMIT 1", later, recent).Scan(ctx, &steppedBack); err != nil {
 		return nil, err
 	}
 	if len(steppedBack) == 0 {
 		return seed, nil
 	}
 	seed = nil
-	err := inStream(tx.NewSelect().Model(&seed)).Where("observed_at < ?", lookback).
+	err := inStream(db.NewSelect().Model(&seed)).Where("observed_at < ?", lookback).
 		Order("seq DESC", "id DESC").Limit(1).Scan(ctx)
 	return seed, err
 }
