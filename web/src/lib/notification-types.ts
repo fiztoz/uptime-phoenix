@@ -193,7 +193,13 @@ export const notificationTypeConfig: Record<
         type: "password",
         required: true,
       },
-      { key: "priority", label: "Priority", type: "number", default: 5 },
+      {
+        key: "priority",
+        label: "Priority",
+        type: "number",
+        default: 10,
+        help: "0 to 10, for alerts about a problem. A recovery is always sent with 0.",
+      },
     ],
   },
   bark: {

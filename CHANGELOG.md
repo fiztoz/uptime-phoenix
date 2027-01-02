@@ -138,6 +138,9 @@ at the bottom.
 - The response time of HTTP and S3 checks always includes DNS, connecting and TLS, so it can
   look higher than before.
 - Config-as-code refuses what the forms refuse. Run its validation before you apply older files.
+- The priority of a Gotify channel applies to alerts about a problem. Before, DOWN was always
+  sent with 10 and certificate and capacity warnings with 8. The form stored 5 when nobody
+  changed it, so set it to 10 to keep the old behavior. New channels start with 10.
 
 ## [0.7.9] — 2026-12-31
 

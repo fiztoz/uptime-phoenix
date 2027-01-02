@@ -183,3 +183,37 @@ func TestGotifySender_RateLimitRetry(t *testing.T) {
 		t.Errorf("expected 2 attempts (retry), got %d", attempts)
 	}
 }
+
+func TestGotifySender_Send_ConfiguredPriority(t *testing.T) {
+	expiring := domain.AlertContext{MonitorName: "shop", EventKind: domain.AlertEventCertificateExpiry, CertDaysRemaining: 7}
+	cases := map[string]struct {
+		configured any
+		alert      domain.AlertContext
+		want       float64
+	}{
+		"down":                    {float64(3), domain.AlertContext{MonitorName: "m", Status: domain.StatusDown}, 3},
+		"down, from a Go integer": {3, domain.AlertContext{MonitorName: "m", Status: domain.StatusDown}, 3},
+		"certificate expiry":      {float64(3), expiring, 3},
+		"zero is a choice":        {float64(0), domain.AlertContext{MonitorName: "m", Status: domain.StatusDown}, 0},
+		"a recovery stays silent": {float64(3), domain.AlertContext{MonitorName: "m", Status: domain.StatusUp}, 0},
+		"out of range":            {float64(11), domain.AlertContext{MonitorName: "m", Status: domain.StatusDown}, 10},
+		"not a number":            {"high", expiring, 8},
+	}
+	for name, tc := range cases {
+		t.Run(name, func(t *testing.T) {
+			var received map[string]any
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				_ = json.NewDecoder(r.Body).Decode(&received)
+				w.WriteHeader(http.StatusOK)
+			}))
+			defer srv.Close()
+			cfg := map[string]any{"server_url": srv.URL, "app_token": "tok", "priority": tc.configured}
+			if err := (GotifySender{}).Send(context.Background(), cfg, tc.alert); err != nil {
+				t.Fatal(err)
+			}
+			if received["priority"] != tc.want {
+				t.Fatalf("priority = %v; want %v", received["priority"], tc.want)
+			}
+		})
+	}
+}
