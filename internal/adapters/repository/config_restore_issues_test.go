@@ -42,6 +42,7 @@ type restoreFixture struct {
 	monitorNotifs ports.MonitorNotificationRepository
 	config        *services.ConfigService
 	backup        *services.BackupService
+	probes        probeRegistryFixture
 }
 
 func newRestoreFixture(t *testing.T, engine string) restoreFixture {
@@ -103,6 +104,7 @@ func newRestoreFixture(t *testing.T, engine string) restoreFixture {
 		monitorNotifs: monitorNotifs,
 		config:        config,
 		backup:        backup,
+		probes:        f,
 	}
 }
 

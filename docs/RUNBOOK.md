@@ -639,7 +639,11 @@ Rules worth remembering:
    that can start (known time zone, a length, a schedule). One such error refuses the whole
    document before anything is written.
 5. Full secret-bearing restore remains `/api/backup/*`. Config-as-code is the GitOps path.
-6. Rollback: re-apply a previous YAML from Git, or restore via backup/import.
+6. `alert_channels` under a probe is that probe's own channel list. Leave it out to keep what
+   is saved, and write `alert_channels: []` to clear it. Channels need a key in the same file.
+   Pruning a channel also takes it off the list of every probe.
+   Details: `docs/multi-region/M4_BACKUP_CONFIG.md`.
+7. Rollback: re-apply a previous YAML from Git, or restore via backup/import.
 
 Tests: `internal/core/services/configascode_test.go`. Local agent contracts (gitignored):
 `docs/local/F5-S14-CONFIG-AS-CODE-CONTRACTS.md`.

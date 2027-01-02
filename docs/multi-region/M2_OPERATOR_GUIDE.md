@@ -225,6 +225,21 @@ replaces it:
 Errors are 400 `invalid_alert_channels`, 409 `alert_channels_revision_conflict`,
 409 `probe_disabled`, and 413 `alert_channels_too_large`.
 
+To keep the list in a config-as-code file, name the channels by their keys:
+
+```yaml
+probes:
+  - key: us-east
+    name: US East
+    alert_channels:
+      - notification: team-us
+      - notification: pager
+        include_target: false
+```
+
+Leave `alert_channels` out to keep the saved list, and write `alert_channels: []`
+to clear it ([rules](M4_BACKUP_CONFIG.md#config-as-code)).
+
 What the list does and does not cover:
 
 - It covers the first notification, reminders, recovery, certificate and

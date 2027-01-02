@@ -88,6 +88,20 @@ type ConfigProbe struct {
 	// an enabled registration (nothing executes without an enrolled
 	// credential). An enabled:false declaration disables the registration.
 	Enabled *bool `json:"enabled,omitempty" yaml:"enabled,omitempty"`
+	// AlertChannels is the probe's own channel list, which replaces each
+	// monitor's channels on that probe. Omitted (or null) means unmanaged: the
+	// saved list stays as it is. An explicit list replaces the whole saved list,
+	// and an explicit empty list clears it, so that the probe uses each
+	// monitor's own channels again.
+	AlertChannels *[]ConfigProbeAlertChannel `json:"alert_channels,omitempty" yaml:"alert_channels,omitempty"`
+}
+
+// ConfigProbeAlertChannel names one channel on a probe's own list by its
+// notification key.
+type ConfigProbeAlertChannel struct {
+	Notification string `json:"notification" yaml:"notification"`
+	// IncludeTarget has the same default (true) as on a monitor's channel link.
+	IncludeTarget *bool `json:"include_target,omitempty" yaml:"include_target,omitempty"`
 }
 
 // ConfigMonitorGroup is a folder declaration.
