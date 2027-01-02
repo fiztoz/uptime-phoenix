@@ -41,8 +41,11 @@ type ConfigService struct {
 	// declares probes or assignment sets is refused instead of half applying.
 	probeRegistry    ports.ProbeRegistryRepository
 	probeAssignments ports.MonitorProbeAssignmentRepository
-	fleetGate        FleetActivationGate
-	password         ports.PasswordHasher // for status-page access codes
+	// Optional (SetProbeAlertChannels): each probe's own alert channel list. A
+	// document that declares one is refused without it.
+	probeChannels ConfigProbeChannelStore
+	fleetGate     FleetActivationGate
+	password      ports.PasswordHasher // for status-page access codes
 	// aggregatePaging mirrors PROBES_AGGREGATE_PAGING_ENABLED. While false, a
 	// document that moves a set into aggregate or both is refused (#119).
 	aggregatePaging bool
@@ -219,6 +222,7 @@ func (s *ConfigService) Export(ctx context.Context, userID int64) (*ConfigDocume
 	if err != nil {
 		return nil, err
 	}
+	exportedNotifications := map[int64]string{}
 	for _, k := range notifKeys {
 		n, err := s.notifications.GetByID(ctx, k.ResourceID)
 		if err != nil {
@@ -232,6 +236,7 @@ func (s *ConfigService) Export(ctx context.Context, userID int64) (*ConfigDocume
 		}
 		active := n.Active
 		includeAckURL := n.IncludeAckURL
+		exportedNotifications[n.ID] = k.KeyName
 		doc.Spec.Notifications = append(doc.Spec.Notifications, ConfigNotification{
 			Key: k.KeyName, Name: n.Name, Type: n.Type, Active: &active,
 			IsDefault: n.IsDefault, IncludeAckURL: &includeAckURL, Config: redactConfigMap(n.Config),
@@ -388,8 +393,12 @@ func (s *ConfigService) Export(ctx context.Context, userID int64) (*ConfigDocume
 	for _, key := range probeKeys {
 		p := referencedProbes[key]
 		enabled := p.Enabled
+		alertChannels, err := s.exportProbeChannels(ctx, p, exportedNotifications)
+		if err != nil {
+			return nil, err
+		}
 		doc.Spec.Probes = append(doc.Spec.Probes, ConfigProbe{
-			Key: p.Key, Name: p.Name, Location: p.Location, Enabled: &enabled,
+			Key: p.Key, Name: p.Name, Location: p.Location, Enabled: &enabled, AlertChannels: alertChannels,
 		})
 	}
 
@@ -572,6 +581,10 @@ func validateConfigDocument(doc *ConfigDocument, cronEval ports.CronEvaluator) [
 		if strings.TrimSpace(p.Name) == "" {
 			errs = append(errs, "probe "+p.Key+": name is required")
 		}
+		errs = append(errs, validateProbeChannels(p, func(notification string) bool {
+			_, ok := seen["notification"][notification]
+			return ok
+		})...)
 	}
 	for _, g := range doc.Spec.MonitorGroups {
 		checkKey("monitor_group", g.Key)
@@ -741,6 +754,9 @@ func (s *ConfigService) buildPlan(ctx context.Context, userID int64, doc *Config
 	if declaresAssignments && (s.probeRegistry == nil || s.probeAssignments == nil) {
 		return fmt.Errorf("config plan: %w: monitor probe assignments are not available on this install", domain.ErrValidation)
 	}
+	if declaresProbeChannels(doc) && s.probeChannels == nil {
+		return fmt.Errorf("config plan: %w: probe alert channels are not available on this install", domain.ErrValidation)
+	}
 
 	// Tags
 	docTagKeys := map[string]struct{}{}
@@ -867,6 +883,9 @@ func (s *ConfigService) buildPlan(ctx context.Context, userID int64, doc *Config
 		} else {
 			add("probe", p.Key, ConfigActionUpdate)
 		}
+	}
+	if err := s.planProbeChannels(ctx, doc, effectiveProbeEnabled, plan, add); err != nil {
+		return err
 	}
 
 	// Groups
@@ -1217,6 +1236,11 @@ func (s *ConfigService) applyPlan(ctx context.Context, userID int64, doc *Config
 
 	// Reconcile relationship links for resources in the document.
 	if err := s.syncLinks(ctx, doc); err != nil {
+		return err
+	}
+	// Before the assignment sets, so that a probe has its own channels when it
+	// gets new monitors.
+	if err := s.syncProbeChannels(ctx, doc); err != nil {
 		return err
 	}
 	// Reconcile declared monitor vantage-point sets last: probes referenced by

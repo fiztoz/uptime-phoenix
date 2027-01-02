@@ -53,6 +53,17 @@ spec:
         # via the UI and leave __REDACTED__ here after export.
         webhook_url: "__REDACTED__"
 
+  # Remote probes (optional). An entry registers the probe; it runs checks only
+  # after you enroll it, and only for monitors that list it in probe_assignments.
+  # probes:
+  #   - key: us-east
+  #     name: US East
+  #     # The probe's own channels replace those of each monitor on that probe.
+  #     # Leave alert_channels out to keep the saved list. [] clears it.
+  #     alert_channels:
+  #       - notification: slack-ops
+  #         include_target: false
+
   monitor_groups:
     - key: core
       name: Core services

@@ -352,6 +352,7 @@ func Run(cfg Config) error {
 	)
 	configSvc.SetProbeRegistry(repos.probeRegistry)
 	configSvc.SetProbeAssignments(repos.probeAssignments)
+	configSvc.SetProbeAlertChannels(repo.NewProbeAlertChannelStore(db))
 	configSvc.SetAggregatePagingEnabled(cfg.ProbesAggregatePagingEnabled)
 	configSvc.SetFleetActivationGate(fleetGate)
 	configSvc.SetCronEvaluator(cronEval)

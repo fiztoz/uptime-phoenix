@@ -889,7 +889,8 @@ and re-enables a matching restored identity as the reenrollment entry point.
 Config-as-code adds `spec.probes` (keyed natively by probe key, never in
 `config_keys`) and per-monitor `probe_assignments`/`health_policy`; an omitted
 list is unmanaged, prune never deletes registrations, and plan refuses any set
-whose member would be disabled after apply. The declarative commit is the new
+whose member would be disabled after apply. A probe declaration may hold the
+probe's own `alert_channels` by notification key, unmanaged when omitted. The declarative commit is the new
 `MonitorProbeAssignmentRepository.Restore` — like `Replace` but members must be
 registered rather than enabled — while live operator input keeps using
 `Replace`, which still refuses disabled registrations.

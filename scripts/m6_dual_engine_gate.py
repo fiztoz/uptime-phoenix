@@ -395,7 +395,7 @@ REQUIRED |= {
         "DeletedChannelFallsBack", "ConcurrentCASAndRestart",
         "LateRollbackAndBounds", "MigrationRoundTrip",
     )
-} | {"TestProbeAlertChannelsAPIContract/mariadb"}
+} | {"TestProbeAlertChannelsAPIContract/mariadb", "TestConfigProbeAlertChannelsContract/mariadb"}
 
 
 # The aggregate paging gate (#119) must refuse, with no partial writes, on

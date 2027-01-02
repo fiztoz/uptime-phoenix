@@ -11,6 +11,13 @@ at the bottom.
 
 ## [Unreleased]
 
+### Added
+
+- **The alert channels of a remote probe can be set in a config-as-code file**, with
+  `alert_channels` under the probe. Validate, plan, apply and export include them. A file
+  without them leaves the saved channels as they are, and `alert_channels: []` clears them.
+  Update the hub before you use it: an older hub ignores the field without a message.
+
 ### Fixed
 
 - **A saved setting that a region cannot use no longer stops its checks.** With remote probes

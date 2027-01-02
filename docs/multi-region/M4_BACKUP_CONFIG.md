@@ -86,6 +86,32 @@ The document schema (`phoenix.dev/v1`) gained two declarations:
   it is, so a document can never silently reroute a regional monitor back to
   local execution.
 
+- `spec.probes[].alert_channels[]` — the probe's own channel list, each entry a
+  `notification` key from the document and an optional `include_target` (true
+  when left out). An **omitted** list, also one without a value, is unmanaged and
+  stays as it is. An explicit list replaces the whole saved list. An explicit
+  empty list (`[]`) clears it, and the probe uses each monitor's channels again.
+
+The saved list and its rules are the ones of the probe's page
+([operator guide](M2_OPERATOR_GUIDE.md#alert-channels-for-one-probe)), written
+through the same store and revision fence. `plan` reports the change as
+`probe_alert_channels`. A **disabled** probe keeps its saved list: a document that
+changes it is refused as a whole, unless the same document enables the probe. Only
+a first list is accepted, so that an export can prepare a new hub before its
+probes are enrolled. Lists are saved after the channels and before the assignment
+sets. If somebody else saves the list during the apply, it answers 409 and the
+list stays theirs; the changes before it remain, as with every error during an
+apply, and the next apply completes the rest.
+
+Export declares a list only when the document holds every channel on it. A channel
+that was made in the web pages has no key, and a channel of another administrator
+is not exported; declaring the rest would take such a channel off the probe. The
+list is then left out, which leaves it unmanaged. A probe without a list is
+exported without one as well. Pruning a channel deletes it and so takes it off
+every probe's list, also of a probe that the document does not manage.
+
+The lost-connection settings of a probe are not part of the document.
+
 `validate` mirrors the assignment store's contract: unknown/duplicate probe
 refs, unsupported policies, bindings on non-docker monitors or on `local`, a
 remote Docker member without a binding, and remote `push` members all fail

@@ -3121,6 +3121,12 @@ late rollback, bounds, and the migration round trip. The API contract runs the
 production router. `python3 -B scripts/m6_dual_engine_gate.py` requires every
 MariaDB leaf. These tests use the current edge code, not a released probe binary.
 
+For config-as-code, run `go test -race -count=1 ./internal/core/services -run '^TestConfigProbeChannels'`
+and `go test -race -count=1 ./internal/adapters/repository -run '^TestConfigProbeAlertChannelsContract$'`.
+The second takes YAML through the handlers and the stores of both engines: first apply,
+second apply without a change, export and apply again, a list that is left out or empty, a
+pruned channel, and a disabled probe.
+
 For the page, run `cd web && bun test src/lib/probe-alert-channels.test.ts` and
 `bun run test:e2e e2e/16-probe-alert-channels.spec.ts`. The browser test uses a
 real hub and reads each save back through the API. It covers no list, saving,
