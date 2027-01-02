@@ -117,6 +117,12 @@ at the bottom.
 
 ### Changed
 
+- **Old checks are deleted after `HEARTBEAT_RETENTION_DAYS` in all tables** (180 days by default).
+  Every check was stored a second time for its region and every minute in the statistics, and
+  neither was ever deleted. The first run starts a minute after the start of the hub and deletes
+  in small steps. Charts of a single region and the error text of an incident then reach back as
+  far as the checks do. Statistics per hour and day, the health history and incidents stay. Set
+  `0` before the update to keep everything.
 - **Changing a user's password signs that user out everywhere**, on every device. Sessions that
   were opened before this version end when the account is next changed. API keys keep working.
 - The page, the feeds and the sign-up form of a status page count access-code attempts together:

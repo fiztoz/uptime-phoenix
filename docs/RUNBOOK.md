@@ -542,7 +542,7 @@ The following defaults are the `internal/bootstrap/config.go` struct-tag default
 | `SHARD_BATCH_SIZE` | `200` | Monitors of one sharded worker. It takes more only if no other worker has room. |
 | `SHARD_LEASE_TTL` | `300` | Lease lifetime in seconds. |
 | `SHARD_POLL_EVERY` | `30` | Claim/refresh interval in seconds. |
-| `HEARTBEAT_RETENTION_DAYS` | `180` | Raw-heartbeat retention. Set `0` to disable retention deletion. |
+| `HEARTBEAT_RETENTION_DAYS` | `180` | How long single checks are kept: raw heartbeats, the observations of every region and the statistics per minute. Statistics per hour and day, the health history and incidents stay. Set `0` to keep everything. |
 | `PROBES_ENABLED` | `false` | Opt-in remote-probe hub mode: enable on API replicas for management/enrollment and worker/all processes for connectors. Every enabled process requires the same installation key through `PROBE_SECRET_KEY_FILE`; only worker/all mode owns background sessions. |
 | `PROBE_SECRET_KEY_FILE` | empty | Path to the installation key that protects hub-side recoverable probe credentials and configuration snapshots. Provision it as a file from a Kubernetes Secret or a root-owned file with restrictive permissions — see [key provisioning](multi-region/KEY_PROVISIONING.md). The chart mounts it when `probes.enabled=true`. |
 | `PUBLIC_URL` | empty | Absolute public origin for subscription links and OIDC post-login redirects. |

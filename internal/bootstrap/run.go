@@ -745,6 +745,8 @@ func Run(cfg Config) error {
 			go func() {
 				heartbeatRetentionLoop(schedCtx, heartbeatSvc, cfg.HeartbeatRetentionDays, log)
 			}()
+			age := time.Duration(cfg.HeartbeatRetentionDays) * 24 * time.Hour
+			go probeCleanupLoop(schedCtx, "old checks cleanup", age, repo.NewRegionalCommitStore(db).DeleteOldChecks, log)
 		} else {
 			log.Info("heartbeat retention disabled (HEARTBEAT_RETENTION_DAYS=0)")
 		}
